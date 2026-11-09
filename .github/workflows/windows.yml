@@ -39,7 +39,7 @@ jobs:
           python verify.py ci test_engine.py test_extra.py test_flow.py
           test_regress.py test_regress2.py test_installer_args.py
           test_gui_integration.py test_offline.py test_quality.py
-          test_runtime_quality.py test_v33_regressions.py test_v34.py
+          test_runtime_quality.py test_v33_regressions.py test_v34.py test_audit_regressions.py
       - name: Save test results
         if: always()
         uses: actions/upload-artifact@v4

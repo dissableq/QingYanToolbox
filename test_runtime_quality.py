@@ -1,5 +1,6 @@
 """Async pipeline, cancellation and malformed-file regressions using disposable data."""
 from pathlib import Path
+import os
 import tempfile
 import time
 import unittest
@@ -69,6 +70,38 @@ class RuntimeQualityTests(unittest.TestCase):
         files=list((self.root/'second').glob('*.docx'))
         self.assertEqual(len(files),1,self.pipe.status.text())
         self.assertEqual(docx.Document(files[0]).paragraphs[0].text,'next')
+
+    def test_text_split_pipeline_processes_every_part(self):
+        tool=next(p for p in self.win.pages if getattr(p,'kind','')=='text')
+        source=self.root/'source.txt';source.write_text('target 1\ntarget 2\ntarget 3\n',encoding='utf-8')
+        tool.restore_state({'op':'按行数拆分','file_edit':str(source),'lines_per':1,
+                            'out_dir':str(self.root/'split')})
+        first={'page':tool.title,'op':'按行数拆分','page_obj':tool,'ui_state':tool.capture_state()}
+        tool.restore_state({'op':'查找替换','find':'target','replace':'changed',
+                            'out_dir':str(self.root/'final')})
+        second={'page':tool.title,'op':'查找替换','page_obj':tool,'ui_state':tool.capture_state()}
+        self.pipe._steps=[first,second]
+        self.pipe.run_pipeline();wait_until(lambda:self.pipe.run_btn.isEnabled())
+        outputs=list((self.root/'final').glob('*.txt'))
+        self.assertEqual(len(outputs),3,self.pipe.status.text())
+        self.assertEqual(sorted(p.read_text(encoding='utf-8').strip() for p in outputs),
+                         ['changed 1','changed 2','changed 3'])
+
+    def test_timestamp_page_exposes_working_undo_button(self):
+        tool=next(p for p in self.win.pages if getattr(p,'kind','')=='files')
+        source=self.root/'timestamp.txt';source.write_bytes(b'keep')
+        os.utime(source,ns=(1_650_000_000_000_000_000,1_660_000_000_000_000_000))
+        before=source.stat().st_mtime_ns
+        tool.restore_state({'op':'修改时间批改(固定时间)','file_edit':str(source),
+                            'ts_fixed':'2026-01-02 03:04:05'})
+        tool.open_out_cb.setChecked(False)
+        tool.do_run();wait_until(lambda:tool.run_btn.isEnabled())
+        self.assertNotEqual(source.stat().st_mtime_ns,before)
+        self.assertEqual(len(tool._banner_undo_actions),1)
+        self.assertFalse(tool.banner_undo_btn.isHidden())
+        tool.banner_undo_btn.click()
+        self.assertEqual(source.stat().st_mtime_ns,before)
+        self.assertFalse(tool._banner_undo_actions)
 
     def test_cancel_keeps_completed_results_and_skips_remaining(self):
         calls=[]

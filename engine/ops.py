@@ -12,6 +12,7 @@ from __future__ import annotations
 from engine.safety import validate_filename, backup_file
 from engine.backups import walk_sources
 
+import codecs
 import csv
 import hashlib
 import json
@@ -71,8 +72,9 @@ def detect_encoding(path: str, sample_size: int = 262144) -> str:
 
     安全要求: 采样块按字节截断, 很可能正好切断一个多字节字符。此时
     utf-8 严格解码必然失败, 而 gb18030 却常能"成功"解出乱码 —— 于是
-    UTF-8 文件被误判成 GBK, 后续读写成乱码。所以判定失败时要把截断
-    处回退到字符边界再判, 仍判不出就宁可报 utf-8(与原来一致)并让调用
+    UTF-8 文件被误判成 GBK, 后续读写成乱码。增量解码仅在样本确实被
+    截断时容忍末尾不完整的字符；读到文件末尾时必须严格校验，不能丢弃
+    短 GBK 文本末尾的中文。仍判不出就宁可报 utf-8，并让调用
     方以 errors='replace' 兜底, 绝不能"自信地"给出错误编码。
     """
     try:
@@ -85,18 +87,24 @@ def detect_encoding(path: str, sample_size: int = 262144) -> str:
                 extra = fh.read(4 * 1024 * 1024)
                 if extra:
                     raw += extra
+            truncated = bool(fh.read(1))
     except OSError:
         return 'utf-8'
     if not raw:
         return 'utf-8'
     if raw.startswith(b'\xef\xbb\xbf'):
         return 'utf-8-sig'
+    if raw.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+        return 'utf-32'
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
         return 'utf-16'
 
     def _strict_ok(buf: bytes, enc: str) -> bool:
         try:
-            buf.decode(enc, errors='strict')
+            # Only tolerate an incomplete final character if this is a sample,
+            # not EOF. Trimming arbitrary bytes misidentifies short GBK text.
+            decoder = codecs.getincrementaldecoder(enc)(errors='strict')
+            decoder.decode(buf, final=not truncated)
             return True
         except (UnicodeDecodeError, ValueError):
             return False
@@ -104,11 +112,6 @@ def detect_encoding(path: str, sample_size: int = 262144) -> str:
     for enc in ('utf-8', 'gb18030'):
         if _strict_ok(raw, enc):
             return enc
-        # 采样块可能切在字符中间: 逐字节回退到前一个合法边界再试。
-        # 只回退有限字节, 覆盖 UTF-8 最多 4 字节 / GB18030 最多 4 字节。
-        for cut in range(1, min(5, len(raw))):
-            if _strict_ok(raw[:-cut], enc):
-                return enc
     # 两种候选都不行, 可能是 Latin-1/Big5 等。交给 chardet。
     try:
         import chardet
@@ -1113,14 +1116,16 @@ def _process_text_impl(path: str, options: dict,
             tag = f'_{k}'
         n_parts = 0
         last = ''
+        outputs = []
         for i in range(0, len(lines), per):
             n_parts += 1
             part = os.path.join(
                 out_dir, f'{base}{tag}_part{n_parts:03d}{ext}')
             _write(part, '\n'.join(lines[i:i + per]) + '\n')
             last = part
+            outputs.append(part)
         return FileResult(path, 'ok',
-                          f'拆为 {n_parts} 份(每份 {per} 行)', last)
+                          f'拆为 {n_parts} 份(每份 {per} 行)', last, outputs=outputs)
 
     if op == 'txt2html':
         content = _read()
@@ -1534,34 +1539,39 @@ def touch_timestamps(path: str, options: dict) -> FileResult:
     if mode == 'fixed':
         fixed = str(options.get('ts_fixed', '') or '').strip()
         try:
-            ts = time.mktime(time.strptime(fixed, '%Y-%m-%d %H:%M:%S'))
-        except Exception:
+            fixed_ts = datetime.strptime(fixed, '%Y-%m-%d %H:%M:%S').timestamp()
+        except (ValueError, OverflowError, OSError):
             return FileResult(path, 'fail', '时间格式应为 YYYY-MM-DD HH:MM:SS')
-        n = 0
-        for fp in files:
-            try:
-                os.utime(fp, (ts, ts))
-                n += 1
-            except OSError:
-                continue
-        return FileResult(path, 'ok', f'已把 {n} 个文件的修改时间设为 {fixed}')
-    # from_name
-    n = skipped = 0
-    pat = _TOUCH_NAME_RE
+    elif mode != 'from_name':
+        return FileResult(path, 'fail', '未知的时间修改方式：' + str(mode))
+    undo, outputs, errors = [], [], []
+    skipped = 0
     for fp in files:
-        m = pat.search(os.path.basename(fp))
-        if not m:
-            skipped += 1
-            continue
-        y, mo, d = int(m.group(1)), min(12, int(m.group(2))), min(31, int(m.group(3)))
+        if mode == 'from_name':
+            match = _TOUCH_NAME_RE.search(os.path.basename(fp))
+            try:
+                if match is None:
+                    raise ValueError('文件名没有日期')
+                ts = datetime(*(int(match.group(i)) for i in (1, 2, 3)), hour=12).timestamp()
+            except (ValueError, OverflowError, OSError):
+                skipped += 1
+                continue
+        else:
+            ts = fixed_ts
         try:
-            ts = time.mktime((y, mo, d, 12, 0, 0, 0, 0, -1))
+            stat = os.stat(fp)
             os.utime(fp, (ts, ts))
-            n += 1
-        except (OSError, OverflowError):
-            skipped += 1
-    return FileResult(path, 'ok',
-                      f'按文件名日期改写 {n} 个；无法提取 {skipped} 个')
+            undo.append(dict(src=str(fp), dst=str(fp), kind='utime',
+                             atime_ns=stat.st_atime_ns, mtime_ns=stat.st_mtime_ns))
+            outputs.append(str(fp))
+        except (OSError, OverflowError) as exc:
+            errors.append(f'{fp}：{exc}')
+    detail = f'已修改 {len(undo)} 个文件的时间；跳过 {skipped} 个；失败 {len(errors)} 个'
+    if errors:
+        detail += '\n' + '\n'.join(errors)
+    status = 'fail' if errors else 'ok' if undo else 'skipped'
+    return FileResult(path, status, detail, outputs[0] if len(outputs) == 1 else '',
+                      undo=undo, outputs=outputs)
 
 
 def pdf_blank_and_count(path: str, options: dict) -> FileResult:

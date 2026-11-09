@@ -1,6 +1,6 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线文件批量处理工具。当前版本 **v3.4.1**，提供 22 个页面和 169 个操作入口。
+面向 Windows 的免费、离线文件批量处理工具。当前版本 **v3.4.2**，提供 22 个页面和 169 个操作入口。
 
 集中处理 Word、Excel、PowerPoint、PDF、图片和文本，支持批量重命名、文件整理、格式转换、打印、任务流水线、备份和撤销。文档处理在本机进行。
 
@@ -56,7 +56,7 @@ python scripts/release.py check
 python scripts/release.py build
 ```
 
-完整测试需要 Windows、本机 Office 和“Microsoft Print to PDF”。GitHub Actions 运行不依赖 Office 与打印机的 12 组测试；转换、真实设备和完整界面流程仍需本机验证。打包脚本会校验版本、构建程序与安装包、运行打包自检，并生成源码包和校验值。
+完整测试共 16 组，需要 Windows、本机 Office 和“Microsoft Print to PDF”。GitHub Actions 运行不依赖 Office 与打印机的 13 组测试；转换、真实设备和完整界面流程仍需本机验证。打包脚本会校验版本、构建程序与安装包、运行打包自检，并生成源码包和校验值。
 
 构建使用正式的中文 `青雁批量工具箱v3.spec`。它限制构建时的 DLL 搜索路径，避免混入其他软件的运行库。
 

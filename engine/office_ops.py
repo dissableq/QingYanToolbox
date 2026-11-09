@@ -113,6 +113,7 @@ def docx_replace(path: str, options: dict) -> FileResult:
     # 用户会看到"未匹配到内容"而内容明明存在。
     from docx.text.paragraph import Paragraph
 
+    seen_stories = set()
     for part_story in [d.element] + [
             sec_part for sec in d.sections
             for sec_part in (sec.header._element, sec.footer._element,
@@ -120,6 +121,10 @@ def docx_replace(path: str, options: dict) -> FileResult:
                              sec.first_page_footer._element,
                              sec.even_page_header._element,
                              sec.even_page_footer._element)]:
+        # Linked sections share the same header/footer XML part.
+        if part_story in seen_stories:
+            continue
+        seen_stories.add(part_story)
         for el in part_story.iter(f'{{{_W_NS}}}p'):
             _sub_in_paragraph(Paragraph(el, None))
 

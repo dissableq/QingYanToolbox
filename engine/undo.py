@@ -16,7 +16,9 @@ def undo_actions(actions):
             src, dst = action.get('src'), action.get('dst')
             if not src or not dst:
                 raise ValueError('撤销记录缺少文件路径')
-            if action.get('kind', 'move') == 'restore':
+            if action.get('kind', 'move') == 'utime':
+                os.utime(dst, ns=(action['atime_ns'], action['mtime_ns']))
+            elif action.get('kind', 'move') == 'restore':
                 from engine.backups import resolve_backup
                 src = resolve_backup(src)
                 if not os.path.isfile(src):

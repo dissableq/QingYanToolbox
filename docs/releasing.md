@@ -31,4 +31,4 @@ python scripts/release.py build
 
 ## 自动检查范围
 
-GitHub Windows Runner 运行 12 组不依赖 Office 和打印机的测试。`test_convert.py`、`test_print_virtual.py`、`test_surface.py` 留给具备对应软件和设备的本机完整验证。CI 通过不能替代这些环境相关检查。
+GitHub Windows Runner 运行 13 组不依赖 Office 和打印机的测试。`test_convert.py`、`test_print_virtual.py`、`test_surface.py` 留给具备对应软件和设备的本机完整验证。CI 通过不能替代这些环境相关检查。

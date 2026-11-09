@@ -7,7 +7,7 @@ logs = root / '.verification_data' / phase
 logs.mkdir(parents=True, exist_ok=True)
 names = sys.argv[2:] or ['test_engine.py','test_extra.py','test_flow.py','test_convert.py',
     'test_regress.py','test_regress2.py','test_print_virtual.py','test_installer_args.py',
-    'test_gui_integration.py','test_offline.py','test_quality.py','test_runtime_quality.py','test_surface.py','test_v33_regressions.py','test_v34.py']
+    'test_gui_integration.py','test_offline.py','test_quality.py','test_runtime_quality.py','test_surface.py','test_v33_regressions.py','test_v34.py','test_audit_regressions.py']
 report=[]
 for name in names:
     env=os.environ.copy()

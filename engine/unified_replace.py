@@ -54,7 +54,9 @@ def transformed(path, rules):
     if ext in TEXT_EXTS:
         from engine.ops import detect_encoding
         raw = path.read_bytes();bom = b''
-        for marker,codec in ((b'\xff\xfe','utf-16-le'),(b'\xfe\xff','utf-16-be'),(b'\xef\xbb\xbf','utf-8')):
+        # UTF-32 LE shares the first two BOM bytes with UTF-16 LE.
+        for marker,codec in ((b'\xff\xfe\x00\x00','utf-32-le'),(b'\x00\x00\xfe\xff','utf-32-be'),
+                             (b'\xff\xfe','utf-16-le'),(b'\xfe\xff','utf-16-be'),(b'\xef\xbb\xbf','utf-8')):
             if raw.startswith(marker):bom=marker;encoding=codec;break
         else:encoding=detect_encoding(str(path))
         body = raw[len(bom):].decode(encoding, errors='strict')
@@ -73,7 +75,10 @@ def transformed(path, rules):
             raw=z.read(info);tree=ET.fromstring(raw,parser);groups=[]
             if family in ('word','ppt'):
                 ns=W if family=='word' else A
-                groups=[list(p.iter('{'+ns+'}t')) for p in tree.iter('{'+ns+'}p')]
+                paragraph_tag='{'+ns+'}p'
+                groups=[[node for node in p.iter('{'+ns+'}t')
+                         if next((a for a in node.iterancestors() if a.tag==paragraph_tag),None) is p]
+                        for p in tree.iter(paragraph_tag)]
             else:
                 groups += [list(si.iter('{'+S+'}t')) for si in tree.iter('{'+S+'}si')]
                 groups += [list(si.iter('{'+S+'}t')) for si in tree.iter('{'+S+'}is')]
