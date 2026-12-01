@@ -502,7 +502,7 @@ class RecordsPage(QWidget):
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText(
-            '🔍 过滤台账（按功能名/编号/文件关键字）')
+            '过滤台账（按功能名/编号/文件关键字）')
         self.filter_edit.setClearButtonEnabled(True)
         # 防抖: refresh() 会把台账目录下所有 JSON 重新打开解析再重建表格
         # (2500 条台账实测 450ms/键), 每敲一个字符同步跑一次会明显卡顿。
@@ -1239,9 +1239,13 @@ class SettingsPage(QWidget):
             f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
         v.addWidget(cap)
 
-        # v3: 外观
-        form = QFormLayout()
+        # v3: 外观与启动卡片
+        appear_box = QGroupBox('外观与启动')
+        form = QFormLayout(appear_box)
+        form.setLabelAlignment(Qt.AlignLeft)
+        form.setSpacing(10)
         self.startup_combo = QComboBox()
+        self.startup_combo.setMaximumWidth(280)
         self.startup_combo.addItems(('首页', '任务台账', '办公模板库',
                                      '任务流水线'))
         ui = ParamStore().load_ui()
@@ -1252,10 +1256,11 @@ class SettingsPage(QWidget):
         self.startup_combo.currentIndexChanged.connect(self._save_startup)
 
         self.mode_combo = QComboBox()
+        self.mode_combo.setMaximumWidth(280)
         self.mode_combo.addItems(('浅色', '深色'))
         th = ParamStore().get_theme()
         self.mode_combo.setCurrentIndex(1 if th.get('mode') == 'dark' else 0)
-        form.addRow('界面主题 (v3)', self.mode_combo)
+        form.addRow('界面主题', self.mode_combo)
         self.mode_combo.currentIndexChanged.connect(self._change_theme)
 
         self.accent_combo = QComboBox()
@@ -1266,17 +1271,39 @@ class SettingsPage(QWidget):
         for i, (_n, hx) in enumerate(ACCENT_PRESETS):
             if hx.lower() == cur.lower():
                 self.accent_combo.setCurrentIndex(i)
-        form.addRow('强调色', self.accent_combo)
+        self.accent_combo.hide()
         self.accent_combo.currentIndexChanged.connect(self._change_theme)
 
+        swatch_row = QWidget()
+        sh = QHBoxLayout(swatch_row)
+        sh.setContentsMargins(0, 0, 0, 0)
+        sh.setSpacing(10)
+        self._accent_swatches = []
+        for i, (name, hx) in enumerate(ACCENT_PRESETS):
+            sw = QPushButton('')
+            sw.setObjectName(f'accentSwatch_{name}')
+            sw.setProperty('swatch', True)
+            sw.setProperty('keepStyle', True)
+            sw.setCheckable(True)
+            sw.setFixedSize(28, 28)
+            sw.setToolTip(f'{name} ({hx})')
+            sw.setCursor(Qt.PointingHandCursor)
+            sw.clicked.connect(lambda _=False, idx=i: self._pick_accent(idx))
+            sh.addWidget(sw)
+            self._accent_swatches.append((sw, hx))
+        sh.addStretch(1)
+        form.addRow('强调色', swatch_row)
+
         self.font_combo = QComboBox()
+        self.font_combo.setMaximumWidth(280)
         self.font_combo.addItems(('标准', '大', '特大'))
         fs = th.get('font_scale', 1.0)
         self.font_combo.setCurrentIndex(0 if fs <= 1.0 else (1 if fs <= 1.12
                                                              else 2))
         form.addRow('字号', self.font_combo)
         self.font_combo.currentIndexChanged.connect(self._change_theme)
-        v.addLayout(form)
+        v.addWidget(appear_box)
+        self._style_swatches()
 
         gb = QGroupBox('数据与日志 (全部本地)')
         gv = QVBoxLayout(gb)
@@ -1323,6 +1350,43 @@ class SettingsPage(QWidget):
         g2v.addLayout(pb)
         v.addWidget(gb2, 1)
         self.refresh_presets()
+
+    def _pick_accent(self, idx: int):
+        if idx != self.accent_combo.currentIndex():
+            self.accent_combo.setCurrentIndex(idx)
+        else:
+            self._style_swatches()
+
+    def _style_swatches(self):
+        cur = self.accent_combo.currentIndex()
+        ring = '#FFFFFF' if self.main.theme.mode == 'dark' else '#17233A'
+        for i, (sw, hx) in enumerate(getattr(self, '_accent_swatches', [])):
+            selected = i == cur
+            sw.blockSignals(True)
+            sw.setChecked(selected)
+            sw.blockSignals(False)
+            sw.setStyleSheet(
+                f'background:{hx};border-radius:14px;'
+                + (f'border:3px solid {ring};' if selected else 'border:2px solid transparent;')
+            )
+
+    def sync_theme_controls(self):
+        th = self.main.theme
+        self.mode_combo.blockSignals(True)
+        self.mode_combo.setCurrentIndex(1 if th.mode == 'dark' else 0)
+        self.mode_combo.blockSignals(False)
+        from app.theme import ACCENT_PRESETS
+        self.accent_combo.blockSignals(True)
+        for i, (_n, hx) in enumerate(ACCENT_PRESETS):
+            if hx.lower() == th.accent.lower():
+                self.accent_combo.setCurrentIndex(i)
+                break
+        self.accent_combo.blockSignals(False)
+        self.font_combo.blockSignals(True)
+        self.font_combo.setCurrentIndex(
+            0 if th.font_scale <= 1.0 else (1 if th.font_scale <= 1.12 else 2))
+        self.font_combo.blockSignals(False)
+        self._style_swatches()
 
     def _change_theme(self, _idx=0):
         from app.theme import ACCENT_PRESETS
@@ -1398,23 +1462,25 @@ class HelpPage(QWidget):
         qv.setSpacing(10)
         steps = QLabel(
             '只需三步，完成第一次批量处理：\n'
-            '① 选功能 — 首页点一个功能卡片，或在搜索框输入关键词（Ctrl+F）\n'
-            '② 选文件 — 页面里点「选文件/选文件夹」，或把文件直接拖进窗口\n'
+            '① 选功能 — 首页点一个功能卡片，按分类筛选，或在搜索框输入关键词（Ctrl+F）\n'
+            '② 选文件 — 页面里点「添加文件 / 添加文件夹」，或把文件直接拖进窗口\n'
             '    · 「展开文件清单」可预览将处理的文件；扩展名/大小/日期可过滤\n'
             '③ 点执行 — 参数区只显示当前操作需要的参数，每个操作都有白话说明；\n'
             '    · 执行前说明条会告诉你：结果输出到哪 / 是否修改原文件\n'
-            '    · 点「执行任务」，底部实时显示进度、速度、预计剩余时间\n\n'
+            '    · 可先点「预览处理结果」核对后直接点「确认并开始处理」，或直接点「开始处理」\n'
+            '    · 处理中底部实时显示进度、速度与预计剩余时间；结果区支持按全部/成功/失败/跳过筛选\n\n'
             '放心用，处处有后悔药：\n'
             '  · 就地修改自动保存到原文件旁“备份”文件夹\n'
-            '  · 任务完成后的绿色快捷条里可「打开输出目录」或「撤销本次操作」\n'
+            '  · 任务完成后的结果快捷条里可「打开输出目录」或「撤销本次操作」\n'
             '  · 删除类操作先确认，且都进「回收站」可恢复\n'
             '  · 重命名可在「任务台账」里撤销\n\n'
             '效率技巧:\n'
-            '  · 首页右键任一功能可加入收藏\n'
+            '  · 顶栏支持一键搜索、快速进入「统一替换」、管理备份与切换亮/暗主题\n'
+            '  · 首页点击卡片「收藏」或右键任一功能可加入收藏\n'
             '  · 「方案 ▾」把当前参数存为命名方案，下次一键载入\n'
             '  · 执行过的参数自动记忆，下次打开不用重填\n'
             '  · 「任务流水线」把多步操作串成链自动执行（可保存命名方案）\n'
-            '  · 「全局设置」可切换深色主题、强调色和字号')
+            '  · 「全局设置」可切换深色主题、强调色色块和字号')
         steps.setWordWrap(True)
         steps.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
         qv.addWidget(steps)
@@ -1496,8 +1562,8 @@ class AboutPage(QWidget):
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(32, 26, 26, 16)
-        cap = QLabel(f'青雁批量工具箱 v{parent_main.APP_VERSION if parent_main else "3.4.0"}')
-        cap.setStyleSheet('font-size:22px;font-weight:700;color:#0F6E8C;')
+        cap = QLabel(f'青雁批量工具箱 v{parent_main.APP_VERSION if parent_main else "3.4.2"}')
+        cap.setProperty('role', 'title')
         v.addWidget(cap)
         from engine.store import data_dir
         body = QLabel(
@@ -1545,10 +1611,16 @@ class OfficeTemplatesPage(QWidget):
         self.out_edit = QLineEdit()
         self.out_edit.setPlaceholderText(
             '模板输出目录(默认: 数据目录\\office_templates)')
-        form.addRow('输出目录', self.out_edit)
         ob = QPushButton('选目录')
+        ob.setCursor(Qt.PointingHandCursor)
         ob.clicked.connect(self._pick_out)
-        form.addRow('', ob)
+        out_row = QWidget()
+        oh = QHBoxLayout(out_row)
+        oh.setContentsMargins(0, 0, 0, 0)
+        oh.setSpacing(8)
+        oh.addWidget(self.out_edit, 1)
+        oh.addWidget(ob)
+        form.addRow('输出目录', out_row)
         v.addLayout(form)
         self.desc = QFrame()
         self.desc.setStyleSheet(

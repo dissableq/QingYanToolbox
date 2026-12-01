@@ -33,7 +33,7 @@ class PrintPage(FunctionPage):
     OPS = ('批量打印',)
     OP_FIELDS = {}
     ALWAYS_VISIBLE = ('printer', 'refresh_btn', 'copies', 'fit_page',
-                      'pdf_out_dir', 'pdf_out_btn')
+                      'pdf_out_dir')
     REQUIRED_FIELDS = {'批量打印': (('printer', '打印机'),)}
     EXPECTED_EXTS = ()
 
@@ -51,12 +51,10 @@ class PrintPage(FunctionPage):
         self._field(form, 'fit_page', '',
                     QCheckBox('图片/页面适应纸张大小(居中)'))
         self._widgets['fit_page'].setChecked(True)
-        od = QLineEdit()
-        od.setPlaceholderText('仅虚拟打印机(Print to PDF)生效: PDF 输出目录')
-        self._field(form, 'pdf_out_dir', 'PDF 输出目录', od)
-        ob = QPushButton('选输出目录')
-        self._field(form, 'pdf_out_btn', '', ob)
-        ob.clicked.connect(self._pick_out)
+        self._dir_field(
+            form, 'pdf_out_dir', 'PDF 输出目录',
+            placeholder='仅虚拟打印机(Print to PDF)生效: PDF 输出目录',
+            btn_text='选输出目录', slot=self._pick_out)
         info = QLabel('类型路由: 图片/文本 → 直接打印 · PDF → 内置渲染 · '
                       'Office(doc/xls/ppt) → 本机转 PDF 后打印')
         info.setWordWrap(True)

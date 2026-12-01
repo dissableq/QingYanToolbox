@@ -128,6 +128,86 @@ class RuntimeQualityTests(unittest.TestCase):
         self.assertIsNone(self.word.worker)
         self.win._task_running=False
 
+    def test_header_theme_toggle_syncs_settings_and_no_emojis_in_app(self):
+        settings=next(p for p in self.win.pages if getattr(p,'title','')=='全局设置')
+        before=(self.win.theme.mode,self.win.theme.accent,self.win.theme.font_scale)
+        try:
+            self.win.theme_toggle_btn.click()
+            APP.processEvents()
+            expected_mode='dark' if before[0]=='light' else 'light'
+            self.assertEqual(self.win.theme.mode,expected_mode)
+            self.assertEqual(settings.mode_combo.currentText(),'深色' if expected_mode=='dark' else '浅色')
+        finally:
+            self.win.apply_theme(*before)
+        for p in Path('app').rglob('*.py'):
+            for ln,line in enumerate(p.read_text(encoding='utf-8').splitlines(),1):
+                bad=[ch for ch in line if ord(ch)>0xFFFF]
+                self.assertFalse(bad,f'{p}:{ln} contains non-BMP emoji {bad}')
+
+    def test_home_card_badges_click_and_category_pills(self):
+        home=self.win.pages[0]
+        self.assertIn('Word 工具',home._cat_pills)
+        home._cat_pills['Word 工具'].click()
+        APP.processEvents()
+        self.assertEqual(home.category.currentText(),'Word 工具')
+        visible=[g for b,g,_f,_tp in home._buttons.values() if not b.isHidden()]
+        self.assertTrue(visible and all(g=='Word 工具' for g in visible))
+        badge=home.tool_area.cards[0].findChild(type(home._fav_title),'badge_Word 工具_查找替换')
+        self.assertIsNotNone(badge)
+        self.assertEqual(badge.property('role'),'badge')
+        home._cat_pills['全部分类'].click()
+        APP.processEvents()
+        self.assertEqual(home.category.currentText(),'全部分类')
+        btn,_,_,_=home._buttons[('Word 工具','查找替换')]
+        btn.click()
+        APP.processEvents()
+        self.assertIs(self.win.stack.currentWidget(),self.word)
+
+    def test_function_page_clear_files_result_filters_and_semantic_banner(self):
+        sample=self.root/'sample.docx'
+        docx.Document().save(sample)
+        self.word.file_edit.setText(str(sample))
+        APP.processEvents()
+        self.assertEqual(self.word.run_hint.property('role'),'runHint')
+        self.assertIn(self.word.run_hint.property('tone'),('ok','warn'))
+        self.word.clear_files_btn.click()
+        APP.processEvents()
+        self.assertEqual(self.word.file_edit.text(),'')
+        self.assertEqual(self.word.run_hint.property('tone'),'muted')
+        self.word.on_file_done(FileResult('a.docx','ok','完成'))
+        self.word.on_file_done(FileResult('b.docx','fail','失败原因'))
+        self.word.on_file_done(FileResult('c.docx','skipped','跳过'))
+        self.word._result_filters['fail'].click()
+        APP.processEvents()
+        self.assertTrue(self.word.fail_only_cb.isChecked())
+        self.assertTrue(self.word.result_table.isRowHidden(0))
+        self.assertFalse(self.word.result_table.isRowHidden(1))
+        self.assertTrue(self.word.result_table.isRowHidden(2))
+        self.word._result_filters['all'].click()
+        APP.processEvents()
+        self.assertFalse(any(self.word.result_table.isRowHidden(r) for r in range(3)))
+        self.win.goto_page(self.win.page_index_by_title['Word 工具'])
+        with patch.object(self.word,'do_run') as mocked_run:
+            self.win._trigger_current_run()
+            mocked_run.assert_called_once()
+
+    def test_unified_page_initial_prompt_and_cta_accent_shift(self):
+        unified=next(p for p in self.win.pages if getattr(p,'kind','')=='unified')
+        self.assertIn('填写目标文件夹',unified.summary.text())
+        self.assertTrue(unified.preview_btn.property('accent'))
+        self.assertFalse(unified.run_btn.property('accent'))
+        before_rows=unified.rules.rowCount()
+        unified.add_rule({'find':'foo','replace':'bar'})
+        self.assertEqual(unified.rules.rowCount(),before_rows+1)
+        holder=unified.rules.cellWidget(unified.rules.rowCount()-1,2)
+        holder.findChildren(type(unified.preview_btn))[0].click()
+        self.assertEqual(unified.rules.rowCount(),before_rows)
+        unified.completed({'rows':[{'path':'a.txt','final_path':'b.txt','name':'a.txt',
+                                    'new_name':'b.txt','content':False,'directory':False,
+                                    'hits':0,'error':'','note':''}]})
+        self.assertTrue(unified.run_btn.property('accent'))
+        self.assertFalse(unified.preview_btn.property('accent'))
+
     def test_bad_office_files_fail_without_changing_bytes(self):
         for extension,processor,options in [('.docx',office.docx_replace,{'find':'x','replace':'y'}),
                                            ('.xlsx',office.xlsx_replace,{'find':'x','replace':'y'}),

@@ -292,6 +292,25 @@ def _paint(name: str, pm, color: str):
         path.lineTo(6.5, 16)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == 'unified':
+        p.setPen(_pen(color, 1.7))
+        p.setBrush(Qt.NoBrush)
+        # 双向替换箭头 + 中心星芒
+        p.drawLine(QPointF(4, 6.5), QPointF(14.5, 6.5))
+        p.drawLine(QPointF(12, 4), QPointF(14.5, 6.5))
+        p.drawLine(QPointF(12, 9), QPointF(14.5, 6.5))
+        p.drawLine(QPointF(16, 13.5), QPointF(5.5, 13.5))
+        p.drawLine(QPointF(8, 11), QPointF(5.5, 13.5))
+        p.drawLine(QPointF(8, 16), QPointF(5.5, 13.5))
+    elif name == 'search':
+        p.setPen(_pen(color, 1.8))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(8.5, 8.5), 4.5, 4.5)
+        p.drawLine(QPointF(11.8, 11.8), QPointF(16.5, 16.5))
+    elif name == 'close':
+        p.setPen(_pen(color, 1.8))
+        p.drawLine(QPointF(5.5, 5.5), QPointF(14.5, 14.5))
+        p.drawLine(QPointF(14.5, 5.5), QPointF(5.5, 14.5))
     p.end()
 
 
@@ -330,6 +349,7 @@ NAV_ICONS = {
     '任务台账': 'records',
     '回收站': 'trash',
     '任务流水线': 'pipeline',
+    '统一替换': 'unified',
     '批量打印': 'print',
     '格式转换': 'convert',
     '帮助中心': 'help',

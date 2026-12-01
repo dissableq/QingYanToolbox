@@ -11,20 +11,62 @@ import os
 import sys
 import traceback
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton,
-                               QStackedWidget, QStyleFactory, QVBoxLayout,
-                               QWidget)
+                               QStackedWidget, QStyleFactory,
+                               QStyledItemDelegate, QStyleOptionViewItem,
+                               QVBoxLayout, QWidget)
 
 from app import icons
 from app.theme import Theme
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '3.4.2'
+APP_VERSION = '3.4.3'
+
+
+class NavGroupDelegate(QStyledItemDelegate):
+    """Render visual section headers above selected sidebar rows without changing indices."""
+
+    _HEADERS = {
+        1: '文档与媒体',
+        7: '整理与批处理',
+        15: '记录与流程',
+        19: '系统与帮助',
+    }
+    _BAND = 24
+
+    def sizeHint(self, option, index):
+        sz = super().sizeHint(option, index)
+        if index.row() in self._HEADERS:
+            return QSize(sz.width(), sz.height() + self._BAND)
+        return sz
+
+    def paint(self, painter, option, index):
+        title = self._HEADERS.get(index.row())
+        if not title:
+            super().paint(painter, option, index)
+            return
+        painter.save()
+        top_rect = option.rect.adjusted(0, 0, 0, -(option.rect.height() - self._BAND))
+        if index.row() > 1:
+            painter.setPen(QColor(255, 255, 255, 26))
+            y = top_rect.top() + 5
+            painter.drawLine(top_rect.left() + 10, y, top_rect.right() - 10, y)
+        font = QFont(option.font)
+        font.setPixelSize(11)
+        font.setWeight(QFont.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor('#8B98B8'))
+        text_rect = top_rect.adjusted(12, 6, -8, 0)
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, title)
+        painter.restore()
+        item_opt = QStyleOptionViewItem(option)
+        item_opt.rect = option.rect.adjusted(0, self._BAND, 0, 0)
+        super().paint(painter, item_opt, index)
 
 
 def _icon_path():
@@ -85,7 +127,8 @@ class MainWindow(QMainWindow):
             f'background:{self.theme.PAPER};'
             f'border-bottom:1px solid {self.theme.LINE};')
         hv = QHBoxLayout(header)
-        hv.setContentsMargins(24, 14, 24, 14)
+        hv.setContentsMargins(24, 12, 24, 12)
+        hv.setSpacing(8)
         self.logo_btn = QPushButton(f'{APP_NAME} v{APP_VERSION}')
         self.logo_btn.setCursor(Qt.PointingHandCursor)
         self.logo_btn.setStyleSheet(
@@ -94,15 +137,39 @@ class MainWindow(QMainWindow):
             'text-align:left;padding:2px 8px;border-radius:8px;')
         self.logo_btn.clicked.connect(lambda: self.goto_page(0))
         hv.addWidget(self.logo_btn)
-        hv.addStretch(1)
-        badges = QLabel('本地处理  /  隐私优先     Ctrl+F 搜索工具' )
+        badges = QLabel('本地处理 · 隐私优先')
+        badges.setProperty('role', 'muted')
         badges.setStyleSheet(
             f'color:{self.theme.MUTED};font-size:12px;letter-spacing:0.5px;')
+        hv.addWidget(badges)
+        hv.addStretch(1)
+        self.header_search_btn = QPushButton('搜索工具  Ctrl+F')
+        self.header_search_btn.setObjectName('headerSearchBtn')
+        self.header_search_btn.setProperty('headerBtn', True)
+        self.header_search_btn.setCursor(Qt.PointingHandCursor)
+        self.header_search_btn.setToolTip('跳转到首页并聚焦搜索框 (Ctrl+F)')
+        self.header_search_btn.clicked.connect(self._focus_search)
+        hv.addWidget(self.header_search_btn)
+        self.header_unified_btn = QPushButton('统一替换')
+        self.header_unified_btn.setObjectName('headerUnifiedBtn')
+        self.header_unified_btn.setProperty('headerBtn', True)
+        self.header_unified_btn.setCursor(Qt.PointingHandCursor)
+        self.header_unified_btn.setToolTip('打开内容与名称统一替换')
+        self.header_unified_btn.clicked.connect(
+            lambda: self.goto_page(self.page_index_by_title.get('统一替换', 0)))
+        hv.addWidget(self.header_unified_btn)
         backup_button = QPushButton("备份管理")
         backup_button.setObjectName("manageBackups")
+        backup_button.setProperty('headerBtn', True)
+        backup_button.setCursor(Qt.PointingHandCursor)
         backup_button.clicked.connect(self.manage_backups)
         hv.addWidget(backup_button)
-        hv.addWidget(badges)
+        self.theme_toggle_btn = QPushButton('')
+        self.theme_toggle_btn.setObjectName('themeToggleBtn')
+        self.theme_toggle_btn.setProperty('iconBtn', True)
+        self.theme_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.theme_toggle_btn.clicked.connect(self.toggle_theme_mode)
+        hv.addWidget(self.theme_toggle_btn)
         v.addWidget(header)
 
         # ------------------------------------------------------------- 主体
@@ -111,6 +178,7 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(12, 10, 0, 4)
         self.nav = QListWidget()
         self.nav.setFixedWidth(176)
+        self.nav.setItemDelegate(NavGroupDelegate(self.nav))
         self.nav.setStyleSheet(
             'QListWidget{border:none;border-right:1px solid '
             f'{self.theme.LINE};background:{self.theme.PAPER2};font-size:13px;}}'
@@ -250,6 +318,24 @@ class MainWindow(QMainWindow):
         ParamStore().set_theme(mode=mode, accent=accent, font_scale=scale)
         self._apply_theme_hooks()
 
+    def toggle_theme_mode(self):
+        new_mode = 'light' if self.theme.mode == 'dark' else 'dark'
+        self.apply_theme(new_mode, self.theme.accent, self.theme.font_scale)
+        self.show_status('已切换为深色主题' if new_mode == 'dark' else '已切换为浅色主题')
+
+    def _refresh_header_icons(self):
+        ink = self.theme.INK
+        if hasattr(self, 'header_search_btn'):
+            self.header_search_btn.setIcon(icons.get_icon('search', 16, ink))
+        if hasattr(self, 'header_unified_btn'):
+            self.header_unified_btn.setIcon(icons.get_icon('unified', 16, ink))
+        if hasattr(self, 'theme_toggle_btn'):
+            dark = self.theme.mode == 'dark'
+            self.theme_toggle_btn.setIcon(
+                icons.get_icon('sun' if dark else 'moon', 18, ink))
+            self.theme_toggle_btn.setToolTip(
+                '切换到浅色主题' if dark else '切换到深色主题')
+
     def _apply_theme_hooks(self):
         from app.design import apply_design
         apply_design(self)
@@ -269,6 +355,27 @@ class MainWindow(QMainWindow):
         sc = QShortcut(QKeySequence('Ctrl+L'), self)
         sc.activated.connect(
             lambda: self.goto_page(self.page_index_by_title.get('任务台账', 0)))
+        for seq in ('Ctrl+Return', 'Ctrl+Enter'):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(self._trigger_current_run)
+
+    def _trigger_current_run(self):
+        if getattr(self, '_task_running', False):
+            return
+        page = self.stack.currentWidget()
+        if page is None:
+            return
+        from app.pages.base import FunctionPage
+        if isinstance(page, FunctionPage):
+            if page.run_btn.isEnabled():
+                page.do_run()
+        elif getattr(page, 'kind', '') == 'unified':
+            if page.run_btn.isEnabled():
+                page.run_task()
+            elif page.preview_btn.isEnabled():
+                page.preview()
+        elif getattr(page, 'title', '') == '合并与拆分' and hasattr(page, 'do_merge'):
+            page.do_merge()
 
     def _focus_search(self):
         self.goto_page(0)
@@ -372,7 +479,7 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(dlg)
         v.setContentsMargins(32, 28, 32, 24)
         v.setSpacing(14)
-        t = QLabel('👋 欢迎使用 青雁批量工具箱')
+        t = QLabel('欢迎使用 青雁批量工具箱')
         t.setStyleSheet(
             f'font-size:21px;font-weight:700;color:{self.theme.ACCENT};')
         v.addWidget(t)
@@ -411,7 +518,7 @@ class MainWindow(QMainWindow):
             row.addWidget(txt, 1)
             v.addLayout(row)
 
-        tip = QLabel('💡 提示：所有处理都在本机完成，不联网、不上传任何文件。')
+        tip = QLabel('提示：所有处理都在本机完成，不联网、不上传任何文件。')
         tip.setStyleSheet(
             f'color:{self.theme.MUTED};font-size:12px;padding:8px;'
             f'background:{self.theme.PAPER2};border-radius:8px;')
@@ -436,11 +543,9 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _on_nav_changed(self, idx: int):
-        """切换左侧导航: 切页 + 按需刷新台账。
-
-        原先只连 setCurrentIndex, 导致执行完任务直接点「任务台账」看到的
-        还是启动时的旧数据(records_dirty 只被赋值、从没人读)。
-        """
+        """切换左侧导航: 切页 + 更新图标 + 按需刷新台账。"""
+        from app.design import update_nav_icons
+        update_nav_icons(self)
         self.stack.setCurrentIndex(idx)
         if idx < 0 or idx >= len(self.pages):
             return

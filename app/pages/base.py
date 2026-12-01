@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
 
 from engine.core import BatchWorker, FileResult, TaskSpec
 from engine.store import ParamStore
+from app.design import repolish
 from app.layouts import WrapRow
 
 
@@ -87,6 +88,7 @@ class FunctionPage(QWidget):
 
         # 文件选择卡片
         file_box = QGroupBox('01  添加文件')
+        self.file_box = file_box
         fv = QVBoxLayout(file_box)
         fv.setContentsMargins(12, 6, 12, 10)
         fv.setSpacing(8)
@@ -94,6 +96,7 @@ class FunctionPage(QWidget):
         self.file_edit = QLineEdit()
         self.file_edit.setObjectName(self.kind + '_input')
         self.file_edit.setAccessibleName('输入文件或文件夹')
+        self.file_edit.setClearButtonEnabled(True)
         self.file_edit.setPlaceholderText('选择文件或文件夹路径(支持拖入)')
         self.file_edit.textChanged.connect(self._on_files_changed)
         b1 = QPushButton('添加文件')
@@ -102,11 +105,16 @@ class FunctionPage(QWidget):
         b2 = QPushButton('添加文件夹')
         b2.setToolTip('选中整个文件夹(可配合「包含子文件夹」)')
         b2.clicked.connect(self.pick_dir)
+        self.clear_files_btn = QPushButton('清空')
+        self.clear_files_btn.setObjectName(self.kind + '_clearFiles')
+        self.clear_files_btn.setToolTip('清空已选文件或文件夹')
+        self.clear_files_btn.clicked.connect(self.clear_files)
         row1.addWidget(self.file_edit, 1)
         fv.addLayout(row1)
         row1 = QHBoxLayout()
         row1.addWidget(b1)
         row1.addWidget(b2)
+        row1.addWidget(self.clear_files_btn)
         row1.addStretch(1)
         fv.addLayout(row1)
 
@@ -183,10 +191,8 @@ class FunctionPage(QWidget):
         # v3: 执行前说明条 — 用大白话告诉用户接下来会发生什么
         self.run_hint = QLabel('')
         self.run_hint.setWordWrap(True)
-        self.run_hint.setStyleSheet(
-            f'color:{th.MUTED};font-size:12px;padding:6px 10px;'
-            f'background:{th.PAPER2};border:1px solid {th.LINE};'
-            'border-radius:8px;')
+        self.run_hint.setProperty('role', 'runHint')
+        self.run_hint.setProperty('tone', 'muted')
         self.run_hint.setVisible(False)
         left.addWidget(self.run_hint)
         left.addStretch(1)
@@ -228,11 +234,11 @@ class FunctionPage(QWidget):
         self.open_out_cb.setToolTip('任务结束后自动在资源管理器中打开输出目录')
         extra_row = QHBoxLayout()
         extra_row.addWidget(self.open_out_cb)
+        extra_row.addStretch(1)
         self.fail_only_cb = QCheckBox('只看失败')
         self.fail_only_cb.setToolTip('勾选后结果表只显示失败项, 便于快速定位')
         self.fail_only_cb.toggled.connect(self._filter_fail_only)
-        extra_row.addWidget(self.fail_only_cb)
-        extra_row.addStretch(1)
+        self.fail_only_cb.hide()
         # Execution controls remain outside the scrolling options.
 
         scroll = QScrollArea()
@@ -265,16 +271,33 @@ class FunctionPage(QWidget):
         rcap.addWidget(self.summary_label)
         rv.addLayout(rcap)
 
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        self._result_filter = 'all'
+        self._result_filters = {}
+        for key, label in (('all', '全部'), ('ok', '成功'),
+                           ('fail', '失败'), ('skipped', '跳过')):
+            btn = QPushButton(label)
+            btn.setProperty('chip', True)
+            btn.setObjectName(f'{self.kind}_filter_{key}')
+            btn.setCheckable(True)
+            btn.setChecked(key == 'all')
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=key: self._set_result_filter(k))
+            filter_row.addWidget(btn)
+            self._result_filters[key] = btn
+        filter_row.addStretch(1)
+        rv.addLayout(filter_row)
+
         # v3: 完成后快捷条 — 打开输出目录 / 撤销本次操作
         self.result_banner = QFrame()
-        self.result_banner.setStyleSheet(
-            f'QFrame{{background:{th.PAPER2};border:1px solid {th.LINE};'
-            f'border-left:4px solid {th.ACCENT};border-radius:8px;}}')
+        self.result_banner.setProperty('role', 'resultBanner')
+        self.result_banner.setProperty('tone', 'ok')
         bl = QHBoxLayout(self.result_banner)
         bl.setContentsMargins(12, 8, 12, 8)
         self.banner_label = QLabel('')
         self.banner_label.setWordWrap(True)
-        self.banner_label.setStyleSheet('border:none;font-weight:600;')
+        self.banner_label.setProperty('role', 'section')
         bl.addWidget(self.banner_label, 1)
         self.banner_open_btn = QPushButton('打开输出目录')
         self.banner_open_btn.setCursor(Qt.PointingHandCursor)
@@ -393,6 +416,15 @@ class FunctionPage(QWidget):
             finally:
                 self._files_immediate = False
             self._refresh_file_stats()
+
+    def clear_files(self):
+        self._excluded_selection = ('', set())
+        self._files_immediate = True
+        try:
+            self.file_edit.clear()
+        finally:
+            self._files_immediate = False
+        self._refresh_file_stats()
 
     def _toggle_file_list(self, on: bool):
         self.expand_btn.setText('收起文件清单' if on else '展开文件清单')
@@ -555,6 +587,28 @@ class FunctionPage(QWidget):
         form.addRow(label, widget)
         return widget
 
+    def _dir_field(self, form, attr, label, placeholder='', btn_text='选择目录',
+                   slot=None):
+        """注册同行目录选择框(输入框 + 浏览按钮), 避免按钮独占整行。"""
+        od = QLineEdit()
+        od.setPlaceholderText(placeholder)
+        od.setObjectName(self.kind + '_' + attr)
+        od.setAccessibleName(label or attr)
+        ob = QPushButton(btn_text)
+        ob.setCursor(Qt.PointingHandCursor)
+        if slot is not None:
+            ob.clicked.connect(slot)
+        row_w = QWidget()
+        hl = QHBoxLayout(row_w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        hl.addWidget(od, 1)
+        hl.addWidget(ob)
+        self._widgets[attr] = od
+        self._field_rows[attr] = row_w
+        form.addRow(label, row_w)
+        return od
+
     def _op_widget(self):
         """操作/模式下拉(兼容 op 与 mode 两种命名)。"""
         w = self._widgets.get('op')
@@ -573,8 +627,9 @@ class FunctionPage(QWidget):
         w = self._widgets.get(attr)
         if w is None:
             return
-        label = self.form.labelForField(w)
-        w.setVisible(vis)
+        target = self._field_rows.get(attr, w)
+        label = self.form.labelForField(target)
+        target.setVisible(vis)
         if label is not None:
             label.setVisible(vis)
 
@@ -650,11 +705,12 @@ class FunctionPage(QWidget):
             n = 0
         th = self.main.theme
         parts = []
+        tone = 'muted'
         combo = self._op_widget()
         operation = combo.currentText() if combo is not None else ''
         if n == 0:
             parts.append('① 先在上方选择要处理的文件或文件夹（支持直接拖入窗口）')
-            color = th.MUTED
+            tone = 'muted'
         elif self.kind == 'rename' or (self.kind == 'files' and any(
                 word in operation for word in ('删除', '清理', '分类', '修改时间'))):
             if '删除' in operation or '清理空' in operation or '自动清理重复' in operation:
@@ -663,12 +719,12 @@ class FunctionPage(QWidget):
                 parts.append('将修改原文件的时间属性，完成后可撤销本次操作。')
             else:
                 parts.append('将调整原文件或文件夹的名称、位置，完成后可撤销本次操作。')
-            color = th.WARNC
+            tone = 'warn'
         elif getattr(self, 'MODIFIES_SOURCE', True) is False:
             # 转换/打印/只读查询类操作从不改动原文件, 说成"直接修改原文件"
             # 会让用户以为有风险而不敢点, 或反过来以为有备份而放心乱点。
             parts.append(f'✔ 将处理 {n} 个文件，原文件保持不动')
-            color = th.OKC
+            tone = 'ok'
         else:
             out_dir = ''
             w = self._widgets.get('out_dir')
@@ -676,12 +732,12 @@ class FunctionPage(QWidget):
                 out_dir = w.text().strip()
             if out_dir:
                 parts.append(f'✔ 将处理 {n} 个文件，结果输出到：{out_dir}（原文件保持不动）')
-                color = th.OKC
+                tone = 'ok'
             else:
-                parts.append(f'⚠ 将直接修改 {n} 个原文件 — 原文件会自动备份为 '
-                             '到“备份”文件夹，可在保留备份时恢复。若想保留原文件，请先在下方'
+                parts.append(f'⚠ 将直接修改 {n} 个原文件 — 原文件会自动备份到“备份”文件夹，'
+                             '可在保留备份时恢复。若想保留原文件，请先在下方'
                              '「输出目录」选择新位置')
-                color = th.WARNC
+                tone = 'warn'
         missing = []
         try:
             missing = self.validate_required()
@@ -689,11 +745,11 @@ class FunctionPage(QWidget):
             pass
         if missing:
             parts.append('还有必填参数未填：' + '、'.join(missing))
+            if n > 0:
+                tone = 'warn'
         hint_w.setText('\n'.join(parts))
-        hint_w.setStyleSheet(
-            f'color:{color};font-size:12px;padding:6px 10px;'
-            f'background:{th.PAPER2};border:1px solid {th.LINE};'
-            'border-radius:8px;')
+        hint_w.setProperty('tone', tone)
+        repolish(hint_w)
         hint_w.setVisible(True)
 
     def collect_options(self) -> dict:
@@ -999,9 +1055,17 @@ class FunctionPage(QWidget):
             for j, cell in enumerate(row):
                 t.setItem(i, j, QTableWidgetItem(str(cell)))
         v.addWidget(t)
+        brow = QHBoxLayout()
+        brow.addStretch(1)
         b = QPushButton('关闭')
-        b.clicked.connect(dlg.accept)
-        v.addWidget(b)
+        b.clicked.connect(dlg.reject)
+        brow.addWidget(b)
+        confirm = QPushButton('确认并开始处理')
+        confirm.setProperty('accent', True)
+        confirm.setEnabled(self.processor() is not None)
+        confirm.clicked.connect(lambda: (dlg.accept(), QTimer.singleShot(0, self.do_run)))
+        brow.addWidget(confirm)
+        v.addLayout(brow)
         dlg.exec()
 
     # -------------------------------------------------------------- 执行
@@ -1092,7 +1156,8 @@ class FunctionPage(QWidget):
         label = {'ok': '成功', 'fail': '失败', 'skipped': '跳过'}.get(
             r.status, r.status)
         s_item = QTableWidgetItem(dot + ' ' + label)
-        color = QColor(th.ACCENT)
+        s_item.setData(Qt.UserRole, r.status)
+        color = QColor(th.OKC)
         if r.status == 'fail':
             color = QColor(th.FAILC)
         elif r.status == 'skipped':
@@ -1113,7 +1178,7 @@ class FunctionPage(QWidget):
         self._summary_counts[r.status if r.status in self._summary_counts
                              else 'skipped'] += 1
         self._update_summary()
-        self._filter_fail_only(self.fail_only_cb.isChecked())
+        self._filter_results()
 
     def _update_summary(self):
         c = self._summary_counts
@@ -1169,11 +1234,14 @@ class FunctionPage(QWidget):
             self.banner_label.setText(
                 f'✘ 全部失败 — {fail} 个文件都没处理成功'
                 '（看下方结果表的原因列）')
+            self.result_banner.setProperty('tone', 'fail')
         else:
             self.banner_label.setText(
                 f'✔ 任务完成 — 成功 {ok} 个'
-                + (f'，失败 {fail} 个（可勾选「只看失败」定位）' if fail else '')
+                + (f'，失败 {fail} 个（可点击上方「失败」筛选定位）' if fail else '')
                 + (f'，跳过 {skip} 个' if skip else ''))
+            self.result_banner.setProperty('tone', 'ok')
+        repolish(self.result_banner)
         self.banner_open_btn.setVisible(bool(self._banner_outputs))
         self.banner_undo_btn.setVisible(bool(self._banner_undo_actions))
         self.result_banner.show()
@@ -1260,11 +1328,30 @@ class FunctionPage(QWidget):
         except Exception:
             QMessageBox.warning(self, self.main.APP_NAME, '打开失败: ' + path)
 
+    def _set_result_filter(self, key: str):
+        self._result_filter = key
+        for k, btn in getattr(self, '_result_filters', {}).items():
+            btn.blockSignals(True)
+            btn.setChecked(k == key)
+            btn.blockSignals(False)
+        if hasattr(self, 'fail_only_cb'):
+            self.fail_only_cb.blockSignals(True)
+            self.fail_only_cb.setChecked(key == 'fail')
+            self.fail_only_cb.blockSignals(False)
+        self._filter_results()
+
     def _filter_fail_only(self, only):
+        self._set_result_filter('fail' if only else 'all')
+
+    def _filter_results(self):
+        target = getattr(self, '_result_filter', 'all')
         for r in range(self.result_table.rowCount()):
             item = self.result_table.item(r, 1)
-            status = item.text() if item else ''
-            self.result_table.setRowHidden(r, only and ('失败' not in status))
+            status = item.data(Qt.UserRole) if item else ''
+            if not status and item is not None:
+                txt = item.text()
+                status = 'fail' if '失败' in txt else ('ok' if '成功' in txt else 'skipped')
+            self.result_table.setRowHidden(r, target != 'all' and status != target)
 
     # --------------------------------------------------------- 空态与事件
     def _update_result_empty(self):
@@ -1294,9 +1381,21 @@ class FunctionPage(QWidget):
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
+            if hasattr(self, 'file_box'):
+                self.file_box.setProperty('dragActive', True)
+                repolish(self.file_box)
             event.acceptProposedAction()
 
+    def dragLeaveEvent(self, event):
+        if hasattr(self, 'file_box'):
+            self.file_box.setProperty('dragActive', False)
+            repolish(self.file_box)
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event):
+        if hasattr(self, 'file_box'):
+            self.file_box.setProperty('dragActive', False)
+            repolish(self.file_box)
         paths = []
         seen = set()
         for url in event.mimeData().urls():

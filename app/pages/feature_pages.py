@@ -120,12 +120,9 @@ class WordPage(FunctionPage):
         ch.setRange(1, 100000)
         ch.setValue(50)
         self._field(form, 'docx_chunk', '每份段落数(拆分)', ch)
-        od = QLineEdit()
-        od.setPlaceholderText('留空=就地修改(自动保存到“备份”文件夹)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='留空=就地修改(自动保存到“备份”文件夹)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.docx,.docm')
 
     def pick_out(self):
@@ -277,12 +274,9 @@ class ExcelPage(FunctionPage):
         rp.setValue(1000)
         self._field(form, 'rows_per', '每份行数(拆分)', rp)
         self._field(form, 'meta_author', '作者', QLineEdit())
-        od = QLineEdit()
-        od.setPlaceholderText('留空=就地修改(自动保存到“备份”文件夹)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='留空=就地修改(自动保存到“备份”文件夹)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.xlsx,.xlsm')
 
     def pick_out(self):
@@ -452,12 +446,9 @@ class PptPage(FunctionPage):
         ch.setValue(1)
         self._field(form, 'p_chunk', '每份页数(拆分)', ch)
         self._field(form, 'meta_author', '作者', QLineEdit())
-        od = QLineEdit()
-        od.setPlaceholderText('留空=就地修改(自动保存到“备份”文件夹)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='留空=就地修改(自动保存到“备份”文件夹)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.pptx,.pptm')
 
     def pick_out(self):
@@ -641,12 +632,9 @@ class PdfPage(FunctionPage):
         pwd.setToolTip('口令(加密/解密)')
         self._field(form, 'pwd', '口令', pwd)
         self._field(form, 'meta_author', '作者', QLineEdit())
-        od = QLineEdit()
-        od.setPlaceholderText('输出目录(留空=源文件旁)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='输出目录(留空=源文件旁)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.pdf')
 
     def pick_seal(self):
@@ -820,12 +808,9 @@ class TextPage(FunctionPage):
         lp.setRange(1, 1000000)
         lp.setValue(1000)
         self._field(form, 'lines_per', '每份行数(拆分)', lp)
-        od = QLineEdit()
-        od.setPlaceholderText('留空=就地修改(自动保存到“备份”文件夹)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='留空=就地修改(自动保存到“备份”文件夹)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText(
             '.txt,.md,.csv,.log,.json,.xml,.html,.htm,.srt,.ini,.yaml,.yml')
 
@@ -1083,12 +1068,9 @@ class ImagePage(FunctionPage):
         ws_.setRange(8, 500)
         ws_.setValue(24)
         self._field(form, 'wm_size', '水印字号', ws_)
-        od = QLineEdit()
-        od.setPlaceholderText('留空=就地输出(原文件保留)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='留空=就地输出(原文件保留)',
+                        btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.gif')
 
     def pick_out(self):
@@ -1468,12 +1450,9 @@ class FilesPage(FunctionPage):
         eb = QPushButton('选 Excel')
         eb.clicked.connect(self.pick_excel)
         form.addRow('', eb)
-        od = QLineEdit()
-        od.setPlaceholderText('输出/工作目录(留空=源目录)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='输出/工作目录(留空=源目录)',
+                        btn_text='输出到…', slot=self.pick_out)
         self._field(form, 'hash_alg', '哈希算法', _combo(('md5', 'sha1', 'sha256')))
         tf = QLineEdit()
         tf.setPlaceholderText('YYYY-MM-DD HH:MM:SS(固定时间模式)')
@@ -1801,12 +1780,9 @@ class TemplatePage(FunctionPage):
             lambda: self._pick(self._widgets['data_edit'], 'Excel (*.xlsx)'))
         self._field(form, 'name_col', '文件名列', QLineEdit())
         self._widgets['name_col'].setPlaceholderText('输出文件名列(留空=序号)')
-        od = QLineEdit()
-        od.setPlaceholderText('输出目录(必填)')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('选目录')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(form, 'out_dir', '输出目录',
+                        placeholder='输出目录(必填)',
+                        btn_text='选目录', slot=self.pick_out)
         self.apply_op_fields = lambda: None
 
     def _pick(self, edit, filt):

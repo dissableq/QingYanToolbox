@@ -108,18 +108,16 @@ class ConvertPage(FunctionPage):
             '转换产物默认放在源文件旁的「_转换结果」文件夹，原文件保持不动。')
     OPS = tuple(c[0] for c in CONVERT_LIST)
     OP_FIELDS = {}
-    ALWAYS_VISIBLE = ('out_dir', 'out_btn', 'conv_info')
+    ALWAYS_VISIBLE = ('out_dir', 'conv_info')
     REQUIRED_FIELDS = {}
     EXPECTED_EXTS = ()   # 由 convert_ops.supported_exts 动态守卫
 
     def build_options(self, form):
         self._field(form, 'op', '转换方向', _combo(self.OPS))
-        od = QLineEdit()
-        od.setPlaceholderText('留空=源文件旁「_转换结果」文件夹')
-        self._field(form, 'out_dir', '输出目录', od)
-        ob = QPushButton('输出到…')
-        ob.clicked.connect(self.pick_out)
-        form.addRow('', ob)
+        self._dir_field(
+            form, 'out_dir', '输出目录',
+            placeholder='留空=源文件旁「_转换结果」文件夹',
+            btn_text='输出到…', slot=self.pick_out)
         self._conv_info = QLabel('')
         self._conv_info.setWordWrap(True)
         self._conv_info.setStyleSheet(
@@ -135,7 +133,7 @@ class ConvertPage(FunctionPage):
         if item is None:
             self._conv_info.setText('')
             return
-        self._conv_info.setText(f'💡 {item[2]}\n支持 {item[3]}')
+        self._conv_info.setText(f'说明：{item[2]}\n支持 {item[3]}')
 
     def pick_out(self):
         d = QFileDialog.getExistingDirectory(self, '选择输出目录')
