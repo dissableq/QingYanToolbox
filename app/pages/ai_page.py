@@ -1,21 +1,20 @@
 # -*- coding: utf-8 -*-
-"""AI 智能工作台: OpenAI 兼容协议 + 本地离线 OCR 文本抽取。"""
+"""AI 智能工作台: 输入需求直出最终文件（混合工具编排 + AST 安全沙箱 + 本地离线 OCR）。"""
 from __future__ import annotations
 
 import os
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
-                               QFrame, QGroupBox, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMessageBox, QPlainTextEdit, QPushButton,
-                               QSplitter, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
+                               QGridLayout, QGroupBox, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QPlainTextEdit, QPushButton, QSplitter,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from app.design import repolish
 from app.layouts import WrapRow
-from engine import ai_ops
+from engine import ai_agent, ai_ops
 from engine.core import collect_files
 from engine.store import ParamStore
 from engine.undo import undo_actions
@@ -23,6 +22,7 @@ from engine.undo import undo_actions
 
 class AiWorker(QThread):
     progress = Signal(int, int, str, float)
+    step_update = Signal(int, str, str, str, str)
     ready = Signal(object)
     error = Signal(str)
 
@@ -36,43 +36,44 @@ class AiWorker(QThread):
 
     def run(self):
         try:
-            res = self.task_fn(lambda: self.stopped, self.progress.emit)
+            res = self.task_fn(lambda: self.stopped, self.progress.emit, self.step_update.emit)
             self.ready.emit(res)
         except Exception as exc:
             self.error.emit(str(exc))
 
 
+def _format_size_label(path: str) -> str:
+    ext = os.path.splitext(path)[1].lstrip('.').upper() or 'FILE'
+    try:
+        sz = os.path.getsize(path)
+    except OSError:
+        return ext
+    if sz < 1024:
+        return f'{ext} · {sz} B'
+    if sz < 1024 * 1024:
+        return f'{ext} · {sz / 1024:.1f} KB'
+    return f'{ext} · {sz / (1024 * 1024):.2f} MB'
+
+
 class AiWorkbenchPage(QWidget):
     title = 'AI 智能工作台'
     kind = 'ai'
-    OPS = (
-        '批量文档摘要汇总',
-        '批量结构化提取→Excel',
-        'AI 智能重命名',
-        'AI 智能分类归档',
-        '批量翻译与润色',
-        '自然语言助手与正则生成',
-    )
+    OPS = ('按需求直接处理并输出文件',)
     OP_HINTS = {
-        '批量文档摘要汇总': '批量读取 Word/PDF/Excel/PPT/文本/图片，输出摘要汇总 Excel 与 Markdown',
-        '批量结构化提取→Excel': '按自定义字段从大量文档里提取结构化信息并汇总入表',
-        'AI 智能重命名': '按内容语义智能生成规范文件名，先预览确认，执行后支持撤销',
-        'AI 智能分类归档': '按内容自动分类并整理进子文件夹，先预览确认，支持复制或移动撤销',
-        '批量翻译与润色': '批量翻译或润色文档并保存到新目录，原文件保持不动',
-        '自然语言助手与正则生成': '用大白话描述需求，自动推荐合适工具并生成正则表达式（支持纯离线兜底）',
+        '按需求直接处理并输出文件': '拖入文件并直接用大白话输入要求，AI 自动读取、处理并输出最终文件（默认不动原文件）',
     }
 
     def _op_widget(self):
-        return self.mode_combo
+        return None
 
     def __init__(self, main):
         super().__init__()
         self.main = main
         self.worker = None
         self._plan = None
-        self._plan_mode = None
         self.undo_actions = []
         self._last_out_dir = ''
+        self._step_rows: list[dict] = []
         self.setAcceptDrops(True)
         self.setObjectName('aiWorkbenchPage')
 
@@ -83,7 +84,9 @@ class AiWorkbenchPage(QWidget):
         cap = QLabel('AI 智能工作台')
         cap.setProperty('role', 'title')
         root.addWidget(cap)
-        desc = QLabel('支持本机离线 Ollama / LM Studio 及各类 OpenAI 兼容接口（默认不联网，仅在测试连接或执行 AI 任务时按需请求）。')
+        desc = QLabel(
+            '拖入文件（或留空直接生成）→ 用大白话输入最终目的 → AI 自动读文件、编排工具或运行安全沙箱脚本，直接产出 Word / Excel / PPT / PDF / 整理文件（默认零联网、不动原文件）。'
+        )
         desc.setProperty('role', 'muted')
         desc.setWordWrap(True)
         root.addWidget(desc)
@@ -143,14 +146,14 @@ class AiWorkbenchPage(QWidget):
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(10)
 
-        file_box = QGroupBox('01  输入文件（支持拖入）')
+        file_box = QGroupBox('01  输入文件（可选，支持拖入文件或文件夹）')
         self.file_box = file_box
         fv = QVBoxLayout(file_box)
         fv.setSpacing(8)
         self.file_edit = QLineEdit()
         self.file_edit.setObjectName('ai_input')
         self.file_edit.setClearButtonEnabled(True)
-        self.file_edit.setPlaceholderText('选择文件或文件夹路径(支持直接拖入)')
+        self.file_edit.setPlaceholderText('选择或拖入要处理的文件 / 文件夹（留空也可按要求从零生成新文件）')
         self.file_edit.textChanged.connect(self._update_count)
         fv.addWidget(self.file_edit)
         fb_row = QHBoxLayout()
@@ -162,7 +165,7 @@ class AiWorkbenchPage(QWidget):
         b_clr.clicked.connect(self.file_edit.clear)
         self.recursive_cb = QCheckBox('包含子文件夹')
         self.recursive_cb.toggled.connect(self._update_count)
-        self.count_label = QLabel('已选 0 个文件')
+        self.count_label = QLabel('未选文件 · 可直接按需求生成')
         self.count_label.setProperty('role', 'muted')
         fb_row.addWidget(b_files)
         fb_row.addWidget(b_dir)
@@ -173,121 +176,124 @@ class AiWorkbenchPage(QWidget):
         fv.addLayout(fb_row)
         lv.addWidget(file_box)
 
-        param_box = QGroupBox('02  AI 任务与参数')
-        self.form = QFormLayout(param_box)
-        self.form.setLabelAlignment(Qt.AlignLeft)
-        self.form.setSpacing(10)
-        self.mode_combo = QComboBox()
-        self.mode_combo.setObjectName('ai_mode')
-        self.mode_combo.addItems(self.OPS)
-        self.mode_combo.currentIndexChanged.connect(self._sync_mode_fields)
-        self.form.addRow('任务模式', self.mode_combo)
+        req_box = QGroupBox('02  直接告诉我你要做什么')
+        rv_req = QVBoxLayout(req_box)
+        rv_req.setSpacing(8)
 
-        self.mode_hint = QLabel('')
-        self.mode_hint.setWordWrap(True)
-        self.mode_hint.setProperty('role', 'muted')
-        self.form.addRow('', self.mode_hint)
+        self.prompt_edit = QPlainTextEdit()
+        self.prompt_edit.setObjectName('ai_prompt')
+        self.prompt_edit.setMinimumHeight(112)
+        self.prompt_edit.setPlaceholderText(
+            '直接输入最终要求（按 Ctrl+Enter 立即执行），例如：\n'
+            '· 读取这些合同，提取「编号、甲方、金额、日期」，生成带汇总行和美观样式的《合同台账.xlsx》\n'
+            '· 把这批扫描件 PDF 先离线 OCR 识字再对手机号和身份证脱敏，最后合并输出为《归档件.docx》'
+        )
+        self.prompt_edit.textChanged.connect(self._on_prompt_changed)
+        rv_req.addWidget(self.prompt_edit, 1)
 
-        self.fields_edit = QLineEdit()
-        self.fields_edit.setPlaceholderText('逗号分隔字段，如：合同编号,甲方,金额,签约日期')
-        self._add_form_row('fields', '提取字段', self.fields_edit)
+        chips_label = QLabel('常用场景示例（点击填入，可自由改写）：')
+        chips_label.setProperty('role', 'muted')
+        rv_req.addWidget(chips_label)
+        chips_wrap = WrapRow()
+        self.example_chips: list[QPushButton] = []
+        for idx, (label, text) in enumerate(ai_agent.QUICK_EXAMPLES):
+            btn = QPushButton(label)
+            btn.setObjectName(f'aiExample_{idx}')
+            btn.setProperty('exampleChip', True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(text)
+            btn.clicked.connect(lambda _=False, t=text: self._apply_example(t))
+            chips_wrap.addWidget(btn)
+            self.example_chips.append(btn)
+        rv_req.addLayout(chips_wrap)
 
-        self.rename_rule_edit = QLineEdit()
-        self.rename_rule_edit.setPlaceholderText('如：YYYYMMDD_客户名_文档主题')
-        self._add_form_row('rename_rule', '命名规则', self.rename_rule_edit)
-
-        self.cats_edit = QLineEdit()
-        self.cats_edit.setPlaceholderText('逗号分隔候选分类(留空则自动归纳)，如：合同,发票,报告')
-        self._add_form_row('cats', '分类标签', self.cats_edit)
-
-        self.copy_mode_cb = QCheckBox('归档时仅复制（保留原文件）')
-        self._add_form_row('copy_mode', '', self.copy_mode_cb)
-
-        self.trans_mode_combo = QComboBox()
-        self.trans_mode_combo.addItems(('翻译文档', '专业润色与纠偏'))
-        self._add_form_row('trans_mode', '处理方式', self.trans_mode_combo)
-
-        self.lang_combo = QComboBox()
-        self.lang_combo.addItems(('中文', '英文', '日文', '韩文', '法文', '德文'))
-        self._add_form_row('lang', '目标语言', self.lang_combo)
-
-        self.nl_query_edit = QPlainTextEdit()
-        self.nl_query_edit.setMaximumHeight(82)
-        self.nl_query_edit.setPlaceholderText('用大白话描述需求，如：我想把扫描件 PDF 里的手机号全部脱敏，并提取匹配手机号的正则')
-        self._add_form_row('nl_query', '需求描述', self.nl_query_edit)
-
-        self.extra_edit = QLineEdit()
-        self.extra_edit.setPlaceholderText('可选附加要求（如输出风格/重点关注内容）')
-        self._add_form_row('extra', '补充要求', self.extra_edit)
-
-        self.use_ocr_cb = QCheckBox('遇到图片或扫描件 PDF 时自动启用本地离线 OCR 取字')
-        self.use_ocr_cb.setChecked(True)
-        self._add_form_row('use_ocr', '', self.use_ocr_cb)
-
-        od_row = QWidget()
-        oh = QHBoxLayout(od_row)
-        oh.setContentsMargins(0, 0, 0, 0)
-        oh.setSpacing(8)
+        od_row = QHBoxLayout()
+        od_row.setSpacing(8)
+        od_row.addWidget(QLabel('输出目录：'))
         self.out_dir_edit = QLineEdit()
-        self.out_dir_edit.setPlaceholderText('留空=保存到首个源文件旁「_AI结果」目录')
+        self.out_dir_edit.setPlaceholderText('留空=保存到首个源文件旁「_AI结果」目录（绝不覆盖源文件）')
         ob = QPushButton('选择目录')
         ob.clicked.connect(self.pick_out)
-        oh.addWidget(self.out_dir_edit, 1)
-        oh.addWidget(ob)
-        self._add_form_row('out_dir', '输出目录', od_row)
-        lv.addWidget(param_box, 1)
+        od_row.addWidget(self.out_dir_edit, 1)
+        od_row.addWidget(ob)
+        rv_req.addLayout(od_row)
 
+        opt_grid = QGridLayout()
+        opt_grid.setHorizontalSpacing(14)
+        opt_grid.setVerticalSpacing(6)
+        self.use_ocr_cb = QCheckBox('扫描件/图片自动离线 OCR 取字')
+        self.use_ocr_cb.setChecked(True)
+        self.preview_first_cb = QCheckBox('执行前先预览方案')
+        self.preview_first_cb.setChecked(False)
+        self.preview_first_cb.toggled.connect(self._sync_action_buttons)
+        self.allow_inplace_cb = QCheckBox('允许原地修改/重命名（自动备份可撤销）')
+        self.allow_inplace_cb.setChecked(False)
+        self.allow_sandbox_cb = QCheckBox('允许安全沙箱脚本（复杂计算/排版）')
+        self.allow_sandbox_cb.setChecked(True)
+        opt_grid.addWidget(self.use_ocr_cb, 0, 0)
+        opt_grid.addWidget(self.preview_first_cb, 0, 1)
+        opt_grid.addWidget(self.allow_inplace_cb, 1, 0)
+        opt_grid.addWidget(self.allow_sandbox_cb, 1, 1)
+        rv_req.addLayout(opt_grid)
+
+        lv.addWidget(req_box, 1)
+
+        # ------------------------------------------------ 右栏：实时步骤与最终产出文件
         right = QWidget()
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
-        self.result_summary = QLabel('选择模式并配置好参数后即可预览或执行。')
+
+        self.result_summary = QLabel('输入需求后点击「按需求直接执行」，执行步骤与最终文件将显示在下方。')
         self.result_summary.setProperty('role', 'section')
         self.result_summary.setWordWrap(True)
         rv.addWidget(self.result_summary)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setObjectName('ai_results')
-        self.table.setHorizontalHeaderLabels(('项目', '状态 / 分类', '结果 / 推荐路径', '说明 / 依据'))
-        self.table.verticalHeader().setVisible(False)
-        self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 170)
-        self.table.doubleClicked.connect(self._on_table_double_click)
-        rv.addWidget(self.table, 1)
+        right_split = QSplitter(Qt.Vertical)
+        right_split.setChildrenCollapsible(False)
+        right_split.setHandleWidth(6)
 
-        self.nl_panel = QFrame()
-        self.nl_panel.setProperty('card', True)
-        nlv = QVBoxLayout(self.nl_panel)
-        nlv.setContentsMargins(14, 12, 14, 12)
-        nlv.setSpacing(8)
-        self.nl_answer = QLabel('')
-        self.nl_answer.setWordWrap(True)
-        nlv.addWidget(self.nl_answer)
-        rx_row = QHBoxLayout()
-        self.nl_regex_edit = QLineEdit()
-        self.nl_regex_edit.setReadOnly(True)
-        self.nl_regex_edit.setPlaceholderText('生成的正则表达式将显示在这里')
-        copy_rx = QPushButton('复制正则')
-        copy_rx.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.nl_regex_edit.text()))
-        rx_row.addWidget(self.nl_regex_edit, 1)
-        rx_row.addWidget(copy_rx)
-        nlv.addLayout(rx_row)
-        self.nl_list = QListWidget()
-        self.nl_list.setMaximumHeight(140)
-        self.nl_list.itemDoubleClicked.connect(self._jump_recommended)
-        nlv.addWidget(self.nl_list)
-        self.nl_panel.hide()
-        rv.addWidget(self.nl_panel)
+        steps_box = QGroupBox('执行方案与实时进度')
+        sb_l = QVBoxLayout(steps_box)
+        sb_l.setContentsMargins(10, 14, 10, 10)
+        self.steps_table = QTableWidget(0, 4)
+        self.steps_table.setObjectName('ai_steps')
+        self.steps_table.setHorizontalHeaderLabels(('步骤', '方式', '状态', '说明'))
+        self.steps_table.verticalHeader().setVisible(False)
+        self.steps_table.setShowGrid(False)
+        self.steps_table.setAlternatingRowColors(True)
+        self.steps_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.steps_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.steps_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.steps_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.steps_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        sb_l.addWidget(self.steps_table)
+        right_split.addWidget(steps_box)
+
+        outputs_box = QGroupBox('最终产出文件（双击直接打开）')
+        ob_l = QVBoxLayout(outputs_box)
+        ob_l.setContentsMargins(10, 14, 10, 10)
+        self.outputs_table = QTableWidget(0, 3)
+        self.outputs_table.setObjectName('ai_outputs')
+        self.outputs_table.setHorizontalHeaderLabels(('产出文件', '格式 / 大小', '保存路径'))
+        self.outputs_table.verticalHeader().setVisible(False)
+        self.outputs_table.setShowGrid(False)
+        self.outputs_table.setAlternatingRowColors(True)
+        self.outputs_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.outputs_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
+        self.outputs_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.outputs_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.outputs_table.setColumnWidth(0, 180)
+        self.outputs_table.doubleClicked.connect(self._open_selected_output)
+        ob_l.addWidget(self.outputs_table)
+        right_split.addWidget(outputs_box)
+
+        right_split.setSizes([240, 260])
+        rv.addWidget(right_split, 1)
 
         splitter.addWidget(left)
         splitter.addWidget(right)
-        splitter.setSizes([520, 520])
+        splitter.setSizes([540, 520])
         root.addWidget(splitter, 1)
 
         # ------------------------------------------------ 动作栏
@@ -298,29 +304,29 @@ class AiWorkbenchPage(QWidget):
         ab_l.setContentsMargins(16, 10, 16, 10)
         ab_l.setSpacing(10)
 
-        self.preview_btn = QPushButton('生成 AI 预览方案')
-        self.preview_btn.setObjectName('ai_preview')
-        self.preview_btn.clicked.connect(self.do_preview)
-
-        self.run_btn = QPushButton('开始执行')
+        self.run_btn = QPushButton('按需求直接执行')
         self.run_btn.setObjectName('ai_run')
         self.run_btn.setProperty('accent', True)
         self.run_btn.clicked.connect(self.do_run)
+
+        self.replan_btn = QPushButton('重新生成方案')
+        self.replan_btn.setVisible(False)
+        self.replan_btn.clicked.connect(self.do_replan)
 
         self.cancel_btn = QPushButton('取消任务')
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.do_cancel)
 
-        self.open_out_btn = QPushButton('打开结果目录')
+        self.open_out_btn = QPushButton('打开输出目录')
         self.open_out_btn.setVisible(False)
         self.open_out_btn.clicked.connect(self._open_out)
 
-        self.undo_btn = QPushButton('撤销本次操作')
+        self.undo_btn = QPushButton('撤销原地修改')
         self.undo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self.do_undo)
 
-        ab_l.addWidget(self.preview_btn)
         ab_l.addWidget(self.run_btn)
+        ab_l.addWidget(self.replan_btn)
         ab_l.addWidget(self.cancel_btn)
         ab_l.addStretch(1)
         ab_l.addWidget(self.open_out_btn)
@@ -329,13 +335,33 @@ class AiWorkbenchPage(QWidget):
 
         self._load_config()
         self.preset_combo.currentIndexChanged.connect(self._apply_preset)
-        self._sync_mode_fields()
+        self._sync_action_buttons()
 
-    def _add_form_row(self, key: str, label: str, widget):
-        if not hasattr(self, '_mode_rows'):
-            self._mode_rows = {}
-        self._mode_rows[key] = widget
-        self.form.addRow(label, widget)
+    def _apply_example(self, text: str):
+        self.prompt_edit.setPlainText(text)
+        self.prompt_edit.setFocus()
+
+    def _on_prompt_changed(self):
+        if self._plan is not None:
+            self._plan = None
+            self._sync_action_buttons()
+
+    def _sync_action_buttons(self):
+        if getattr(self.main, '_task_running', False) and self.worker and self.worker.isRunning():
+            return
+        preview_mode = self.preview_first_cb.isChecked()
+        if not preview_mode:
+            self._plan = None
+            self.run_btn.setText('按需求直接执行')
+            self.replan_btn.setVisible(False)
+        elif self._plan is not None:
+            self.run_btn.setText('确认执行方案')
+            self.replan_btn.setVisible(True)
+        else:
+            self.run_btn.setText('生成执行方案')
+            self.replan_btn.setVisible(False)
+        self.run_btn.setEnabled(True)
+        repolish(self.run_btn)
 
     def _load_config(self):
         cfg = ParamStore().load_ai_config()
@@ -371,42 +397,6 @@ class AiWorkbenchPage(QWidget):
             ParamStore().save_ai_config(self._current_config())
         except Exception:
             pass
-
-    def _sync_mode_fields(self):
-        mode = self.mode_combo.currentText()
-        self.mode_hint.setText('提示：' + self.OP_HINTS.get(mode, ''))
-        vis_map = {
-            '批量文档摘要汇总': {'extra', 'use_ocr', 'out_dir'},
-            '批量结构化提取→Excel': {'fields', 'use_ocr', 'out_dir'},
-            'AI 智能重命名': {'rename_rule', 'use_ocr'},
-            'AI 智能分类归档': {'cats', 'copy_mode', 'use_ocr', 'out_dir'},
-            '批量翻译与润色': {'trans_mode', 'lang', 'extra', 'use_ocr', 'out_dir'},
-            '自然语言助手与正则生成': {'nl_query'},
-        }
-        active = vis_map.get(mode, set())
-        for key, w in self._mode_rows.items():
-            vis = key in active
-            lbl = self.form.labelForField(w)
-            w.setVisible(vis)
-            if lbl is not None:
-                lbl.setVisible(vis)
-
-        is_plan_mode = mode in ('AI 智能重命名', 'AI 智能分类归档')
-        self.preview_btn.setVisible(is_plan_mode)
-        self.nl_panel.setVisible(mode == '自然语言助手与正则生成')
-        if is_plan_mode:
-            has_plan = self._plan is not None and self._plan_mode == mode
-            self.run_btn.setText('执行已预览方案')
-            self.run_btn.setEnabled(has_plan)
-            self.preview_btn.setProperty('accent', not has_plan)
-            self.run_btn.setProperty('accent', has_plan)
-        else:
-            self.run_btn.setText('开始分析与推荐' if mode == '自然语言助手与正则生成' else '开始处理')
-            self.run_btn.setEnabled(True)
-            self.run_btn.setProperty('accent', True)
-            self.preview_btn.setProperty('accent', False)
-        repolish(self.preview_btn)
-        repolish(self.run_btn)
 
     def pick_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, '选择要处理的文件')
@@ -444,28 +434,26 @@ class AiWorkbenchPage(QWidget):
 
     def _update_count(self):
         n = len(self.current_files())
-        self.count_label.setText(f'已选 {n} 个文件')
-        self._plan = None
-        if self.mode_combo.currentText() in ('AI 智能重命名', 'AI 智能分类归档'):
-            self._sync_mode_fields()
+        self.count_label.setText(f'已选 {n} 个文件' if n else '未选文件 · 可直接按需求生成')
+        if self._plan is not None:
+            self._plan = None
+            self._sync_action_buttons()
 
     def _set_busy(self, on: bool):
         self.test_btn.setEnabled(not on)
-        self.preview_btn.setEnabled(not on)
+        self.replan_btn.setEnabled(not on)
         self.cancel_btn.setEnabled(on)
-        self.mode_combo.setEnabled(not on)
+        self.run_btn.setEnabled(not on)
         self.main.set_running(on, 'AI 智能工作台')
         if not on:
-            self._sync_mode_fields()
-        else:
-            self.run_btn.setEnabled(False)
+            self._sync_action_buttons()
 
     def do_test_conn(self):
         cfg = self._current_config()
         self._save_config()
         self.conn_status.setText('正在测试连接…')
 
-        def _work(_cancel, _prog):
+        def _work(_cancel, _prog, _step):
             return ('test', ai_ops.test_connection(cfg))
 
         self._launch(_work)
@@ -474,78 +462,82 @@ class AiWorkbenchPage(QWidget):
         d = self.out_dir_edit.text().strip()
         if d:
             return d
-        base = os.path.dirname(os.path.abspath(files[0])) if files else os.getcwd()
+        if files:
+            base = os.path.dirname(os.path.abspath(files[0]))
+        else:
+            base = os.path.join(os.path.expanduser('~'), 'Desktop')
+            if not os.path.isdir(base):
+                base = os.getcwd()
         return os.path.join(base, '_AI结果')
 
-    def do_preview(self):
-        mode = self.mode_combo.currentText()
-        files = self.current_files()
-        if not files:
-            QMessageBox.information(self, self.main.APP_NAME, '请先选择要处理的文件或文件夹')
-            return
-        cfg = self._current_config()
-        self._save_config()
-        use_ocr = self.use_ocr_cb.isChecked()
-        if mode == 'AI 智能重命名':
-            rule = self.rename_rule_edit.text().strip()
-            self._launch(lambda c, p: ('plan_rename', ai_ops.ai_plan_smart_rename(
-                files, cfg, rule, use_ocr=use_ocr, cancel=c, progress=p)))
-        elif mode == 'AI 智能分类归档':
-            cats = [x.strip() for x in self.cats_edit.text().replace('，', ',').split(',') if x.strip()]
-            target_root = self.out_dir_edit.text().strip() or os.path.dirname(os.path.abspath(files[0]))
-            self._launch(lambda c, p: ('plan_classify', ai_ops.ai_plan_smart_classify(
-                files, cfg, cats, target_root, use_ocr=use_ocr, cancel=c, progress=p)))
+    def do_replan(self):
+        self._plan = None
+        self._sync_action_buttons()
+        self.do_run()
 
     def do_run(self):
-        mode = self.mode_combo.currentText()
+        req = self.prompt_edit.toPlainText().strip()
+        if not req:
+            QMessageBox.information(self, self.main.APP_NAME, '请先直接输入你希望完成的任务需求')
+            self.prompt_edit.setFocus()
+            return
         cfg = self._current_config()
         self._save_config()
-        if mode == '自然语言助手与正则生成':
-            query = self.nl_query_edit.toPlainText().strip()
-            if not query:
-                QMessageBox.information(self, self.main.APP_NAME, '请先输入需求描述')
-                return
-            tools = []
-            home = self.main.pages[0] if self.main.pages else None
-            if home and hasattr(home, '_entries'):
-                tools = list(home._entries)
-            self._launch(lambda _c, _p: ('nl', ai_ops.ai_nl_assistant(query, cfg, tools)))
-            return
-
-        if mode in ('AI 智能重命名', 'AI 智能分类归档'):
-            if self._plan is None or self._plan_mode != mode:
-                self.do_preview()
-                return
-            plan = list(self._plan)
-            if mode == 'AI 智能重命名':
-                self._launch(lambda _c, _p: ('exec_undo', ai_ops.ai_apply_rename_plan(plan)))
-            else:
-                copy_mode = self.copy_mode_cb.isChecked()
-                self._launch(lambda _c, _p: ('exec_undo', ai_ops.ai_apply_classify_plan(plan, copy_mode=copy_mode)))
-            return
-
         files = self.current_files()
-        if not files:
-            QMessageBox.information(self, self.main.APP_NAME, '请先选择要处理的文件或文件夹')
-            return
         out_dir = self._resolve_out_dir(files)
+        allow_inplace = self.allow_inplace_cb.isChecked()
+        allow_sandbox = self.allow_sandbox_cb.isChecked()
         use_ocr = self.use_ocr_cb.isChecked()
-        extra = self.extra_edit.text().strip()
-        if mode == '批量文档摘要汇总':
-            self._launch(lambda c, p: ('summary', ai_ops.ai_summarize_files(
-                files, cfg, out_dir, extra, use_ocr=use_ocr, cancel=c, progress=p), out_dir))
-        elif mode == '批量结构化提取→Excel':
-            fields = [x.strip() for x in self.fields_edit.text().replace('，', ',').split(',') if x.strip()]
-            if not fields:
-                QMessageBox.warning(self, self.main.APP_NAME, '请填写提取字段（逗号分隔）')
-                return
-            self._launch(lambda c, p: ('extract', ai_ops.ai_extract_to_excel(
-                files, cfg, fields, out_dir, use_ocr=use_ocr, cancel=c, progress=p), out_dir))
-        elif mode == '批量翻译与润色':
-            tmode = 'translate' if self.trans_mode_combo.currentIndex() == 0 else 'polish'
-            lang = self.lang_combo.currentText()
-            self._launch(lambda c, p: ('translate', ai_ops.ai_translate_or_polish(
-                files, cfg, tmode, lang, out_dir, extra, use_ocr=use_ocr, cancel=c, progress=p), out_dir))
+
+        if self.preview_first_cb.isChecked() and self._plan is None:
+            self.result_summary.setText('正在分析输入文件并规划执行方案…')
+            self.outputs_table.setRowCount(0)
+            self._launch(lambda c, p, _s: (
+                'plan',
+                ai_agent.plan_ai_task(
+                    req, files, cfg, out_dir,
+                    allow_inplace=allow_inplace,
+                    allow_sandbox=allow_sandbox,
+                    use_ocr=use_ocr,
+                    cancel=c, progress=p,
+                ),
+                out_dir,
+            ))
+            return
+
+        if self._plan is not None:
+            plan = dict(self._plan)
+            self._init_steps_table(plan.get('steps') or [])
+            self.result_summary.setText('正在按已确认方案执行并生成最终文件…')
+            self.outputs_table.setRowCount(0)
+            self._launch(lambda c, p, s: (
+                'exec',
+                ai_agent.execute_ai_plan(
+                    plan, files, cfg, out_dir,
+                    allow_inplace=allow_inplace,
+                    allow_sandbox=allow_sandbox,
+                    use_ocr=use_ocr,
+                    cancel=c, progress=p, on_step=s,
+                ),
+                out_dir,
+            ))
+            return
+
+        self.steps_table.setRowCount(0)
+        self.outputs_table.setRowCount(0)
+        self._step_rows = []
+        self.result_summary.setText('正在理解需求并直接处理输出最终文件…')
+        self._launch(lambda c, p, s: (
+            'exec',
+            ai_agent.run_ai_requirement(
+                req, files, cfg, out_dir,
+                allow_inplace=allow_inplace,
+                allow_sandbox=allow_sandbox,
+                use_ocr=use_ocr,
+                cancel=c, progress=p, on_step=s,
+            ),
+            out_dir,
+        ))
 
     def _launch(self, task_fn):
         if getattr(self.main, '_task_running', False):
@@ -553,6 +545,7 @@ class AiWorkbenchPage(QWidget):
             return
         self.worker = AiWorker(task_fn)
         self.worker.progress.connect(self.main.on_progress)
+        self.worker.step_update.connect(self._on_step_update)
         self.worker.ready.connect(self._on_ready)
         self.worker.error.connect(self._on_error)
         self._set_busy(True)
@@ -562,6 +555,49 @@ class AiWorkbenchPage(QWidget):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.result_summary.setText('正在取消…')
+
+    def _init_steps_table(self, steps: list):
+        self._step_rows = [
+            {
+                'title': str(s.get('title') or s.get('action') or f'步骤 {i + 1}'),
+                'action': str(s.get('action') or ''),
+                'status': '待执行',
+                'detail': '',
+            }
+            for i, s in enumerate(steps)
+        ]
+        self._render_steps_table()
+
+    def _render_steps_table(self):
+        self.steps_table.setRowCount(len(self._step_rows))
+        for i, row in enumerate(self._step_rows):
+            vals = (row['title'], row['action'], row['status'], row['detail'])
+            for j, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                it.setToolTip(str(val))
+                self.steps_table.setItem(i, j, it)
+
+    def _on_step_update(self, idx: int, action: str, title: str, status: str, detail: str):
+        while len(self._step_rows) <= idx:
+            self._step_rows.append({'title': '', 'action': '', 'status': '', 'detail': ''})
+        self._step_rows[idx] = {
+            'title': title,
+            'action': action,
+            'status': status,
+            'detail': detail,
+        }
+        self._render_steps_table()
+
+    def _fill_outputs_table(self, outputs: list):
+        self.outputs_table.setRowCount(len(outputs))
+        for i, path in enumerate(outputs):
+            vals = (os.path.basename(path), _format_size_label(path), path)
+            for j, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                it.setToolTip(str(val))
+                if j == 0:
+                    it.setData(Qt.UserRole, path)
+                self.outputs_table.setItem(i, j, it)
 
     def _on_error(self, message: str):
         self._set_busy(False)
@@ -580,100 +616,56 @@ class AiWorkbenchPage(QWidget):
                 QMessageBox.warning(self, '连接测试', msg)
             return
 
-        if kind in ('summary', 'extract'):
-            results, out_file = payload[1]
-            self._last_out_dir = payload[2]
-            self._fill_results(results)
-            ok_n = sum(1 for r in results if r.status == 'ok')
-            self.result_summary.setText(f'完成：成功 {ok_n}/{len(results)}' + (f' · 已导出 {out_file}' if out_file else ''))
-            self.open_out_btn.setVisible(bool(out_file or self._last_out_dir))
-            self.main.show_status(self.result_summary.text())
-            return
-
-        if kind == 'translate':
-            results = payload[1]
-            self._last_out_dir = payload[2]
-            self._fill_results(results)
-            ok_n = sum(1 for r in results if r.status == 'ok')
-            self.result_summary.setText(f'处理完成：成功 {ok_n}/{len(results)} · 输出目录：{self._last_out_dir}')
-            self.open_out_btn.setVisible(True)
-            self.main.show_status(self.result_summary.text())
-            return
-
-        if kind == 'plan_rename':
+        if kind == 'plan':
             plan = payload[1]
+            self._last_out_dir = payload[2]
             self._plan = plan
-            self._plan_mode = 'AI 智能重命名'
-            rows = [(r['old_name'], '错误' if r['error'] else '重命名', r['new_name'], r['error'] or r['reason']) for r in plan]
-            self._fill_table(rows)
-            self.result_summary.setText(f'已生成 {len(plan)} 项重命名预览，请核对后点击「执行已预览方案」。')
-            self._sync_mode_fields()
+            self._init_steps_table(plan.get('steps') or [])
+            self.result_summary.setText(
+                f'已规划 {len(plan.get("steps") or [])} 个步骤：{plan.get("summary") or ""}（核对后点击「确认执行方案」）'
+            )
+            self._sync_action_buttons()
+            self.main.show_status('AI 方案已生成，等待确认执行')
             return
 
-        if kind == 'plan_classify':
-            plan = payload[1]
-            self._plan = plan
-            self._plan_mode = 'AI 智能分类归档'
-            rows = [(os.path.basename(r['path']), '错误' if r['error'] else r['category'], r['dest'], r['error'] or r['reason']) for r in plan]
-            self._fill_table(rows)
-            self.result_summary.setText(f'已生成 {len(plan)} 项智能分类预览，请核对后点击「执行已预览方案」。')
-            self._sync_mode_fields()
-            return
-
-        if kind == 'exec_undo':
-            results, actions = payload[1]
+        if kind == 'exec':
+            res = payload[1]
+            self._last_out_dir = payload[2]
             self._plan = None
+            steps = res.get('steps') or []
+            if steps:
+                self._step_rows = [
+                    {
+                        'title': s.get('title', ''),
+                        'action': s.get('action', ''),
+                        'status': s.get('status', ''),
+                        'detail': s.get('detail', ''),
+                    }
+                    for s in steps
+                ]
+                self._render_steps_table()
+            outputs = [p for p in (res.get('outputs') or []) if os.path.exists(p)]
+            self._fill_outputs_table(outputs)
+            actions = res.get('undo_actions') or []
             self.undo_actions = actions
             self.undo_btn.setEnabled(bool(actions))
-            self._fill_results(results)
-            ok_n = sum(1 for r in results if r.status == 'ok')
-            self.result_summary.setText(f'执行完成：成功 {ok_n}/{len(results)}' + ('（支持一键撤销）' if actions else ''))
-            self._sync_mode_fields()
-            return
+            self.open_out_btn.setVisible(bool(outputs or os.path.isdir(self._last_out_dir)))
+            if res.get('ok'):
+                self.result_summary.setText(
+                    f'完成：{res.get("summary") or "已输出最终文件"} · 共产出 {len(outputs)} 个文件（双击可打开）'
+                )
+            else:
+                self.result_summary.setText(res.get('error') or '部分步骤执行失败')
+                QMessageBox.warning(self, self.main.APP_NAME, res.get('error') or '执行失败')
+            self.main.show_status(self.result_summary.text())
+            self._sync_action_buttons()
 
-        if kind == 'nl':
-            data = payload[1]
-            self.nl_panel.show()
-            self.nl_answer.setText(data.get('explanation', ''))
-            self.nl_regex_edit.setText(data.get('regex', ''))
-            self.nl_list.clear()
-            rows = []
-            for p, o, reason in data.get('recommended') or []:
-                it = QListWidgetItem(f'[{p}] {o or p} — {reason}')
-                it.setData(Qt.UserRole, (p, o or None))
-                self.nl_list.addItem(it)
-                rows.append((o or p, p, '双击可跳转该工具', reason))
-            self._fill_table(rows)
-            self.result_summary.setText(f'已匹配 {len(rows)} 个推荐工具（双击条目直达）。')
-
-    def _fill_results(self, results):
-        rows = [
-            (os.path.basename(r.path),
-             {'ok': '成功', 'fail': '失败', 'skipped': '跳过'}.get(r.status, r.status),
-             r.output or '',
-             r.detail or '')
-            for r in results
-        ]
-        self._fill_table(rows)
-
-    def _fill_table(self, rows):
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            for j, val in enumerate(row):
-                it = QTableWidgetItem(str(val))
-                it.setToolTip(str(val))
-                self.table.setItem(i, j, it)
-
-    def _jump_recommended(self, item: QListWidgetItem):
-        pair = item.data(Qt.UserRole)
-        if isinstance(pair, tuple) and len(pair) == 2:
-            self.main.goto_feature(pair[0], pair[1])
-
-    def _on_table_double_click(self, index):
-        if self.mode_combo.currentText() == '自然语言助手与正则生成':
-            row = index.row()
-            if 0 <= row < self.nl_list.count():
-                self._jump_recommended(self.nl_list.item(row))
+    def _open_selected_output(self, index):
+        it = self.outputs_table.item(index.row(), 0)
+        if it is not None:
+            path = it.data(Qt.UserRole)
+            if path and os.path.exists(path):
+                self.main.open_path(path)
 
     def _open_out(self):
         if self._last_out_dir and os.path.isdir(self._last_out_dir):

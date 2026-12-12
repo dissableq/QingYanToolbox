@@ -510,7 +510,8 @@ def image_trim_border(path: str, options: dict) -> FileResult:
 # ============================================================ 文本 新增功能
 def _save_text_preserving_codec(path: str, text: str, options: dict, tag: str) -> tuple[str, list]:
     enc = detect_encoding(path)
-    raw = open(path, 'rb').read()
+    with open(path, 'rb') as _fh:
+        raw = _fh.read()
     newline = '\r\n' if b'\r\n' in raw else '\n'
     bom = b''
     for marker in (b'\xef\xbb\xbf', b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff', b'\xff\xfe', b'\xfe\xff'):

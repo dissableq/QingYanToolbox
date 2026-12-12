@@ -53,7 +53,8 @@ def apply_design(main):
         if css and not widget.property('keepStyle'):
             widget.setStyleSheet('')
 
-    main.logo_btn.setText('青雁工作台  v4.0')
+    ver_short = '.'.join(str(main.APP_VERSION).split('.')[:2])
+    main.logo_btn.setText(f'青雁工作台  v{ver_short}')
     main.logo_btn.setObjectName('brand')
     main.nav.setObjectName('navigation')
     collapsed = bool(getattr(main, '_sidebar_collapsed', False))
@@ -210,6 +211,12 @@ QPushButton[chip="true"]:checked {{
   background:{soft};border-color:{accent};
   color:{accent_bright};font-weight:600;
 }}
+QPushButton[exampleChip="true"] {{
+  padding:4px 10px;border-radius:12px;font-size:{px(11)}px;
+  background:{elevated};border:1px solid {border};color:{ink};
+}}
+QPushButton[exampleChip="true"]:hover {{border-color:{accent};color:{accent_bright};background:{soft};}}
+QPlainTextEdit#ai_prompt {{font-size:{px(13)}px;padding:10px 12px;border-radius:12px;}}
 QPushButton[feature="true"] {{text-align:left;padding:12px 14px;background:{surface};font-weight:500;}}
 QPushButton[feature="true"]:hover {{background:{soft};border-color:{accent};}}
 QPushButton[category="true"]:checked {{background:{soft};color:{accent};border-color:{accent};}}

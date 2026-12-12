@@ -25,7 +25,7 @@ from app.theme import Theme
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '4.0.0'
+APP_VERSION = '4.1.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -456,8 +456,6 @@ class MainWindow(QMainWindow):
         elif getattr(page, 'kind', '') == 'ai':
             if page.run_btn.isEnabled():
                 page.do_run()
-            elif page.preview_btn.isVisible() and page.preview_btn.isEnabled():
-                page.do_preview()
         elif getattr(page, 'title', '') == '合并与拆分' and hasattr(page, 'do_merge'):
             page.do_merge()
 

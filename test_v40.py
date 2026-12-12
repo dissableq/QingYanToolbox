@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.command_palette import CommandPaletteDialog
 from app.main import MainWindow
-from engine import ai_ops, extra_ops, merge_ops, ocr_ops, ops
+from engine import ai_agent, ai_builders, ai_ops, ai_sandbox, extra_ops, merge_ops, ocr_ops, ops
 from engine.store import ParamStore
 from engine.undo import undo_actions
 
@@ -359,12 +359,187 @@ class V40FeatureTests(unittest.TestCase):
             saved = ParamStore().load_ai_config()
             self.assertEqual(saved.get('api_key'), '')
 
+            # Redesigned direct-requirement AI UI controls
+            self.assertFalse(ai_pg.allow_inplace_cb.isChecked())
+            self.assertTrue(ai_pg.allow_sandbox_cb.isChecked())
+            self.assertFalse(ai_pg.preview_first_cb.isChecked())
+            self.assertEqual(ai_pg.run_btn.text(), '按需求直接执行')
+            self.assertGreaterEqual(len(ai_pg.example_chips), 6)
+            ai_pg.example_chips[0].click()
+            APP.processEvents()
+            self.assertIn('.xlsx', ai_pg.prompt_edit.toPlainText())
+            ai_pg.preview_first_cb.setChecked(True)
+            APP.processEvents()
+            self.assertEqual(ai_pg.run_btn.text(), '生成执行方案')
+
             for p in Path('app').rglob('*.py'):
                 for ln, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                     bad = [ch for ch in line if ord(ch) > 0xFFFF]
                     self.assertFalse(bad, f'{p}:{ln} contains non-BMP emoji {bad}')
         finally:
             win.close()
+
+    def test_v41_ai_builders_sandbox_security_and_agent_execution(self):
+        out = self.root / 'agent_out'
+        out.mkdir()
+
+        # 1) All 5 builders produce valid, inspectable CJK files
+        docx_p = ai_builders.build_docx(
+            str(out / 'report.docx'),
+            title='测试报告',
+            content='# 概览\n\n- 要点一\n- 要点二\n\n| 部门 | 预算 |\n| --- | --- |\n| 研发 | 120万 |',
+        )
+        d = docx.Document(docx_p)
+        self.assertTrue(any('测试报告' in p.text for p in d.paragraphs))
+        self.assertEqual(d.tables[0].cell(1, 0).text, '研发')
+
+        xlsx_p = ai_builders.build_xlsx(str(out / 'data.xlsx'), [
+            {'name': '明细', 'headers': ['部门', '费用'], 'rows': [['研发', 100], ['市场', '=50+50']]},
+        ])
+        wb = openpyxl.load_workbook(xlsx_p)
+        self.assertEqual(wb['明细']['B3'].value, '=50+50')
+        wb.close()
+
+        pptx_p = ai_builders.build_pptx(str(out / 'deck.pptx'), [
+            {'title': '季度总结', 'subtitle': '2026 Q4', 'bullets': ['营收增长 35%'],
+             'table': {'headers': ['指标', '数值'], 'rows': [['签单', '88 份']]}, 'notes': '备注'},
+        ])
+        prs = Presentation(pptx_p)
+        self.assertEqual(len(prs.slides), 1)
+
+        pdf_p = ai_builders.build_pdf(str(out / 'summary.pdf'), title='总结文件', content='## 结论\n\n- 全部达标')
+        with pymupdf.open(pdf_p) as pd:
+            self.assertGreater(len(pd), 0)
+            self.assertIn('总结文件', pd[0].get_text())
+
+        txt_p = ai_builders.build_text(str(out / 'note.md'), '# hello')
+        self.assertEqual(Path(txt_p).read_text(encoding='utf-8'), '# hello')
+
+        # 2) Sandbox runs complex aggregation safely while protecting originals
+        src_dir = self.root / 'src_data'
+        src_dir.mkdir()
+        sales_wb = openpyxl.Workbook()
+        sales_ws = sales_wb.active
+        sales_ws.append(['类别', '金额'])
+        sales_ws.append(['办公', 120])
+        sales_ws.append(['差旅', 300])
+        sales_ws.append(['办公', 80])
+        sales_xlsx = src_dir / 'expenses.xlsx'
+        sales_wb.save(sales_xlsx)
+        sales_wb.close()
+        orig_bytes = sales_xlsx.read_bytes()
+
+        sb_out = self.root / 'sb_out'
+        script_ok = """
+totals = collections.defaultdict(float)
+for p in INPUT_FILES:
+    wb = openpyxl.load_workbook(p, data_only=True)
+    ws = wb.active
+    for cat, amt in ws.iter_rows(min_row=2, values_only=True):
+        if cat:
+            totals[str(cat)] += float(amt or 0)
+    wb.close()
+rows = [[k, v] for k, v in sorted(totals.items())]
+save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '合计'], 'rows': rows}])
+"""
+        sb_res = ai_sandbox.run_sandbox_script(script_ok, [str(sales_xlsx)], str(sb_out))
+        self.assertTrue(sb_res['ok'], sb_res['error'])
+        self.assertEqual(sales_xlsx.read_bytes(), orig_bytes)
+        self.assertEqual(len(sb_res['created_files']), 1)
+        wb_agg = openpyxl.load_workbook(sb_res['created_files'][0])
+        self.assertEqual(wb_agg['汇总']['A2'].value, '办公')
+        self.assertEqual(wb_agg['汇总']['B2'].value, 200)
+        wb_agg.close()
+
+        # 3) Sandbox security blocks forbidden imports, dunders, outside writes/deletes, network
+        outside_file = self.root / 'outside.txt'
+        outside_file.write_text('keep me', encoding='utf-8')
+        bad_scripts = [
+            'import subprocess\nsubprocess.run(["whoami"])',
+            'import socket\nsocket.getaddrinfo("example.com", 80)',
+            'import os\nos.remove("x")',
+            'x = ().__class__.__bases__[0].__subclasses__()',
+            f'open({repr(str(outside_file))}, "w").write("pwn")',
+            'getattr(open, "__closure__")',
+            f'd = pymupdf.open(); d.new_page(); d.save({repr(str(self.root / "outside.pdf"))})',
+        ]
+        for code in bad_scripts:
+            bad = ai_sandbox.run_sandbox_script(code, [str(sales_xlsx)], str(sb_out))
+            self.assertFalse(bad['ok'], f'Security vector unexpectedly succeeded: {code}')
+        self.assertEqual(outside_file.read_text(encoding='utf-8'), 'keep me')
+        self.assertFalse((self.root / 'outside.pdf').exists())
+
+        # 4) Autonomous agent chains toolbox_op + self-healing run_python + write_docx
+        scan_img = src_dir / 'phone_scan.png'
+        im = Image.new('RGB', (560, 140), 'white')
+        dr = ImageDraw.Draw(im)
+        dr.text((24, 40), 'Tel 13812345678', fill='black', font=ImageFont.load_default(size=36))
+        im.save(scan_img)
+
+        llm_calls = []
+
+        def agent_mock(_cfg, messages, **_kw):
+            u = messages[-1]['content']
+            llm_calls.append(u[:40])
+            if '修复并返回新的完整脚本' in u:
+                return json.dumps({
+                    'code': "save_xlsx('自愈汇总.xlsx', [{'name': '结果', 'headers': ['项', '值'], 'rows': [['修复成功', 42]]}])",
+                })
+            return json.dumps({
+                'summary': '识别图片、脱敏敏感信息并生成修复后的汇总 Excel 与说明 Word',
+                'steps': [
+                    {'action': 'toolbox_op', 'title': '离线 OCR 转 Word', 'op_name': 'ocr_to_docx'},
+                    {'action': 'toolbox_op', 'title': '手机号脱敏', 'op_name': 'desensitize', 'use_previous_outputs': True},
+                    {'action': 'run_python', 'title': '定制统计脚本（触发自动修复）',
+                     'code': "d = {}\nx = d['missing_key']"},
+                    {'action': 'write_docx', 'title': '输出总结文档',
+                     'filename': '交付总结.docx', 'title_doc': '交付总结',
+                     'content': '已完成扫描件脱敏与汇总制表。'},
+                ],
+            })
+
+        agent_out = self.root / 'agent_deliver'
+        res = ai_agent.run_ai_requirement(
+            '把图片转Word并脱敏，顺便出一份汇总表和总结Word',
+            [str(scan_img)],
+            {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b', 'api_key': ''},
+            str(agent_out),
+            allow_inplace=False,
+            allow_sandbox=True,
+            use_ocr=True,
+            client_fn=agent_mock,
+        )
+        self.assertTrue(res['ok'], res.get('error'))
+        self.assertTrue(any(p.endswith('.docx') for p in res['outputs']))
+        self.assertTrue(any('自愈汇总' in os.path.basename(p) for p in res['outputs']))
+        self.assertIn('自动修复', res['steps'][2]['detail'])
+
+        # 5) Preview-first + allow_inplace rename + undo
+        ren_f = src_dir / 'old_note.txt'
+        ren_f.write_text('客户回访记录', encoding='utf-8')
+        plan = ai_agent.plan_ai_task(
+            '重命名为回访记录',
+            [str(ren_f)],
+            {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+            str(agent_out),
+            allow_inplace=True,
+            client_fn=lambda _c, _m, **_k: json.dumps({
+                'summary': '原地重命名（可撤销）',
+                'steps': [{'action': 'batch_ai_files', 'title': '智能重命名', 'task': 'smart_rename', 'rule': '回访记录'}],
+            }),
+        )
+        ex = ai_agent.execute_ai_plan(
+            plan, [str(ren_f)],
+            {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+            str(agent_out), allow_inplace=True,
+            client_fn=lambda _c, _m, **_k: json.dumps({'stem': '202612_客户回访', 'reason': '匹配内容'}),
+        )
+        self.assertTrue(ex['ok'], ex.get('error'))
+        self.assertTrue((src_dir / '202612_客户回访.txt').is_file())
+        self.assertFalse(ren_f.exists())
+        _, left, err = undo_actions(ex['undo_actions'])
+        self.assertFalse(left or err)
+        self.assertTrue(ren_f.is_file())
 
 
 if __name__ == '__main__':
