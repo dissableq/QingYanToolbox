@@ -1,5 +1,18 @@
 # 更新记录
 
+## 5.2.0 — 2026-12-12
+
+- **全站 23 页深度精细化、深浅色与强调色动态重绘、特殊页卡片升级及安装器动效完善**：
+  - **公共 `PageHeader` 徽章页头与全站动态换肤联动（`app/design.py`、`app/main.py`）**：抽离可复用的 `38×38` `2× HiDPI` 柔色双色调页头组件 `PageHeader` 并接入全部非首页页面；修复暗色模式右侧滚动条轨道亮线问题，收口 `2px` 聚焦描边、表格悬停与统计指标/步骤徽章语义样式；`apply_design()` 现可在切换深浅主题或强调色后自动重绘全站页头徽章、图标、空态浮层及底部状态条图标（`status_ok` / `clock` + 平滑进度动画）。
+  - **核心功能页与弹框精细打磨（`app/home_workspace.py`、`app/pages/base.py`、`app/pages/ai_page.py`、`app/pages/unified_page.py`、`app/backup_dialog.py`）**：首页 Hero 快捷卡在 150% DPI 缩放下自适应高度零裁切；`FunctionPage` 补全全部动作/横幅图标、动态主题刷新及完成横幅/操作提示淡入动画；AI 工作台补齐双表居中空态提示（并安全防护初始化/销毁时序）；统一替换增加拖放区标头与主次 CTA 图标联动；备份管理弹窗接入 `PageHeader` 徽章与按钮图标。
+  - **全量特殊页面体系升级（`app/pages/special_pages.py`）**：
+    - `SettingsPage` 新增激活强调色胶囊标签与无行号、时间列完整展示的参数方案表；
+    - `RecordsPage` 升级为 5 张圆角阴影 KPI `statCard` 指标卡、带搜索图标筛选条与列宽自适应表头；
+    - `HelpPage` 升级为滚动分步圆形编号卡与问答卡片；`AboutPage` 升级为 `56px` 品牌徽章展示区与 2×2 理念卡片网格；
+    - `PipelinePage`、`MergePage`、`OfficeTemplatesPage`、`TrashPage`、`ToolsPage` 全面统一卡片容器与底部精简动作条。
+  - **安装程序启动页与步骤时间轴动效（`installer_entry.py`）**：抽离共享 `_paint_brand_emblem` 为无边框启动页植入 `42×42` 青瓷飞燕徽章并对齐排版；`_StepTimeline` 引入 `QVariantAnimation` 步骤连接线平滑推进动画，按钮补充按压反馈。
+  - **扩展验证**：`test_v40.py` 新增 `test_v52_atelier_full_surface_polish`，自动化核验全站 `PageHeader`、暗色滚动条修复、主题强调色切换与特殊页指标结构；完成 16 张含深浅切换与 `150% HiDPI` 原生截图复核。
+
 ## 5.1.0 — 2026-12-12
 
 - **温润圆角视觉、自然动效、全套 `2× HiDPI` 矢量图标与符号全面清理**：

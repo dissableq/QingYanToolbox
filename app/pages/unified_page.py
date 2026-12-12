@@ -5,8 +5,8 @@ from PySide6.QtCore import QThread, Signal, QEvent, Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QCheckBox, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox,
     QGroupBox, QFrame, QSplitter)
-from app import icons
-from app.design import repolish
+from app import icons, motion
+from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from engine import unified_replace as engine
 from engine.store import ParamStore
@@ -62,14 +62,12 @@ class UnifiedPage(QWidget):
         layout.setContentsMargins(24, 18, 24, 16)
         layout.setSpacing(10)
 
-        title = QLabel('一个任务，统一修改内容与名称')
-        title.setProperty('role', 'title')
-        layout.addWidget(title)
-
-        hint = QLabel('先预览，再执行。多组规则从上到下依次替换；文件扩展名保持不变，备份目录自动跳过。')
-        hint.setWordWrap(True)
-        hint.setProperty('role', 'muted')
-        layout.addWidget(hint)
+        self._page_header = PageHeader(
+            '统一替换', 'unified',
+            '先预览，再执行。多组规则从上到下依次替换；文件扩展名保持不变，备份目录自动跳过。',
+            self.main.theme,
+        )
+        layout.addWidget(self._page_header)
 
         drop_card = QFrame()
         drop_card.setProperty('dropZone', True)
@@ -77,6 +75,18 @@ class UnifiedPage(QWidget):
         dc_l = QVBoxLayout(drop_card)
         dc_l.setContentsMargins(16, 12, 16, 12)
         dc_l.setSpacing(8)
+
+        drop_hdr = QHBoxLayout()
+        drop_hdr.setSpacing(8)
+        self._drop_icon_lbl = QLabel()
+        self._drop_icon_lbl.setPixmap(
+            icons.get_icon_pixmap('upload', 18, self.main.theme.ACCENT_BRIGHT))
+        drop_title = QLabel('目标文件夹（支持直接拖入文件夹）')
+        drop_title.setProperty('role', 'section')
+        drop_hdr.addWidget(self._drop_icon_lbl)
+        drop_hdr.addWidget(drop_title)
+        drop_hdr.addStretch(1)
+        dc_l.addLayout(drop_hdr)
 
         folder = QHBoxLayout()
         folder.setSpacing(8)
@@ -248,8 +258,27 @@ class UnifiedPage(QWidget):
         )
         self.run_btn.setProperty('accent', bool(can_run))
         self.preview_btn.setProperty('accent', not can_run)
+        th = self.main.theme
+        self.preview_btn.setIcon(
+            icons.get_icon('search', 15, '#FFFFFF' if not can_run else th.MUTED))
+        self.run_btn.setIcon(
+            icons.get_icon('play', 15, '#FFFFFF' if can_run else th.MUTED))
+        if hasattr(self, 'undo_btn'):
+            self.undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
         repolish(self.run_btn)
         repolish(self.preview_btn)
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        if hasattr(self, '_drop_icon_lbl'):
+            self._drop_icon_lbl.setPixmap(
+                icons.get_icon_pixmap('upload', 18, th.ACCENT_BRIGHT))
+        for r in range(self.rules.rowCount()):
+            holder = self.rules.cellWidget(r, 2)
+            if holder is not None:
+                for btn in holder.findChildren(QPushButton):
+                    btn.setIcon(icons.get_icon('close', 14, th.MUTED))
+        self._update_cta_focus()
 
     def invalidate(self, *_):
         self.plan = None

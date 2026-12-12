@@ -26,8 +26,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
 
 from engine.core import BatchWorker, FileResult, TaskSpec
 from engine.store import ParamStore
-from app import icons
-from app.design import repolish
+from app import icons, motion
+from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 
 
@@ -77,22 +77,10 @@ class FunctionPage(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(10)
 
-        hdr_row = QHBoxLayout()
-        hdr_row.setSpacing(10)
-        icon_lbl = QLabel()
-        icon_name = icons.NAV_ICONS.get(self.title, 'star')
-        icon_lbl.setPixmap(icons.get_icon_pixmap(icon_name, 22, th.ACCENT_BRIGHT))
-        cap = QLabel(self.title)
-        cap.setProperty('role', 'title')
-        hdr_row.addWidget(icon_lbl)
-        hdr_row.addWidget(cap)
-        hdr_row.addStretch(1)
-        root.addLayout(hdr_row)
-        if self.desc:
-            tip = QLabel(self.desc)
-            tip.setWordWrap(True)
-            tip.setProperty('role', 'muted')
-            root.addWidget(tip)
+        self._page_header = PageHeader(
+            self.title, icons.NAV_ICONS.get(self.title, 'star'), self.desc, th
+        )
+        root.addWidget(self._page_header)
 
         # 文件选择区：宽敞触觉拖放区（无厚重线框与数字标号）
         file_box = QFrame()
@@ -199,6 +187,7 @@ class FunctionPage(QWidget):
         # 参数白纸卡片
         form_box = QFrame()
         form_box.setProperty('surfaceCard', True)
+        self._form_box = form_box
         form_wrap = QVBoxLayout(form_box)
         form_wrap.setContentsMargins(16, 14, 16, 14)
         form_wrap.setSpacing(10)
@@ -352,6 +341,7 @@ class FunctionPage(QWidget):
         banner_close.setFlat(True)
         banner_close.setFixedSize(26, 26)
         banner_close.clicked.connect(lambda: self.result_banner.hide())
+        self._banner_close_btn = banner_close
         bl.addWidget(banner_close)
         self.result_banner.hide()
         self._banner_outputs: list = []
@@ -383,8 +373,7 @@ class FunctionPage(QWidget):
         self.result_empty.setWordWrap(True)
         self.result_empty.setContentsMargins(12, 12, 12, 12)
         self.result_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.result_empty.setStyleSheet(
-            f'color:{th.MUTED};font-size:{th.px(13)}px;background:transparent;')
+        self.result_empty.setProperty('role', 'emptyOverlay')
         self.result_empty.hide()
         self.result_table.viewport().installEventFilter(self)
 
@@ -716,8 +705,11 @@ class FunctionPage(QWidget):
         if hint_w is not None:
             hints = getattr(self, 'OP_HINTS', {})
             text = hints.get(sel, '')
+            changed = ('提示：' + text if text else '') != hint_w.text()
             hint_w.setText('提示：' + text if text else '')
             hint_w.setVisible(bool(text))
+            if changed and text and self.isVisible():
+                motion.fade_in(hint_w, duration=140, start_opacity=0.35)
         if hasattr(self, 'run_hint'):
             self._update_run_hint()
 
@@ -1289,7 +1281,29 @@ class FunctionPage(QWidget):
         self.banner_open_btn.setVisible(bool(self._banner_outputs))
         self.banner_undo_btn.setVisible(bool(self._banner_undo_actions))
         self.result_banner.show()
+        motion.fade_in(self.result_banner, duration=170, start_opacity=0.25)
         self._update_result_empty()
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        if hasattr(self, '_drop_icon_lbl'):
+            self._drop_icon_lbl.setPixmap(
+                icons.get_icon_pixmap('upload', 18, th.ACCENT_BRIGHT))
+        if hasattr(self, 'preview_btn'):
+            self.preview_btn.setIcon(icons.get_icon('search', 15, th.MUTED))
+        if hasattr(self, 'run_btn'):
+            self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
+        if hasattr(self, 'banner_open_btn'):
+            self.banner_open_btn.setIcon(
+                icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
+        if hasattr(self, 'banner_undo_btn'):
+            self.banner_undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
+        if hasattr(self, '_banner_close_btn'):
+            self._banner_close_btn.setIcon(icons.get_icon('close', 14, th.MUTED))
+        if hasattr(self, '_splitter'):
+            self._splitter.setStyleSheet(
+                'QSplitter::handle { background: transparent; }'
+                f'QSplitter::handle:hover {{ background: {th.ACCENT_SOFT}; }}')
 
     def on_cancelled(self):
         self.on_finished(self.worker.results, '')

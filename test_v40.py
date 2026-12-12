@@ -454,6 +454,54 @@ class V40FeatureTests(unittest.TestCase):
         finally:
             wiz.w.close()
 
+    def test_v52_atelier_full_surface_polish(self):
+        from app.design import PageHeader, stylesheet
+
+        win = MainWindow()
+        win.show()
+        APP.processEvents()
+        try:
+            qss = stylesheet(win.theme)
+            self.assertIn('QScrollBar::add-page:vertical', qss)
+            self.assertIn('QScrollBar::add-page:horizontal', qss)
+
+            for title in (
+                'Word 工具', '合并与拆分', '辅助工具', '任务台账',
+                '回收站', '任务流水线', '统一替换', '帮助中心',
+                '全局设置', '办公模板库', 'AI 智能工作台',
+            ):
+                page = win.pages[win.page_index_by_title[title]]
+                self.assertTrue(
+                    bool(page.findChildren(PageHeader)),
+                    f'{title} missing PageHeader',
+                )
+
+            about_page = win.pages[win.page_index_by_title['关于']]
+            self.assertTrue(hasattr(about_page, '_about_emblem'))
+            self.assertFalse(about_page._about_emblem.pixmap().isNull())
+
+            settings_page = win.pages[win.page_index_by_title['全局设置']]
+            self.assertFalse(settings_page.preset_table.verticalHeader().isVisible())
+            records_page = win.pages[win.page_index_by_title['任务台账']]
+            self.assertEqual(len(records_page._stat_frames), 5)
+            self.assertTrue(all(f.property('statCard') for f in records_page._stat_frames))
+
+            # Full light -> dark -> accent switch across all 23 pages without errors
+            win.toggle_theme_mode()
+            APP.processEvents()
+            self.assertEqual(win.theme.mode, 'dark')
+
+            win.apply_theme('light', '#1D6391', 1.0)
+            APP.processEvents()
+            self.assertEqual(settings_page._accent_name_lbl.text(), '天青')
+
+            # Restore default theme
+            win.apply_theme('light', '#0F6B6B', 1.0)
+            APP.processEvents()
+            self.assertEqual(settings_page._accent_name_lbl.text(), '青黛')
+        finally:
+            win.close()
+
     def test_v41_ai_builders_sandbox_security_and_agent_execution(self):
         out = self.root / 'agent_out'
         out.mkdir()

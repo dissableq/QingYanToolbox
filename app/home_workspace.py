@@ -91,12 +91,12 @@ class _HeroStudioCard(QFrame):
         self._tint_hex = tint_hex
         self.setProperty('studioCard', True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumWidth(210)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(180)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
         hl = QHBoxLayout(self)
-        hl.setContentsMargins(14, 12, 14, 12)
-        hl.setSpacing(12)
+        hl.setContentsMargins(12, 12, 12, 12)
+        hl.setSpacing(10)
 
         self.medallion = QLabel()
         self.medallion.setFixedSize(40, 40)

@@ -33,7 +33,7 @@ import zipfile
 
 APP_NAME = '青雁批量工具箱'
 APP_DIR = '青雁批量工具箱v3'
-VERSION = '5.1.0'
+VERSION = '5.2.0'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'
@@ -423,6 +423,47 @@ except Exception as exc:       # 未装 PySide6 时仍可做静默安装
         return None
 
 
+def _paint_brand_emblem(p, sz: float, on_dark: bool = True):
+    """Draw the layered celadon flying-swallow emblem cleanly at any size."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QLinearGradient, QPainterPath, QPen
+    s = float(sz)
+    grad = QLinearGradient(0.0, 0.0, s, s)
+    if on_dark:
+        grad.setColorAt(0.0, QColor(127, 224, 216, 48))
+        grad.setColorAt(1.0, QColor(255, 255, 255, 16))
+        border_pen = QPen(QColor(168, 238, 232, 80), 1.3)
+        wing_col = QColor('#9CF0E9')
+        sheen_col = QColor(255, 255, 255, 115)
+    else:
+        grad.setColorAt(0.0, QColor('#E4F2F0'))
+        grad.setColorAt(1.0, QColor('#D1EAE7'))
+        border_pen = QPen(QColor('#9ED4CE'), 1.2)
+        wing_col = QColor('#0F6B6B')
+        sheen_col = QColor('#2EC4B6')
+    p.setPen(border_pen)
+    p.setBrush(grad)
+    p.drawRoundedRect(QRectF(1.5, 1.5, s - 3.0, s - 3.0), s * 0.30, s * 0.30)
+    p.setPen(Qt.NoPen)
+    sc = s / 24.0
+    p.setBrush(wing_col)
+    wing = QPainterPath()
+    wing.moveTo(3.8 * sc, 16.5 * sc)
+    wing.quadTo(11.0 * sc, 4.6 * sc, 20.4 * sc, 5.4 * sc)
+    wing.quadTo(15.0 * sc, 11.4 * sc, 13.8 * sc, 18.6 * sc)
+    wing.quadTo(10.2 * sc, 13.6 * sc, 3.8 * sc, 16.5 * sc)
+    wing.closeSubpath()
+    p.drawPath(wing)
+    p.setBrush(sheen_col)
+    inner = QPainterPath()
+    inner.moveTo(6.5 * sc, 15.6 * sc)
+    inner.quadTo(11.8 * sc, 7.6 * sc, 18.8 * sc, 6.2 * sc)
+    inner.quadTo(14.5 * sc, 10.6 * sc, 13.4 * sc, 15.8 * sc)
+    inner.quadTo(10.8 * sc, 13.0 * sc, 6.5 * sc, 15.6 * sc)
+    inner.closeSubpath()
+    p.drawPath(inner)
+
+
 class InstallWizard(QObject):
     """Porcelain & Ink Atelier two-pane interactive installer wizard."""
 
@@ -518,31 +559,7 @@ class InstallWizard(QObject):
             def paintEvent(self, _ev):
                 p = QPainter(self)
                 p.setRenderHint(QPainter.Antialiasing, True)
-                s = float(self._sz)
-                grad = QLinearGradient(0.0, 0.0, s, s)
-                grad.setColorAt(0.0, QColor(127, 224, 216, 46))
-                grad.setColorAt(1.0, QColor(255, 255, 255, 16))
-                p.setPen(QPen(QColor(168, 238, 232, 76), 1.3))
-                p.setBrush(grad)
-                p.drawRoundedRect(QRectF(1.5, 1.5, s - 3.0, s - 3.0), s * 0.30, s * 0.30)
-                p.setPen(Qt.NoPen)
-                sc = s / 24.0
-                p.setBrush(QColor('#9CF0E9'))
-                wing = QPainterPath()
-                wing.moveTo(3.8 * sc, 16.5 * sc)
-                wing.quadTo(11.0 * sc, 4.6 * sc, 20.4 * sc, 5.4 * sc)
-                wing.quadTo(15.0 * sc, 11.4 * sc, 13.8 * sc, 18.6 * sc)
-                wing.quadTo(10.2 * sc, 13.6 * sc, 3.8 * sc, 16.5 * sc)
-                wing.closeSubpath()
-                p.drawPath(wing)
-                p.setBrush(QColor(255, 255, 255, 110))
-                inner = QPainterPath()
-                inner.moveTo(6.5 * sc, 15.6 * sc)
-                inner.quadTo(11.8 * sc, 7.6 * sc, 18.8 * sc, 6.2 * sc)
-                inner.quadTo(14.5 * sc, 10.6 * sc, 13.4 * sc, 15.8 * sc)
-                inner.quadTo(10.8 * sc, 13.0 * sc, 6.5 * sc, 15.6 * sc)
-                inner.closeSubpath()
-                p.drawPath(inner)
+                _paint_brand_emblem(p, float(self._sz), on_dark=True)
                 p.end()
 
         class _RailDot(QWidget):
@@ -577,13 +594,37 @@ class InstallWizard(QObject):
             def __init__(self, parent=None):
                 super().__init__(parent)
                 self._step = 0
+                self._anim_pos = 0.0
+                self._line_anim = None
                 self._failed = False
                 self.setMinimumHeight(176)
 
             def set_step(self, step: int, failed: bool = False):
-                self._step = max(0, min(2, step))
+                target = max(0, min(2, step))
+                self._step = target
                 self._failed = bool(failed)
-                self.update()
+                if is_offscreen:
+                    self._anim_pos = float(target)
+                    self.update()
+                    return
+                if self._line_anim is not None:
+                    try:
+                        self._line_anim.stop()
+                    except Exception:
+                        pass
+                anim = QVariantAnimation(self)
+                anim.setDuration(240)
+                anim.setStartValue(float(self._anim_pos))
+                anim.setEndValue(float(target))
+                anim.setEasingCurve(QEasingCurve.OutCubic)
+
+                def _tick(val):
+                    self._anim_pos = float(val)
+                    self.update()
+
+                anim.valueChanged.connect(_tick)
+                self._line_anim = anim
+                anim.start()
 
             def paintEvent(self, _ev):
                 p = QPainter(self)
@@ -591,9 +632,13 @@ class InstallWizard(QObject):
                 cx = 16.0
                 ys = [24.0, 82.0, 140.0]
                 for idx in range(len(self._STEPS) - 1):
-                    done = self._step > idx or (self._step == 2 and idx == 1 and not self._failed)
-                    p.setPen(QPen(QColor('#6FE3DA' if done else '#2C5C5E'), 1.8))
-                    p.drawLine(QPointF(cx, ys[idx] + 12.0), QPointF(cx, ys[idx + 1] - 12.0))
+                    y1, y2 = ys[idx] + 12.0, ys[idx + 1] - 12.0
+                    p.setPen(QPen(QColor('#2C5C5E'), 1.8))
+                    p.drawLine(QPointF(cx, y1), QPointF(cx, y2))
+                    frac = max(0.0, min(1.0, self._anim_pos - float(idx)))
+                    if frac > 0.0:
+                        p.setPen(QPen(QColor('#6FE3DA'), 2.0))
+                        p.drawLine(QPointF(cx, y1), QPointF(cx, y1 + (y2 - y1) * frac))
 
                 for idx, (title_txt, sub_txt) in enumerate(self._STEPS):
                     cy = ys[idx]
@@ -1212,6 +1257,7 @@ QPushButton {
   padding: 7px 16px; background: #FFFFFF; color: #141C1B;
 }
 QPushButton:hover { border-color: #0F6B6B; background: #EEF6F5; }
+QPushButton:pressed { background: #E4F2F0; }
 QPushButton[ghostBtn="true"] {
   border: 1px solid transparent; background: transparent; color: #5E6D6A; padding: 7px 12px;
 }
@@ -1221,6 +1267,7 @@ QPushButton[accent="true"] {
   font-weight: 600; padding: 8px 24px;
 }
 QPushButton[accent="true"]:hover { background: #0A5456; border-color: #0A5456; }
+QPushButton[accent="true"]:pressed { background: #084244; border-color: #084244; }
 QPushButton:disabled { color: #94A3A0; border-color: #E3E8E5; background: #F4F6F5; }
 QPushButton[accent="true"]:disabled { background: #CBD5D2; color: #FFFFFF; border-color: #CBD5D2; }
 
@@ -1260,12 +1307,25 @@ def _show_splash(app):
     """Show a crisp Porcelain & Ink splash card while PyInstaller unpacks onefile runtime."""
     try:
         from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
+        from PySide6.QtGui import QPainter
+        from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
+
+        class _SplashEmblem(QWidget):
+            def __init__(self, sz: int = 40, parent=None):
+                super().__init__(parent)
+                self.setFixedSize(sz, sz)
+                self._sz = sz
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                _paint_brand_emblem(p, float(self._sz), on_dark=False)
+                p.end()
 
         w = QWidget()
         w.setWindowTitle(f'{APP_NAME} v{VERSION} 安装程序')
         w.setWindowFlags(Qt.SplashScreen | Qt.FramelessWindowHint)
-        w.setFixedSize(420, 176)
+        w.setFixedSize(444, 196)
         w.setStyleSheet(_wizard_stylesheet())
 
         outer = QVBoxLayout(w)
@@ -1282,17 +1342,30 @@ def _show_splash(app):
         cv.addWidget(ribbon)
 
         body = QVBoxLayout()
-        body.setContentsMargins(24, 10, 24, 0)
-        body.setSpacing(6)
+        body.setContentsMargins(24, 12, 24, 0)
+        body.setSpacing(10)
+
+        brand_wrap = QWidget()
+        brand_row = QHBoxLayout(brand_wrap)
+        brand_row.setContentsMargins(0, 0, 0, 0)
+        brand_row.setSpacing(14)
+        brand_row.addStretch(1)
+        brand_row.addWidget(_SplashEmblem(42), 0, Qt.AlignVCenter)
+        txt_box = QWidget()
+        txt_col = QVBoxLayout(txt_box)
+        txt_col.setContentsMargins(0, 0, 0, 0)
+        txt_col.setSpacing(3)
         t = QLabel(f'{APP_NAME}  v{VERSION}')
         t.setProperty('role', 'title')
-        t.setAlignment(Qt.AlignCenter)
-        body.addWidget(t)
         tip = QLabel('正在准备安装环境，请稍候…')
         tip.setProperty('role', 'muted')
-        tip.setAlignment(Qt.AlignCenter)
-        body.addWidget(tip)
-        body.addSpacing(8)
+        txt_col.addWidget(t)
+        txt_col.addWidget(tip)
+        brand_row.addWidget(txt_box, 0, Qt.AlignVCenter)
+        brand_row.addStretch(1)
+        body.addWidget(brand_wrap)
+
+        body.addSpacing(4)
         bar = QProgressBar()
         bar.setObjectName('installProgress')
         bar.setTextVisible(False)

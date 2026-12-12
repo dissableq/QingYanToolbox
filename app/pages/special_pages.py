@@ -14,15 +14,16 @@ import os
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog,
-                               QFormLayout, QFrame, QGroupBox,
+                               QFormLayout, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QMessageBox,
-                               QPlainTextEdit, QPushButton,
+                               QPlainTextEdit, QPushButton, QScrollArea,
                                QSpinBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from app import icons
+from app import icons, motion
+from app.design import PageHeader
 from app.layouts import WrapRow
 from engine.store import ParamStore
 
@@ -120,23 +121,29 @@ class MergePage(QWidget):
         super().__init__()
         self.main = parent_main
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('合并与拆分')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
-        info = QLabel('把多个 PDF/Word/文本/Excel/图片 按列表顺序合并为一个文件；'
-                      'PDF/PPT 支持按页数拆分；图片支持拼接长图或合并 PDF。')
-        info.setWordWrap(True)
-        info.setStyleSheet(f'color:{self.main.theme.MUTED};')
-        v.addWidget(info)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '合并与拆分', 'merge',
+            '把多个 PDF / Word / 文本 / Excel / 图片按列表顺序合并为一个文件；PDF 支持按页数拆分；图片支持拼接长图或合并 PDF。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
+
+        list_card = QFrame()
+        list_card.setProperty('surfaceCard', True)
+        lv = QVBoxLayout(list_card)
+        lv.setContentsMargins(16, 14, 16, 12)
+        lv.setSpacing(10)
+        lhdr = QLabel('待处理文件列表（支持直接拖入或上下拖动排序）')
+        lhdr.setProperty('role', 'section')
+        lv.addWidget(lhdr)
 
         self.listw = FileDropList()
         self.listw.paths_dropped.connect(lambda paths:self.main.show_status(f'已拖入 {len(paths)} 个文件'))
         self.listw.setAcceptDrops(True)
         self.listw.setDragDropMode(QListWidget.InternalMove)
-        v.addWidget(self.listw, 1)
+        lv.addWidget(self.listw, 1)
 
         brow = WrapRow()
         for text, cb in (('添加文件', self.add_files),
@@ -144,12 +151,19 @@ class MergePage(QWidget):
                          ('上移', lambda: self.move(-1)),
                          ('下移', lambda: self.move(1))):
             b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(cb)
             brow.addWidget(b)
         brow.addStretch(1)
-        v.addLayout(brow)
+        lv.addLayout(brow)
+        v.addWidget(list_card, 1)
 
+        opt_card = QFrame()
+        opt_card.setProperty('surfaceCard', True)
+        ov = QVBoxLayout(opt_card)
+        ov.setContentsMargins(16, 12, 16, 12)
         form = QFormLayout()
+        form.setSpacing(10)
         self.type_box = QComboBox()
         self.type_box.addItems(('PDF 合并', 'PDF 每 N 页拆分', '文本合并',
                                 'Word 合并(追加段落)', 'Excel 合并(多 Sheet)',
@@ -160,18 +174,30 @@ class MergePage(QWidget):
         self.chunk.setValue(1)
         self.chunk.setRange(1, 10000)
         form.addRow('每份页数(拆分)', self.chunk)
-        v.addLayout(form)
+        ov.addLayout(form)
+        v.addWidget(opt_card)
 
+        action_bar = QFrame()
+        action_bar.setProperty('actionBar', True)
+        self.action_bar = action_bar
+        ab_l = QHBoxLayout(action_bar)
+        ab_l.setContentsMargins(16, 10, 16, 10)
+        ab_l.setSpacing(12)
         self.run = QPushButton('执行合并/拆分')
         self.run.setProperty('accent', True)
-        self.run.setStyleSheet(
-            f'background:{self.main.theme.ACCENT};color:white;padding:9px 34px;'
-            'font-weight:600;border:none;border-radius:9px;')
+        self.run.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
+        self.run.setCursor(Qt.PointingHandCursor)
         self.run.clicked.connect(self.do_merge)
-        v.addWidget(self.run)
         self.status = QLabel('')
-        self.status.setStyleSheet('font-weight:700;')
-        v.addWidget(self.status)
+        self.status.setProperty('role', 'section')
+        self.status.setWordWrap(True)
+        ab_l.addWidget(self.run)
+        ab_l.addWidget(self.status, 1)
+        v.addWidget(action_bar)
+
+    def refresh_theme_icons(self):
+        if hasattr(self, 'run'):
+            self.run.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
 
     def add_files(self):
         files, _ = QFileDialog.getOpenFileNames(
@@ -261,11 +287,14 @@ class ToolsPage(QWidget):
         super().__init__()
         self.main = parent_main
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        cap = QLabel('辅助工具')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '辅助工具', 'tools',
+            '离线正则表达式测试与生成、JSON 格式化校验、文本差异对比及剪贴板记录。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
         tabs = QTabWidget()
 
         # 正则测试
@@ -466,40 +495,39 @@ class RecordsPage(QWidget):
         super().__init__()
         self.main = parent_main
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('任务台账')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
-        info = QLabel(f'每条批量任务自动记录于: {self.main.RECORDS_DIR}')
-        info.setWordWrap(True)
-        info.setStyleSheet(f'color:{self.main.theme.MUTED};')
-        v.addWidget(info)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '任务台账', 'records',
+            f'每条批量任务自动记录于本机：{self.main.RECORDS_DIR}',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
 
         self.stats_row = QHBoxLayout()
         self.stats_row.setSpacing(10)
         self._stat_cards = {}
+        self._stat_frames = []
+        tone_map = {'ok': 'ok', 'fail': 'fail'}
         for key, label in (('tasks', '任务总数'), ('files', '处理文件数'),
                            ('ok', '成功'), ('fail', '失败'),
                            ('recent', '最近 7 天')):
             card = QFrame()
-            card.setStyleSheet(
-                f'QFrame{{background:{self.main.theme.PAPER2};'
-                f'border:1px solid {self.main.theme.LINE};'
-                f'border-top:4px solid {self.main.theme.ACCENT};}}')
+            card.setProperty('statCard', True)
             cv = QVBoxLayout(card)
-            cv.setContentsMargins(14, 10, 14, 10)
+            cv.setContentsMargins(16, 12, 16, 12)
+            cv.setSpacing(3)
             num = QLabel('0')
-            num.setStyleSheet(
-                f'font-size:22px;font-weight:700;color:{self.main.theme.ACCENT};'
-                'border:none;')
+            num.setProperty('role', 'statValue')
+            if key in tone_map:
+                num.setProperty('tone', tone_map[key])
             lbl = QLabel(label)
-            lbl.setStyleSheet(
-                f'font-size:11.5px;color:{self.main.theme.MUTED};border:none;')
+            lbl.setProperty('role', 'muted')
             cv.addWidget(num)
             cv.addWidget(lbl)
             self._stat_cards[key] = num
+            self._stat_frames.append(card)
+            motion.apply_soft_shadow(card, dark=(self.main.theme.mode == 'dark'), blur=14, y_offset=2)
             self.stats_row.addWidget(card)
         v.addLayout(self.stats_row)
 
@@ -507,6 +535,9 @@ class RecordsPage(QWidget):
         self.filter_edit.setPlaceholderText(
             '过滤台账（按功能名/编号/文件关键字）')
         self.filter_edit.setClearButtonEnabled(True)
+        self._filter_act = self.filter_edit.addAction(
+            icons.get_icon('search', 14, self.main.theme.MUTED),
+            QLineEdit.LeadingPosition)
         # 防抖: refresh() 会把台账目录下所有 JSON 重新打开解析再重建表格
         # (2500 条台账实测 450ms/键), 每敲一个字符同步跑一次会明显卡顿。
         # 攒 250ms 再刷新, 打字过程只会在停顿后刷一次。
@@ -521,24 +552,44 @@ class RecordsPage(QWidget):
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             ('台账编号', '时间', '功能', '总数', '成功/失败/跳过', '耗时(秒)'))
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        hdr = self.table.horizontalHeader()
+        for col in (0, 1, 3, 4, 5):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.doubleClicked.connect(lambda _=None: self.show_detail())
         v.addWidget(self.table, 1)
 
         brow = WrapRow()
-        for text, cb in (('刷新', self.refresh), ('查看明细', self.show_detail),
-                         ('导出选中任务 CSV', self.export_csv),
-                         ('撤销上次操作', self.undo_last),
-                         ('导出全部台账 Excel', self.export_all_excel)):
+        self._rec_btns = {}
+        for text, icon_nm, cb in (('刷新', 'refresh', self.refresh),
+                                  ('查看明细', 'search', self.show_detail),
+                                  ('导出选中任务 CSV', None, self.export_csv),
+                                  ('撤销上次操作', 'undo', self.undo_last),
+                                  ('导出全部台账 Excel', None, self.export_all_excel)):
             b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
+            if icon_nm:
+                b.setIcon(icons.get_icon(icon_nm, 14, self.main.theme.INK))
+                self._rec_btns[icon_nm] = b
             b.clicked.connect(cb)
             brow.addWidget(b)
         brow.addStretch(1)
         v.addLayout(brow)
         self.refresh()
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        dark = th.mode == 'dark'
+        for card in getattr(self, '_stat_frames', ()):
+            motion.apply_soft_shadow(card, dark=dark, blur=14, y_offset=2)
+        if hasattr(self, '_filter_act'):
+            self._filter_act.setIcon(icons.get_icon('search', 14, th.MUTED))
+        for icon_nm, btn in getattr(self, '_rec_btns', {}).items():
+            btn.setIcon(icons.get_icon(icon_nm, 14, th.INK))
 
     def refresh(self):
         self.table.setRowCount(0)
@@ -775,36 +826,43 @@ class TrashPage(QWidget):
         from engine.store import TrashManifest
         self.manifest = TrashManifest()
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('回收备份区')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
-        info = QLabel(f'删除的文件/文件夹保存在: {self.main.TRASH_DIR}'
-                      '\n可逐条恢复到原位置; 彻底清除后不可恢复。')
-        info.setWordWrap(True)
-        info.setStyleSheet(f'color:{self.main.theme.MUTED};')
-        v.addWidget(info)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '回收备份区', 'trash',
+            f'删除的文件与文件夹暂存于 {self.main.TRASH_DIR}，可逐条恢复到原位置（彻底清除后不可恢复）。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(('备份文件名', '原路径', '删除时间'))
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         v.addWidget(self.table, 1)
         brow = WrapRow()
-        for text, cb in (('恢复选中到原位置', self.restore_sel),
-                         ('打开备份目录', self.open_trash),
-                         ('彻底清除选中', self.purge_sel),
-                         ('刷新', self.refresh)):
+        self._trash_btns = {}
+        for text, icon_nm, cb in (('恢复选中到原位置', 'undo', self.restore_sel),
+                                  ('打开备份目录', 'folder_open', self.open_trash),
+                                  ('彻底清除选中', 'trash', self.purge_sel),
+                                  ('刷新', 'refresh', self.refresh)):
             b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(icons.get_icon(icon_nm, 14, self.main.theme.INK))
+            self._trash_btns[icon_nm] = b
             b.clicked.connect(cb)
             brow.addWidget(b)
         brow.addStretch(1)
         v.addLayout(brow)
         self.refresh()
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        for icon_nm, btn in getattr(self, '_trash_btns', {}).items():
+            btn.setIcon(icons.get_icon(icon_nm, 14, th.INK))
 
     def refresh(self):
         self.table.setRowCount(0)
@@ -916,22 +974,26 @@ class PipelinePage(QWidget):
         self.main = parent_main
         self._steps = []
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('任务流水线')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
-        info = QLabel('把多个操作串成一条链：第一步处理完，其输出自动作为第二步的输入，'
-                      '依次执行。\n添加步骤 → 选功能与操作 → 填该步参数与输出目录 → '
-                      '全部就绪后点「执行流水线」。\nv3: 流水线可保存为命名方案, '
-                      '随时载入。')
-        info.setWordWrap(True)
-        info.setStyleSheet(f'color:{self.main.theme.MUTED};')
-        v.addWidget(info)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '任务流水线', 'pipeline',
+            '把多个处理操作串联成一条自动化流程：上一步的输出文件将自动作为下一步输入，并支持保存为命名方案随时载入。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
+
+        steps_card = QFrame()
+        steps_card.setProperty('surfaceCard', True)
+        sc_v = QVBoxLayout(steps_card)
+        sc_v.setContentsMargins(16, 14, 16, 12)
+        sc_v.setSpacing(10)
+        sc_hdr = QLabel('流水线步骤顺序')
+        sc_hdr.setProperty('role', 'section')
+        sc_v.addWidget(sc_hdr)
 
         self.steps_list = QListWidget()
-        v.addWidget(self.steps_list, 1)
+        sc_v.addWidget(self.steps_list, 1)
 
         brow = WrapRow()
         for text, cb in (('添加步骤', self.add_step),
@@ -940,43 +1002,62 @@ class PipelinePage(QWidget):
                          ('上移', lambda: self.move(-1)),
                          ('下移', lambda: self.move(1))):
             b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(cb)
             brow.addWidget(b)
         brow.addStretch(1)
-        v.addLayout(brow)
+        sc_v.addLayout(brow)
+        v.addWidget(steps_card, 1)
 
-        saverow = QHBoxLayout()
+        preset_card = QFrame()
+        preset_card.setProperty('subtleCard', True)
+        saverow = QHBoxLayout(preset_card)
+        saverow.setContentsMargins(14, 10, 14, 10)
+        saverow.setSpacing(8)
         saverow.addWidget(QLabel('命名方案:'))
         self.pipe_combo = QComboBox()
         self._reload_pipelines()
         saverow.addWidget(self.pipe_combo, 1)
         saveb = QPushButton('保存当前流水线')
+        saveb.setCursor(Qt.PointingHandCursor)
         saveb.clicked.connect(self._save_pipeline)
         saverow.addWidget(saveb)
         loadb = QPushButton('载入')
+        loadb.setCursor(Qt.PointingHandCursor)
         loadb.clicked.connect(self._load_pipeline)
         saverow.addWidget(loadb)
         delb = QPushButton('删除方案')
+        delb.setCursor(Qt.PointingHandCursor)
         delb.clicked.connect(self._delete_pipeline)
         saverow.addWidget(delb)
-        v.addLayout(saverow)
+        v.addWidget(preset_card)
 
+        action_bar = QFrame()
+        action_bar.setProperty('actionBar', True)
+        self.action_bar = action_bar
+        ab_l = QHBoxLayout(action_bar)
+        ab_l.setContentsMargins(16, 10, 16, 10)
+        ab_l.setSpacing(10)
         self.run_btn = QPushButton('执行流水线')
         self.run_btn.setProperty('accent', True)
-        self.run_btn.setStyleSheet(
-            f'background:{self.main.theme.ACCENT};color:white;padding:9px 34px;'
-            'font-weight:600;border:none;border-radius:9px;')
+        self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
+        self.run_btn.setCursor(Qt.PointingHandCursor)
         self.run_btn.clicked.connect(self.run_pipeline)
-        v.addWidget(self.run_btn)
+        ab_l.addWidget(self.run_btn)
         from app.pipeline import cancel
         self.cancel_pipeline_btn = QPushButton('取消流水线')
         self.cancel_pipeline_btn.setEnabled(False)
         self.cancel_pipeline_btn.clicked.connect(lambda: cancel(self))
-        v.addWidget(self.cancel_pipeline_btn)
-
+        ab_l.addWidget(self.cancel_pipeline_btn)
         self.status = QLabel('')
-        self.status.setStyleSheet('font-weight:700;')
-        v.addWidget(self.status)
+        self.status.setProperty('role', 'section')
+        self.status.setWordWrap(True)
+        ab_l.addWidget(self.status, 1)
+        v.addWidget(action_bar)
+
+    def refresh_theme_icons(self):
+        if hasattr(self, 'run_btn'):
+            self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
 
     # ------------------------------------------------------------ 步骤管理
     def _show_page_in_dialog(self, page, title, note_text=None):
@@ -1235,12 +1316,14 @@ class SettingsPage(QWidget):
         super().__init__()
         self.main = parent_main
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
+        v.setContentsMargins(24, 18, 24, 16)
         v.setSpacing(12)
-        cap = QLabel('全局设置')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
+        self._page_header = PageHeader(
+            '全局设置', 'settings',
+            '自定义界面主题与强调色、默认启动页面、本地数据目录与已保存的参数方案。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
 
         # 外观与启动卡片
         appear_box = QFrame()
@@ -1301,6 +1384,9 @@ class SettingsPage(QWidget):
             sw.clicked.connect(lambda _=False, idx=i: self._pick_accent(idx))
             sh.addWidget(sw)
             self._accent_swatches.append((sw, hx))
+        self._accent_name_lbl = QLabel('')
+        self._accent_name_lbl.setProperty('role', 'accentTag')
+        sh.addWidget(self._accent_name_lbl)
         sh.addStretch(1)
         form.addRow('强调色', swatch_row)
 
@@ -1328,20 +1414,23 @@ class SettingsPage(QWidget):
             '任务记录、收藏与参数均保存在本机。\n'
             f'{self.main.APP_DATA_DIR}\n'
             '卸载应用时保留这些数据，重新安装后可继续使用。')
+        info.setProperty('role', 'muted')
         info.setWordWrap(True)
         info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         gv.addWidget(info)
         brow = WrapRow()
-        b1 = QPushButton('打开数据目录')
-        b1.clicked.connect(lambda: os.startfile(self.main.APP_DATA_DIR))
-        b2 = QPushButton('打开日志目录')
-        b2.clicked.connect(lambda: os.startfile(
-            os.path.join(self.main.APP_DATA_DIR, 'logs')))
-        b3 = QPushButton('打开回收备份区')
-        b3.clicked.connect(lambda: os.startfile(self.main.TRASH_DIR))
-        brow.addWidget(b1)
-        brow.addWidget(b2)
-        brow.addWidget(b3)
+        self._dir_btns = []
+        for label, fn in (
+            ('打开数据目录', lambda: os.startfile(self.main.APP_DATA_DIR)),
+            ('打开日志目录', lambda: os.startfile(os.path.join(self.main.APP_DATA_DIR, 'logs'))),
+            ('打开回收备份区', lambda: os.startfile(self.main.TRASH_DIR)),
+        ):
+            btn = QPushButton(label)
+            btn.setIcon(icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(fn)
+            self._dir_btns.append(btn)
+            brow.addWidget(btn)
         brow.addStretch(1)
         gv.addLayout(brow)
         v.addWidget(gb)
@@ -1357,16 +1446,26 @@ class SettingsPage(QWidget):
         self.preset_table = QTableWidget(0, 4)
         self.preset_table.setHorizontalHeaderLabels(
             ('方案名', '页面', '操作', '保存时间'))
-        self.preset_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch)
+        self.preset_table.verticalHeader().setVisible(False)
+        self.preset_table.setShowGrid(False)
+        self.preset_table.setAlternatingRowColors(True)
+        self.preset_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.preset_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.preset_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.preset_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.preset_table.setEditTriggers(QTableWidget.NoEditTriggers)
         g2v.addWidget(self.preset_table)
         pb = WrapRow()
+        self._refresh_presets_btn = None
         for text, cb in (('删除选中方案', self._del_preset),
                          ('导出全部方案…', self._export_presets),
                          ('导入方案…', self._import_presets),
                          ('刷新', self.refresh_presets)):
             b = QPushButton(text)
+            b.setCursor(Qt.PointingHandCursor)
+            if text == '刷新':
+                b.setIcon(icons.get_icon('refresh', 14, self.main.theme.INK))
+                self._refresh_presets_btn = b
             b.clicked.connect(cb)
             pb.addWidget(b)
         pb.addStretch(1)
@@ -1383,6 +1482,9 @@ class SettingsPage(QWidget):
     def _style_swatches(self):
         cur = self.accent_combo.currentIndex()
         ring = '#FFFFFF' if self.main.theme.mode == 'dark' else '#141C1B'
+        from app.theme import ACCENT_PRESETS
+        if hasattr(self, '_accent_name_lbl') and 0 <= cur < len(ACCENT_PRESETS):
+            self._accent_name_lbl.setText(ACCENT_PRESETS[cur][0])
         for i, (sw, hx) in enumerate(getattr(self, '_accent_swatches', [])):
             selected = i == cur
             sw.blockSignals(True)
@@ -1392,6 +1494,13 @@ class SettingsPage(QWidget):
                 f'background:{hx};border-radius:14px;'
                 + (f'border:3px solid {ring};' if selected else 'border:2px solid transparent;')
             )
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        for btn in getattr(self, '_dir_btns', ()):
+            btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
+        if getattr(self, '_refresh_presets_btn', None) is not None:
+            self._refresh_presets_btn.setIcon(icons.get_icon('refresh', 14, th.INK))
 
     def sync_theme_controls(self):
         th = self.main.theme
@@ -1472,50 +1581,85 @@ class HelpPage(QWidget):
         super().__init__()
         self.main = parent_main
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('帮助中心')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '帮助中心', 'help',
+            '三步快速上手、全局快捷键、常见问题答疑与本机数据路径管理。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
         tabs = QTabWidget()
 
+        quick_scroll = QScrollArea()
+        quick_scroll.setWidgetResizable(True)
+        quick_scroll.setFrameShape(QFrame.NoFrame)
         quick = QWidget()
         qv = QVBoxLayout(quick)
+        qv.setContentsMargins(4, 4, 4, 4)
         qv.setSpacing(10)
-        steps = QLabel(
-            '只需三步，完成第一次批量处理：\n'
-            '1. 选功能 — 按 Ctrl+K 随时呼出全局命令面板，或在首页点击卡片/分类标签（Ctrl+F 搜索）\n'
-            '2. 选文件 — 页面里点「添加文件 / 添加文件夹」，或把文件直接拖进窗口\n'
-            '    · 「展开文件清单」可预览将处理的文件；扩展名/大小/日期可过滤\n'
-            '3. 点执行 — 参数区只显示当前操作需要的参数，每个操作都有白话说明；\n'
-            '    · 执行前说明条会告诉你：结果输出到哪 / 是否修改原文件\n'
-            '    · 可先点「预览处理结果」核对后直接点「确认并开始处理」，或按 Ctrl+Enter 快速开始\n'
-            '    · 处理中底部实时显示进度、速度与预计剩余时间；结果区支持按全部/成功/失败/跳过筛选\n\n'
-            '离线 OCR 与 AI 智能工作台：\n'
-            '  · 「格式转换」内置本地离线 OCR，支持扫描件 PDF 和图片直接识别为 TXT / 可编辑 Word\n'
-            '  · 「AI 智能工作台」支持输入大白话需求直接执行（混合内置工具编排 + AST 安全沙箱），直出 Word/Excel/PPT/PDF 与整理后的文件\n\n'
-            '放心用，处处有后悔药：\n'
-            '  · 就地修改自动保存到原文件旁“备份”文件夹\n'
-            '  · 任务完成后的结果快捷条里可「打开输出目录」或「撤销本次操作」\n'
-            '  · 删除类操作先确认，且都进「回收站」可恢复\n'
-            '  · 重命名可在「任务台账」里撤销\n\n'
-            '效率技巧:\n'
-            '  · 顶栏支持 Ctrl+K 命令面板、直达「AI 工作台」/「统一替换」、管理备份、收起侧栏与切换亮/暗主题\n'
-            '  · 首页点击卡片收藏星标或右键任一功能可加入收藏\n'
-            '  · 点击「方案」菜单可把当前参数存为命名方案，下次一键载入\n'
-            '  · 「任务流水线」把多步操作串成链自动执行（可保存命名方案）')
-        steps.setWordWrap(True)
-        steps.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
-        qv.addWidget(steps)
+        for num, stitle, sdesc in (
+            ('1', '选功能', '按 Ctrl+K 随时呼出全局命令面板，或在首页点击卡片/分类标签（Ctrl+F 筛选列表）'),
+            ('2', '选文件', '点击「添加文件 / 添加文件夹」或直接拖入窗口；可展开文件清单预览并按扩展名、大小或日期过滤'),
+            ('3', '预览并执行', '参数区仅显示当前操作所需项；可先预览结果核对后执行，或按 Ctrl+Enter 快捷开始，完成后可打开目录或撤销'),
+        ):
+            sc = QFrame()
+            sc.setProperty('subtleCard', True)
+            sh = QHBoxLayout(sc)
+            sh.setContentsMargins(14, 12, 14, 12)
+            sh.setSpacing(12)
+            badge = QLabel(num)
+            badge.setProperty('role', 'stepNum')
+            badge.setAlignment(Qt.AlignCenter)
+            sh.addWidget(badge, 0, Qt.AlignTop)
+            tc = QVBoxLayout()
+            tc.setContentsMargins(0, 0, 0, 0)
+            tc.setSpacing(3)
+            tl = QLabel(stitle)
+            tl.setProperty('role', 'section')
+            dl = QLabel(sdesc)
+            dl.setProperty('role', 'muted')
+            dl.setWordWrap(True)
+            tc.addWidget(tl)
+            tc.addWidget(dl)
+            sh.addLayout(tc, 1)
+            qv.addWidget(sc)
+
+        for card_title, lines in (
+            ('离线 OCR 与 AI 智能工作台',
+             '· 「格式转换」内置本地离线 RapidOCR，支持扫描件 PDF 和图片直接识别为 TXT / 可编辑 Word\n'
+             '· 「AI 智能工作台」支持直接输入大白话需求执行（混合内置工具编排 + AST 安全沙箱），直出 Word/Excel/PPT/PDF 与整理后的文件'),
+            ('安全后悔药与效率技巧',
+             '· 就地修改自动保存到原文件旁“备份”文件夹；任务结果条可一键「打开输出目录」或「撤销本次操作」\n'
+             '· 删除类操作进入「回收站」可随时恢复；重命名与统一替换可在「任务台账」里撤销\n'
+             '· 点击首页卡片星标加入收藏，点击「方案」菜单保存/载入命名参数方案，「任务流水线」可串联多步自动执行'),
+        ):
+            c = QFrame()
+            c.setProperty('surfaceCard', True)
+            cl = QVBoxLayout(c)
+            cl.setContentsMargins(16, 12, 16, 12)
+            cl.setSpacing(6)
+            ct = QLabel(card_title)
+            ct.setProperty('role', 'section')
+            cb = QLabel(lines)
+            cb.setProperty('role', 'muted')
+            cb.setWordWrap(True)
+            cl.addWidget(ct)
+            cl.addWidget(cb)
+            qv.addWidget(c)
         qv.addStretch(1)
-        tabs.addTab(quick, '快速入门')
+        quick_scroll.setWidget(quick)
+        tabs.addTab(quick_scroll, '快速入门')
 
         keys = QWidget()
         kv = QVBoxLayout(keys)
         ktable = QTableWidget(6, 2)
         ktable.setHorizontalHeaderLabels(('快捷键', '功能'))
+        ktable.verticalHeader().setVisible(False)
+        ktable.setShowGrid(False)
+        ktable.setAlternatingRowColors(True)
         ktable.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        ktable.setColumnWidth(0, 220)
         ktable.setEditTriggers(QTableWidget.NoEditTriggers)
         for r, (k, d) in enumerate((
                 ('Ctrl+K', '打开全局命令面板（秒搜全部工具/页面/操作）'),
@@ -1529,47 +1673,70 @@ class HelpPage(QWidget):
         kv.addWidget(ktable)
         tabs.addTab(keys, '快捷键')
 
+        faq_scroll = QScrollArea()
+        faq_scroll.setWidgetResizable(True)
+        faq_scroll.setFrameShape(QFrame.NoFrame)
         faq = QWidget()
         fv = QVBoxLayout(faq)
-        faql = QLabel(
-            'Q: 需要联网吗？\n'
-            'A: 日常全部批量处理与内置离线 OCR 完全不需要联网。仅当你主动在「AI 智能工作台」配置远程 API 并发起任务时才会按需访问所配接口（若接本地 Ollama 也全程不出本机）。\n\n'
-            'Q: 为什么有些文件显示「跳过」？\n'
-            'A: 跳过 = 无需处理（如未匹配到内容、已是目标编码），不是错误。\n\n'
-            'Q: 处理会破坏原文件吗？\n'
-            'A: 选「输出目录」则原文件不动；就地修改自动保存到原文件旁“备份”文件夹；'
-            '重命名/删除可撤销或从回收备份区恢复。\n\n'
-            'Q: 扫描件 PDF 或图片能识别文字吗？\n'
-            'A: 能。工具箱内置 RapidOCR 本地离线识别引擎，在「格式转换」里选「扫描 PDF 转 Word / TXT (离线 OCR)」或「图片转 Word / TXT (离线 OCR)」即可纯本地识别。\n\n'
-            'Q: 支持 .doc/.xls/.ppt 老格式吗？\n'
-            'A: 请先在 Office 中另存为 .docx/.xlsx/.pptx。\n\n'
-            'Q: 参数每次都要重填吗？\n'
-            'A: 不用。执行过的参数自动记忆；也可用「方案」菜单保存为命名方案随时载入。')
-        faql.setWordWrap(True)
-        faql.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
-        fv.addWidget(faql)
+        fv.setContentsMargins(4, 4, 4, 4)
+        fv.setSpacing(10)
+        for q_txt, a_txt in (
+            ('Q: 需要联网吗？', '日常全部批量处理与内置离线 OCR 完全不需要联网。仅当你主动在「AI 智能工作台」配置远程 API 并发起任务时才会按需访问所配接口（接本地 Ollama 全程不出本机）。'),
+            ('Q: 为什么有些文件显示「跳过」？', '跳过表示该文件无需处理（例如未匹配到目标内容或已是目标编码），不是错误。'),
+            ('Q: 处理会破坏原文件吗？', '选择「输出目录」则原文件保持不动；就地修改前会自动保存到原文件旁“备份”文件夹，重命名与删除均支持撤销或从回收备份区恢复。'),
+            ('Q: 扫描件 PDF 或图片能识别文字吗？', '可以。内置 RapidOCR 本地离线识别引擎，在「格式转换」中选择「扫描 PDF 转 Word / TXT (离线 OCR)」或「图片转 Word / TXT (离线 OCR)」即可纯本地识别。'),
+            ('Q: 支持 .doc / .xls / .ppt 老格式吗？', '建议先在 Office / WPS 中另存为 .docx / .xlsx / .pptx 现代格式以获得完整功能支持。'),
+            ('Q: 参数每次都要重填吗？', '不需要。执行过的参数会自动记忆，也可通过「方案」菜单保存为命名方案随时一键载入。'),
+        ):
+            fc = QFrame()
+            fc.setProperty('surfaceCard', True)
+            fl = QVBoxLayout(fc)
+            fl.setContentsMargins(16, 12, 16, 12)
+            fl.setSpacing(4)
+            ql = QLabel(q_txt)
+            ql.setProperty('role', 'section')
+            al = QLabel(a_txt)
+            al.setProperty('role', 'muted')
+            al.setWordWrap(True)
+            fl.addWidget(ql)
+            fl.addWidget(al)
+            fv.addWidget(fc)
         fv.addStretch(1)
-        tabs.addTab(faq, '常见问题')
+        faq_scroll.setWidget(faq)
+        tabs.addTab(faq_scroll, '常见问题')
 
         data_tab = QWidget()
         dv = QVBoxLayout(data_tab)
+        dcard = QFrame()
+        dcard.setProperty('surfaceCard', True)
+        dcl = QVBoxLayout(dcard)
+        dcl.setContentsMargins(18, 16, 18, 16)
+        dcl.setSpacing(10)
         datal = QLabel(
             '全部数据保存在本机（零联网）:\n\n'
             f'  任务台账: {self.main.RECORDS_DIR}\n'
             f'  回收备份区: {self.main.TRASH_DIR}\n'
-            f'  收藏夹/参数方案/窗口状态: {self.main.APP_DATA_DIR}\n'
+            f'  收藏夹 / 参数方案 / 窗口状态: {self.main.APP_DATA_DIR}\n'
             '  就地修改备份: 原文件旁“备份”文件夹\n\n'
-            '备份建议: 定期复制上述数据目录即可完整备份使用习惯与历史台账。\n'
-            '卸载软件不会删除数据目录；彻底清理请手动删除。')
+            '提示: 定期复制上述数据目录即可完整备份使用习惯与历史台账；卸载软件不会删除这些目录。')
         datal.setWordWrap(True)
-        dv.addWidget(datal)
-        openb = QPushButton('打开数据目录')
-        openb.clicked.connect(lambda: os.startfile(self.main.APP_DATA_DIR))
-        dv.addWidget(openb)
+        datal.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dcl.addWidget(datal)
+        self._help_open_btn = QPushButton('打开数据目录')
+        self._help_open_btn.setIcon(icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
+        self._help_open_btn.setCursor(Qt.PointingHandCursor)
+        self._help_open_btn.clicked.connect(lambda: os.startfile(self.main.APP_DATA_DIR))
+        dcl.addWidget(self._help_open_btn, 0, Qt.AlignLeft)
+        dv.addWidget(dcard)
         dv.addStretch(1)
         tabs.addTab(data_tab, '数据与备份')
 
         v.addWidget(tabs, 1)
+
+    def refresh_theme_icons(self):
+        if hasattr(self, '_help_open_btn'):
+            self._help_open_btn.setIcon(
+                icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
 
 
 # ==================================================================== 关于
@@ -1578,27 +1745,97 @@ class AboutPage(QWidget):
 
     def __init__(self, parent_main=None):
         super().__init__()
+        self.main = parent_main
+        from app.theme import Theme
+        th = parent_main.theme if parent_main is not None else Theme()
+        ver = parent_main.APP_VERSION if parent_main is not None else '5.2.0'
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        cap = QLabel(f'青雁批量工具箱 v{parent_main.APP_VERSION if parent_main else "4.0.0"}')
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+
+        hero = QFrame()
+        hero.setProperty('surfaceCard', True)
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(22, 20, 22, 20)
+        hl.setSpacing(16)
+        self._about_emblem = QLabel()
+        self._about_emblem.setFixedSize(56, 56)
+        self._about_emblem.setPixmap(
+            icons.get_medallion_pixmap('brand', 56, 28, th.ACCENT_SOFT, th.ACCENT_BRIGHT, 16))
+        hl.addWidget(self._about_emblem, 0, Qt.AlignTop)
+
+        hcol = QVBoxLayout()
+        hcol.setSpacing(6)
+        trow = QHBoxLayout()
+        trow.setSpacing(10)
+        cap = QLabel('青雁批量工具箱')
         cap.setProperty('role', 'title')
-        v.addWidget(cap)
+        vpill = QLabel(f'v{ver}')
+        vpill.setProperty('role', 'accentTag')
+        trow.addWidget(cap)
+        trow.addWidget(vpill)
+        trow.addStretch(1)
+        hcol.addLayout(trow)
+
+        sub = QLabel('面向 Windows 的免费、离线优先桌面批量处理与 AI 自主执行工作台。')
+        sub.setProperty('role', 'muted')
+        sub.setWordWrap(True)
+        hcol.addWidget(sub)
+
+        pills = WrapRow()
+        for tag in ('23 个功能模块', '194 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
+            pl = QLabel(tag)
+            pl.setProperty('role', 'pill')
+            pills.addWidget(pl)
+        hcol.addLayout(pills)
+        hl.addLayout(hcol, 1)
+        v.addWidget(hero)
+
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        for idx, (pt, pd) in enumerate((
+            ('永久免费开源', '无会员、无广告、无功能限制，全部源代码公开可审阅。'),
+            ('离线优先零联网', '日常批量处理、RapidOCR 与本地 Ollama 均完全在您本机运行，不上传任何文档。'),
+            ('安全可回退', '预览计划、原文件旁独立版本备份、任务台账撤销与回收备份区多重防护。'),
+            ('全能工具生态', '涵盖 Word / Excel / PPT / PDF / 图片 / 文本 / 重命名 / 整理、流水线与 AI 工作台。'),
+        )):
+            pc = QFrame()
+            pc.setProperty('surfaceCard', True)
+            pl = QVBoxLayout(pc)
+            pl.setContentsMargins(16, 14, 16, 14)
+            pl.setSpacing(5)
+            tl = QLabel(pt)
+            tl.setProperty('role', 'section')
+            dl = QLabel(pd)
+            dl.setProperty('role', 'muted')
+            dl.setWordWrap(True)
+            pl.addWidget(tl)
+            pl.addWidget(dl)
+            grid.addWidget(pc, idx // 2, idx % 2)
+        v.addLayout(grid)
+
         from engine.store import data_dir
-        body = QLabel(
-            '面向 Windows 的免费、离线优先桌面批量处理工作台。\n\n设计理念与承诺:\n'
-            '  · 永久免费 — 无会员、无付费墙、无广告\n'
-            '  · 离线优先 — 本地批处理与 RapidOCR 全程不出本机；AI 工作台默认零联网，支持本地 Ollama\n'
-            '  · 本地台账 — 处理记录与参数方案只保存在你自己的电脑上\n'
-            '  · 安全可回退 — 预览、原文件旁独立备份、撤销机制保护你的数据\n'
-            '  · 全功能 — Word/Excel/PPT/PDF/文本/图片/重命名/文件整理/离线 OCR/'
-            'AI 需求直出工作台，以及合并、模板与流水线\n\n'
-            f'数据目录: {data_dir()}\n'
-            f'任务台账: {os.path.join(data_dir(), "records")}\n\n'
-            '常用工具可以收藏到首页；外观、字号和启动页面可在全局设置调整。\n'
-            '处理完成后，可在任务台账查看每个文件的结果。')
-        body.setWordWrap(True)
-        v.addWidget(body)
+        ddir = data_dir()
+        dcard = QFrame()
+        dcard.setProperty('subtleCard', True)
+        dl = QVBoxLayout(dcard)
+        dl.setContentsMargins(16, 12, 16, 12)
+        dl.setSpacing(6)
+        dhdr = QLabel('本机数据存储位置')
+        dhdr.setProperty('role', 'section')
+        dl.addWidget(dhdr)
+        dtxt = QLabel(f'数据根目录：{ddir}\n任务台账：{os.path.join(ddir, "records")}')
+        dtxt.setProperty('role', 'muted')
+        dtxt.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dl.addWidget(dtxt)
+        v.addWidget(dcard)
         v.addStretch(1)
+
+    def refresh_theme_icons(self):
+        if self.main is not None and hasattr(self, '_about_emblem'):
+            th = self.main.theme
+            self._about_emblem.setPixmap(
+                icons.get_medallion_pixmap('brand', 56, 28, th.ACCENT_SOFT, th.ACCENT_BRIGHT, 16))
 
 
 # ================================================================ 办公模板库
@@ -1610,19 +1847,22 @@ class OfficeTemplatesPage(QWidget):
         self.main = parent_main
         from engine.office_ops import list_office_templates
         v = QVBoxLayout(self)
-        v.setContentsMargins(32, 26, 26, 16)
-        v.setSpacing(10)
-        cap = QLabel('办公模板库')
-        cap.setStyleSheet(
-            f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
-        v.addWidget(cap)
-        info = QLabel('选择一套内置办公模板 → 一键生成模板文件与示例数据 → '
-                      '自动跳到「模板批量生成」页，把 Excel 里的名单换成你的真实数据'
-                      '即可批量产出正式文档。全离线、字段可改。')
-        info.setWordWrap(True)
-        info.setStyleSheet(f'color:{self.main.theme.MUTED};')
-        v.addWidget(info)
+        v.setContentsMargins(24, 18, 24, 16)
+        v.setSpacing(12)
+        self._page_header = PageHeader(
+            '办公模板库', 'template',
+            '选择一套内置办公模板 -> 一键生成模板与示例数据 -> 自动跳转「模板批量生成」，把 Excel 名单换成真实数据即可批量产出正式文档。',
+            self.main.theme,
+        )
+        v.addWidget(self._page_header)
+
+        cfg_card = QFrame()
+        cfg_card.setProperty('surfaceCard', True)
+        cv = QVBoxLayout(cfg_card)
+        cv.setContentsMargins(16, 14, 16, 14)
+        cv.setSpacing(10)
         form = QFormLayout()
+        form.setSpacing(10)
         self.tpl_combo = QComboBox()
         self.tpl_combo.addItems(list_office_templates())
         form.addRow('选择模板', self.tpl_combo)
@@ -1639,7 +1879,7 @@ class OfficeTemplatesPage(QWidget):
         oh.addWidget(self.out_edit, 1)
         oh.addWidget(ob)
         form.addRow('输出目录', out_row)
-        v.addLayout(form)
+        cv.addLayout(form)
         self.desc = QFrame()
         self.desc.setProperty('subtleCard', True)
         dvl = QVBoxLayout(self.desc)
@@ -1647,17 +1887,33 @@ class OfficeTemplatesPage(QWidget):
         self.desc_label = QLabel('')
         self.desc_label.setWordWrap(True)
         dvl.addWidget(self.desc_label)
-        v.addWidget(self.desc)
-        gen = QPushButton('生成模板与示例数据 → 去批量生成')
+        cv.addWidget(self.desc)
+        v.addWidget(cfg_card)
+
+        action_bar = QFrame()
+        action_bar.setProperty('actionBar', True)
+        ab_l = QHBoxLayout(action_bar)
+        ab_l.setContentsMargins(16, 10, 16, 10)
+        ab_l.setSpacing(12)
+        gen = QPushButton('生成模板与示例数据并去批量生成')
         gen.setProperty('accent', True)
+        gen.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
+        gen.setCursor(Qt.PointingHandCursor)
         gen.clicked.connect(self._generate)
-        v.addWidget(gen)
+        self.gen_btn = gen
+        ab_l.addWidget(gen)
         self.status = QLabel('')
-        self.status.setStyleSheet('font-weight:700;')
-        v.addWidget(self.status)
+        self.status.setProperty('role', 'section')
+        self.status.setWordWrap(True)
+        ab_l.addWidget(self.status, 1)
+        v.addWidget(action_bar)
         v.addStretch(1)
         self.tpl_combo.currentIndexChanged.connect(lambda _=None: self._show_desc())
         self._show_desc()
+
+    def refresh_theme_icons(self):
+        if hasattr(self, 'gen_btn'):
+            self.gen_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
 
     def _pick_out(self):
         d = QFileDialog.getExistingDirectory(self, '选择模板输出目录')

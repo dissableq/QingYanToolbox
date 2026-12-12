@@ -3,8 +3,64 @@
 import re
 from pathlib import Path
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget, QLabel, QPushButton, QFrame, QApplication
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
+                               QPushButton, QVBoxLayout, QWidget)
 from app import icons, motion
+
+
+class PageHeader(QWidget):
+    """Reusable Porcelain & Ink Atelier page header with 2x HiDPI medallion."""
+
+    def __init__(self, title: str, icon_name: str = 'star', subtitle: str = '',
+                 theme=None, parent=None):
+        super().__init__(parent)
+        self._icon_name = icon_name
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 2)
+        row.setSpacing(12)
+
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(38, 38)
+        self.icon_label.setAlignment(Qt.AlignCenter)
+        row.addWidget(self.icon_label, 0, Qt.AlignTop)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(3)
+        self.title_label = QLabel(title)
+        self.title_label.setProperty('role', 'title')
+        text_col.addWidget(self.title_label)
+
+        self.subtitle_label = QLabel(subtitle or '')
+        self.subtitle_label.setProperty('role', 'muted')
+        self.subtitle_label.setWordWrap(True)
+        self.subtitle_label.setVisible(bool(subtitle))
+        text_col.addWidget(self.subtitle_label)
+        row.addLayout(text_col, 1)
+
+        self.right_layout = QHBoxLayout()
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(8)
+        row.addLayout(self.right_layout)
+
+        if theme is not None:
+            self.refresh_theme(theme)
+
+    def add_right_widget(self, widget: QWidget) -> None:
+        self.right_layout.addWidget(widget)
+
+    def set_subtitle(self, subtitle: str) -> None:
+        self.subtitle_label.setText(subtitle or '')
+        self.subtitle_label.setVisible(bool(subtitle))
+
+    def refresh_theme(self, th) -> None:
+        if th is None or not self._icon_name:
+            return
+        self.icon_label.setPixmap(
+            icons.get_medallion_pixmap(
+                self._icon_name, 38, 20, th.ACCENT_SOFT, th.ACCENT_BRIGHT, 11
+            )
+        )
 
 
 def repolish(widget: QWidget) -> None:
@@ -95,6 +151,10 @@ def apply_design(main):
             page._drop_icon_lbl.setPixmap(icons.get_icon_pixmap('upload', 18, th.ACCENT_BRIGHT))
         if hasattr(page, 'sync_theme_controls'):
             page.sync_theme_controls()
+        if hasattr(page, 'refresh_theme_icons'):
+            page.refresh_theme_icons()
+    for hdr in main.findChildren(PageHeader):
+        hdr.refresh_theme(th)
 
 
 def stylesheet(th):
@@ -170,9 +230,30 @@ QLabel[role="badge"] {{
   background:{subtle};color:{muted};border:1px solid {border};
   border-radius:8px;padding:2px 8px;font-size:{px(11)}px;font-weight:600;
 }}
+QLabel[role="accentTag"] {{
+  background:{soft};color:{accent_bright};border:1px solid {soft};
+  border-radius:10px;padding:2px 10px;font-size:{px(11)}px;font-weight:600;
+}}
 QLabel[role="pill"] {{
   background:{subtle};border:1px solid {border};color:{muted};
   border-radius:11px;padding:3px 11px;font-size:{px(11)}px;
+}}
+QLabel[role="stepNum"] {{
+  background:{soft};color:{accent_bright};border-radius:13px;
+  min-width:26px;max-width:26px;min-height:26px;max-height:26px;
+  font-weight:700;font-size:{px(12)}px;
+}}
+QLabel[role="statValue"] {{
+  font-size:{px(22)}px;font-weight:700;color:{accent_bright};background:transparent;
+}}
+QLabel[role="statValue"][tone="ok"] {{color:{okc};}}
+QLabel[role="statValue"][tone="fail"] {{color:{failc};}}
+QLabel[role="statValue"][tone="warn"] {{color:{warnc};}}
+QLabel[role="emptyOverlay"] {{
+  color:{muted};font-size:{px(13)}px;background:transparent;
+}}
+QFrame[statCard="true"] {{
+  background:{surface};border:1px solid {border};border-radius:14px;
 }}
 QLabel[role="runHint"] {{
   background:{surface};border:1px solid {border};border-left:3px solid {muted};
@@ -228,8 +309,9 @@ QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
   padding:6px 12px;min-height:22px;selection-background-color:{accent};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-  border:1.5px solid {accent};background:{th.c['INPUT_FOCUS']};
+  border:2px solid {accent};background:{th.c['INPUT_FOCUS']};
 }}
+QLineEdit:focus, QPlainTextEdit:focus {{padding:5px 11px;}}
 QLineEdit[tableCell="true"] {{
   border:1px solid transparent;border-radius:8px;background:transparent;padding:4px 8px;min-height:20px;
 }}
@@ -343,6 +425,7 @@ QTableWidget, QListWidget, QTreeWidget {{
   border:1px solid {border};border-radius:14px;gridline-color:transparent;outline:none;
 }}
 QTableWidget::item {{padding:8px 10px;border-bottom:1px solid {border};}}
+QTableWidget::item:hover {{background:{subtle};}}
 QTableWidget::item:selected, QListWidget::item:selected {{background:{soft};color:{ink};}}
 QListWidget::item {{padding:7px 10px;border-radius:8px;}}
 QHeaderView::section {{
@@ -366,7 +449,7 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{background:{accent};border-radius:5px;}}
 
-QTabWidget::pane {{border:1px solid {border};background:{surface};border-radius:14px;}}
+QTabWidget::pane {{border:1px solid {border};background:{surface};border-radius:14px;padding:12px;margin-top:-1px;}}
 QTabBar::tab {{
   padding:9px 18px;background:transparent;color:{muted};
   border-top-left-radius:10px;border-top-right-radius:10px;
@@ -376,13 +459,16 @@ QTabBar::tab:selected {{
   border-bottom:2px solid {accent};font-weight:600;
 }}
 
-QScrollBar:vertical {{background:transparent;width:6px;margin:4px 2px;}}
+QScrollBar:vertical {{background:transparent;border:none;width:6px;margin:4px 2px;}}
 QScrollBar::handle:vertical {{background:{border2};border-radius:3px;min-height:28px;}}
 QScrollBar::handle:vertical:hover {{background:{muted};}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0;}}
-QScrollBar:horizontal {{background:transparent;height:6px;margin:2px 4px;}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0;border:none;background:transparent;}}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent;}}
+QScrollBar:horizontal {{background:transparent;border:none;height:6px;margin:2px 4px;}}
 QScrollBar::handle:horizontal {{background:{border2};min-width:28px;border-radius:3px;}}
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{width:0;}}
+QScrollBar::handle:horizontal:hover {{background:{muted};}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{width:0;border:none;background:transparent;}}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{background:transparent;}}
 
 QSplitter::handle {{background:transparent;}}
 QSplitter::handle:hover {{background:{soft};border-radius:4px;}}

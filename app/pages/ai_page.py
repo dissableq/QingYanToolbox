@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox,
@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from app.design import repolish
+from app import icons, motion
+from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from engine import ai_agent, ai_ops
 from engine.core import collect_files
@@ -81,15 +82,12 @@ class AiWorkbenchPage(QWidget):
         root.setContentsMargins(24, 18, 24, 16)
         root.setSpacing(12)
 
-        cap = QLabel('AI 智能工作台')
-        cap.setProperty('role', 'title')
-        root.addWidget(cap)
-        desc = QLabel(
-            '拖入文件（或留空直接生成）→ 用大白话输入最终目的 → AI 自动读文件、编排工具或运行安全沙箱脚本，直接产出 Word / Excel / PPT / PDF / 整理文件（默认零联网、不动原文件）。'
+        self._page_header = PageHeader(
+            'AI 智能工作台', 'ai',
+            '拖入文件（或留空直接生成）→ 用大白话输入最终目的 → AI 自动读文件、编排工具或运行安全沙箱脚本，直接产出 Word / Excel / PPT / PDF / 整理文件（默认零联网、不动原文件）。',
+            self.main.theme,
         )
-        desc.setProperty('role', 'muted')
-        desc.setWordWrap(True)
-        root.addWidget(desc)
+        root.addWidget(self._page_header)
 
         # ------------------------------------------------ 模型连接配置条（静默浅底卡片）
         cfg_box = QFrame()
@@ -115,6 +113,7 @@ class AiWorkbenchPage(QWidget):
         self.session_key_cb = QCheckBox('仅本次会话保存 Key')
         self.session_key_cb.setChecked(True)
         self.test_btn = QPushButton('测试连接')
+        self.test_btn.setIcon(icons.get_icon('refresh', 14, self.main.theme.INK))
         self.test_btn.setCursor(Qt.PointingHandCursor)
         self.test_btn.clicked.connect(self.do_test_conn)
         self.conn_status = QLabel('未测试 · 默认零联网')
@@ -156,9 +155,9 @@ class AiWorkbenchPage(QWidget):
         fv.setSpacing(8)
         fhdr = QHBoxLayout()
         fhdr.setSpacing(8)
-        from app import icons
+        from app import icons as _icons
         f_ico = QLabel()
-        f_ico.setPixmap(icons.get_icon_pixmap('upload', 18, self.main.theme.ACCENT_BRIGHT))
+        f_ico.setPixmap(_icons.get_icon_pixmap('upload', 18, self.main.theme.ACCENT_BRIGHT))
         self._drop_icon_lbl = f_ico
         f_lbl = QLabel('输入文件（可选，支持拖入）')
         f_lbl.setProperty('role', 'section')
@@ -294,6 +293,13 @@ class AiWorkbenchPage(QWidget):
         self.steps_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.steps_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         sb_l.addWidget(self.steps_table)
+        self._steps_empty = QLabel(
+            '执行方案拆解与实时进度会显示在这里', self.steps_table.viewport())
+        self._steps_empty.setAlignment(Qt.AlignCenter)
+        self._steps_empty.setWordWrap(True)
+        self._steps_empty.setProperty('role', 'emptyOverlay')
+        self._steps_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.steps_table.viewport().installEventFilter(self)
         right_split.addWidget(steps_box)
 
         outputs_box = QFrame()
@@ -317,6 +323,13 @@ class AiWorkbenchPage(QWidget):
         self.outputs_table.setColumnWidth(0, 180)
         self.outputs_table.doubleClicked.connect(self._open_selected_output)
         ob_l.addWidget(self.outputs_table)
+        self._outputs_empty = QLabel(
+            '最终生成或整理完成的文件列表将显示在这里', self.outputs_table.viewport())
+        self._outputs_empty.setAlignment(Qt.AlignCenter)
+        self._outputs_empty.setWordWrap(True)
+        self._outputs_empty.setProperty('role', 'emptyOverlay')
+        self._outputs_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.outputs_table.viewport().installEventFilter(self)
         right_split.addWidget(outputs_box)
 
         right_split.setSizes([240, 260])
@@ -338,9 +351,11 @@ class AiWorkbenchPage(QWidget):
         self.run_btn = QPushButton('按需求直接执行')
         self.run_btn.setObjectName('ai_run')
         self.run_btn.setProperty('accent', True)
+        self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
         self.run_btn.clicked.connect(self.do_run)
 
         self.replan_btn = QPushButton('重新生成方案')
+        self.replan_btn.setIcon(icons.get_icon('refresh', 14, self.main.theme.INK))
         self.replan_btn.setVisible(False)
         self.replan_btn.clicked.connect(self.do_replan)
 
@@ -349,10 +364,12 @@ class AiWorkbenchPage(QWidget):
         self.cancel_btn.clicked.connect(self.do_cancel)
 
         self.open_out_btn = QPushButton('打开输出目录')
+        self.open_out_btn.setIcon(icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
         self.open_out_btn.setVisible(False)
         self.open_out_btn.clicked.connect(self._open_out)
 
         self.undo_btn = QPushButton('撤销原地修改')
+        self.undo_btn.setIcon(icons.get_icon('undo', 14, self.main.theme.INK))
         self.undo_btn.setEnabled(False)
         self.undo_btn.clicked.connect(self.do_undo)
 
@@ -367,6 +384,48 @@ class AiWorkbenchPage(QWidget):
         self._load_config()
         self.preset_combo.currentIndexChanged.connect(self._apply_preset)
         self._sync_action_buttons()
+        self._update_empty_overlays()
+
+    def _update_empty_overlays(self):
+        for tbl, lbl in (
+            (getattr(self, 'steps_table', None), getattr(self, '_steps_empty', None)),
+            (getattr(self, 'outputs_table', None), getattr(self, '_outputs_empty', None)),
+        ):
+            if tbl is not None and lbl is not None:
+                vp = tbl.viewport()
+                lbl.setGeometry(10, 0, max(20, vp.width() - 20), vp.height())
+                lbl.setVisible(tbl.rowCount() == 0)
+                lbl.raise_()
+
+    def refresh_theme_icons(self):
+        th = self.main.theme
+        if hasattr(self, '_drop_icon_lbl'):
+            self._drop_icon_lbl.setPixmap(icons.get_icon_pixmap('upload', 18, th.ACCENT_BRIGHT))
+        if hasattr(self, 'test_btn'):
+            self.test_btn.setIcon(icons.get_icon('refresh', 14, th.INK))
+        if hasattr(self, 'replan_btn'):
+            self.replan_btn.setIcon(icons.get_icon('refresh', 14, th.INK))
+        if hasattr(self, 'run_btn'):
+            self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
+        if hasattr(self, 'open_out_btn'):
+            self.open_out_btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
+        if hasattr(self, 'undo_btn'):
+            self.undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            try:
+                vps = [
+                    t.viewport()
+                    for t in (getattr(self, 'steps_table', None),
+                              getattr(self, 'outputs_table', None))
+                    if t is not None
+                ]
+                if obj in vps:
+                    self._update_empty_overlays()
+            except RuntimeError:
+                pass
+        return super().eventFilter(obj, event)
 
     def _apply_example(self, text: str):
         self.prompt_edit.setPlainText(text)
@@ -629,6 +688,7 @@ class AiWorkbenchPage(QWidget):
                 if j == 0:
                     it.setData(Qt.UserRole, path)
                 self.outputs_table.setItem(i, j, it)
+        self._update_empty_overlays()
 
     def _on_error(self, message: str):
         self._set_busy(False)
@@ -675,6 +735,7 @@ class AiWorkbenchPage(QWidget):
                     for s in steps
                 ]
                 self._render_steps_table()
+            self._update_empty_overlays()
             outputs = [p for p in (res.get('outputs') or []) if os.path.exists(p)]
             self._fill_outputs_table(outputs)
             actions = res.get('undo_actions') or []

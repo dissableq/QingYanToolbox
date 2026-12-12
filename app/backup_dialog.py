@@ -3,17 +3,20 @@ import os
 from pathlib import Path
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QTableWidget,QTableWidgetItem,QHeaderView,QFileDialog,QMessageBox)
+from app import icons, motion
+from app.design import PageHeader
 from engine import backups
 
 
 class BackupDialog(QDialog):
     def __init__(self,main,exiting=False):
-        super().__init__(main);self.main=main;self.exiting=exiting
+        super().__init__(main);self.main=main;self.exiting=exiting;self._shown_once=False
         self.setObjectName('backupDialog');self.setWindowTitle('退出前保留备份' if exiting else '原文件备份管理')
-        self.resize(840,560);layout=QVBoxLayout(self);layout.setContentsMargins(20,18,20,18);layout.setSpacing(12)
+        self.resize(840,560);layout=QVBoxLayout(self);layout.setContentsMargins(22,18,22,18);layout.setSpacing(12)
+        note_txt='备份保存在原文件所在目录的“备份”文件夹。清理只删除下表记录的备份；清理后无法通过这些备份恢复原文件内容。'
+        self._header=PageHeader('退出前保留备份' if exiting else '原文件备份管理','backup',note_txt,main.theme)
+        layout.addWidget(self._header)
         self.info=QLabel();self.info.setProperty('role','section');self.info.setWordWrap(True);layout.addWidget(self.info)
-        note=QLabel('备份保存在原文件所在目录的“备份”文件夹。清理只删除下表记录的备份；清理后无法通过这些备份恢复原文件内容。')
-        note.setProperty('role','muted');note.setWordWrap(True);layout.addWidget(note)
         self.table=QTableWidget(0,3);self.table.setObjectName('backupTable')
         self.table.verticalHeader().setVisible(False);self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -23,10 +26,12 @@ class BackupDialog(QDialog):
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers);layout.addWidget(self.table,1)
         row=QHBoxLayout()
-        def button(text,slot,accent=False):
-            b=QPushButton(text);b.clicked.connect(slot);b.setProperty('accent',accent);row.addWidget(b);return b
-        button('打开选中备份目录',self.open_folder)
-        if not exiting:button('整理已有备份…',self.migrate)
+        def button(text,slot,accent=False,icon_name=None):
+            b=QPushButton(text);b.clicked.connect(slot);b.setProperty('accent',accent)
+            if icon_name:b.setIcon(icons.get_icon(icon_name,14,'#FFFFFF' if accent else main.theme.INK))
+            row.addWidget(b);return b
+        button('打开选中备份目录',self.open_folder,icon_name='folder_open')
+        if not exiting:button('整理已有备份…',self.migrate,icon_name='refresh')
         row.addStretch()
         if exiting:
             button('返回软件',self.reject)
@@ -36,6 +41,12 @@ class BackupDialog(QDialog):
             button('清理选中备份',self.clean_selected)
             button('关闭',self.accept,True)
         layout.addLayout(row);self.refresh()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if not self._shown_once:
+            self._shown_once=True
+            motion.fade_in(self,duration=150,start_opacity=0.65)
 
     def refresh(self):
         self.rows=backups.existing(current_session=self.exiting)

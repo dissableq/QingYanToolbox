@@ -25,7 +25,7 @@ from app.theme import Theme
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.1.0'
+APP_VERSION = '5.2.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -339,25 +339,26 @@ class MainWindow(QMainWindow):
         # ------------------------------------------------------------- 底部
         bottom = QFrame()
         bottom.setObjectName("taskFooter")
-        bottom.setStyleSheet(
-            f'border-top:1px solid {self.theme.LINE};'
-            f'background:{self.theme.PAPER2};')
         bv = QHBoxLayout(bottom)
         bv.setContentsMargins(18, 8, 18, 8)
+        bv.setSpacing(8)
+        self.status_icon = QLabel()
+        self.status_icon.setFixedSize(16, 16)
+        self.status_icon.setPixmap(
+            icons.get_icon_pixmap('status_ok', 14, self.theme.OKC))
         self.status_label = QLabel('就绪 · 选择工具开始处理')
         self.status_label.setObjectName('globalStatus')
-        self.status_label.setStyleSheet(
-            f'color:{self.theme.MUTED};font-size:12px;')
+        self.status_label.setProperty('role', 'muted')
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         self.progress.setFixedWidth(300)
-        self.progress.setMaximumHeight(14)
+        self.progress.setMaximumHeight(12)
         self.progress_label = QLabel('')
-        self.progress_label.setStyleSheet(
-            f'color:{self.theme.MUTED};font-size:12px;')
+        self.progress_label.setProperty('role', 'muted')
         self.cancel_btn = QPushButton('取消任务')
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self._cancel_current)
+        bv.addWidget(self.status_icon)
         bv.addWidget(self.status_label, 1)
         bv.addWidget(self.progress)
         bv.addWidget(self.progress_label)
@@ -479,6 +480,11 @@ class MainWindow(QMainWindow):
                 icons.get_icon('sun' if dark else 'moon', 18, ink))
             self.theme_toggle_btn.setToolTip(
                 '切换到浅色主题' if dark else '切换到深色主题')
+        if hasattr(self, 'status_icon'):
+            running = bool(getattr(self, '_task_running', False))
+            self.status_icon.setPixmap(icons.get_icon_pixmap(
+                'clock' if running else 'status_ok', 14,
+                self.theme.ACCENT_BRIGHT if running else self.theme.OKC))
 
     def _apply_theme_hooks(self):
         if hasattr(self, '_nav_delegate'):
@@ -582,6 +588,10 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)
         self.cancel_btn.setVisible(running)
         self._cancel_target = None
+        if hasattr(self, 'status_icon'):
+            self.status_icon.setPixmap(icons.get_icon_pixmap(
+                'clock' if running else 'status_ok', 14,
+                self.theme.ACCENT_BRIGHT if running else self.theme.OKC))
         if running:
             self.status_label.setText(f'正在执行: {title} …')
             self.progress_label.setText('')
@@ -591,7 +601,7 @@ class MainWindow(QMainWindow):
     def on_progress(self, done, total, name, elapsed):
         if total > 0 and elapsed > 0:
             self.progress.setRange(0, 100)
-            self.progress.setValue(round(done * 100 / total))
+            motion.animate_progress(self.progress, round(done * 100 / total), duration=120)
             eta = elapsed / done * (total - done) if done else 0
             speed = done / elapsed * 60
             self.progress_label.setText(
@@ -631,33 +641,29 @@ class MainWindow(QMainWindow):
         except Exception:
             return
         from PySide6.QtWidgets import QDialog, QFrame
+        from app.design import PageHeader
         dlg = QDialog(self)
-        dlg.setWindowTitle(f'欢迎使用 {APP_NAME} v3')
+        dlg.setWindowTitle(f'欢迎使用 {APP_NAME} v{APP_VERSION}')
         dlg.setFixedSize(560, 470)
         v = QVBoxLayout(dlg)
-        v.setContentsMargins(32, 28, 32, 24)
+        v.setContentsMargins(28, 24, 28, 22)
         v.setSpacing(14)
-        t = QLabel('欢迎使用 青雁批量工具箱')
-        t.setStyleSheet(
-            f'font-size:21px;font-weight:700;color:{self.theme.ACCENT};')
-        v.addWidget(t)
-        sub = QLabel('完全免费 · 完全离线 · 数据不出本机')
-        sub.setStyleSheet(f'color:{self.theme.MUTED};font-size:12px;')
-        v.addWidget(sub)
+        hdr = PageHeader(f'欢迎使用 {APP_NAME}', 'brand',
+                         f'v{APP_VERSION} · 完全免费 · 完全离线 · 数据不出本机',
+                         self.theme)
+        v.addWidget(hdr)
 
         line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet(f'color:{self.theme.LINE};')
+        line.setObjectName('hairlineSep')
         v.addWidget(line)
 
         steps = (
-            ('1', '首页点一个功能（或搜索）',
-             '135+ 功能按类型分好组；右键可收藏常用功能'),
-            ('2', '把文件拖进窗口，或点「选文件/选文件夹」',
+            ('1', '首页点一个功能（或按 Ctrl+K 搜索）',
+             '194 项批处理与 AI 能力按分类整理；点击星标可加入收藏'),
+            ('2', '把文件拖进窗口，或点「添加文件 / 添加文件夹」',
              '可展开文件清单核对，支持扩展名/大小/日期过滤'),
-            ('3', '点「执行任务」看结果',
-             '参数只显示需要的部分，每个操作都有白话说明；'
-             '改错了随时撤销，删除进回收站可恢复'),
+            ('3', '点「开始处理」看结果',
+             '参数只显示当前操作需要的部分，改错随时撤销，删除进回收站可恢复'),
         )
         for num, title, desc in steps:
             row = QHBoxLayout()
@@ -698,6 +704,7 @@ class MainWindow(QMainWindow):
         startb.clicked.connect(dlg.accept)
         brow.addWidget(startb)
         v.addLayout(brow)
+        motion.fade_in(dlg, duration=160, start_opacity=0.65)
         dlg.exec()
 
     def _on_nav_changed(self, idx: int):
