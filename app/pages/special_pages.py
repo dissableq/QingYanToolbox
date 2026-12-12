@@ -1242,9 +1242,16 @@ class SettingsPage(QWidget):
             f'font-size:21px;font-weight:600;color:{self.main.theme.INK};')
         v.addWidget(cap)
 
-        # v3: 外观与启动卡片
-        appear_box = QGroupBox('外观与启动')
-        form = QFormLayout(appear_box)
+        # 外观与启动卡片
+        appear_box = QFrame()
+        appear_box.setProperty('surfaceCard', True)
+        appear_v = QVBoxLayout(appear_box)
+        appear_v.setContentsMargins(18, 14, 18, 14)
+        appear_v.setSpacing(10)
+        appear_hdr = QLabel('外观与启动')
+        appear_hdr.setProperty('role', 'section')
+        appear_v.addWidget(appear_hdr)
+        form = QFormLayout()
         form.setLabelAlignment(Qt.AlignLeft)
         form.setSpacing(10)
         self.startup_combo = QComboBox()
@@ -1270,7 +1277,7 @@ class SettingsPage(QWidget):
         from app.theme import ACCENT_PRESETS
         for name, _hex in ACCENT_PRESETS:
             self.accent_combo.addItem(name)
-        cur = th.get('accent', '#635BDF')
+        cur = th.get('accent', '#0F6B6B')
         for i, (_n, hx) in enumerate(ACCENT_PRESETS):
             if hx.lower() == cur.lower():
                 self.accent_combo.setCurrentIndex(i)
@@ -1305,11 +1312,18 @@ class SettingsPage(QWidget):
                                                              else 2))
         form.addRow('字号', self.font_combo)
         self.font_combo.currentIndexChanged.connect(self._change_theme)
+        appear_v.addLayout(form)
         v.addWidget(appear_box)
         self._style_swatches()
 
-        gb = QGroupBox('数据与日志 (全部本地)')
+        gb = QFrame()
+        gb.setProperty('surfaceCard', True)
         gv = QVBoxLayout(gb)
+        gv.setContentsMargins(18, 14, 18, 14)
+        gv.setSpacing(10)
+        gb_hdr = QLabel('数据与日志（全部本地）')
+        gb_hdr.setProperty('role', 'section')
+        gv.addWidget(gb_hdr)
         info = QLabel(
             '任务记录、收藏与参数均保存在本机。\n'
             f'{self.main.APP_DATA_DIR}\n'
@@ -1332,8 +1346,14 @@ class SettingsPage(QWidget):
         gv.addLayout(brow)
         v.addWidget(gb)
 
-        gb2 = QGroupBox('参数方案管理')
+        gb2 = QFrame()
+        gb2.setProperty('surfaceCard', True)
         g2v = QVBoxLayout(gb2)
+        g2v.setContentsMargins(18, 14, 18, 14)
+        g2v.setSpacing(10)
+        gb2_hdr = QLabel('参数方案管理')
+        gb2_hdr.setProperty('role', 'section')
+        g2v.addWidget(gb2_hdr)
         self.preset_table = QTableWidget(0, 4)
         self.preset_table.setHorizontalHeaderLabels(
             ('方案名', '页面', '操作', '保存时间'))
@@ -1362,7 +1382,7 @@ class SettingsPage(QWidget):
 
     def _style_swatches(self):
         cur = self.accent_combo.currentIndex()
-        ring = '#FFFFFF' if self.main.theme.mode == 'dark' else '#17233A'
+        ring = '#FFFFFF' if self.main.theme.mode == 'dark' else '#141C1B'
         for i, (sw, hx) in enumerate(getattr(self, '_accent_swatches', [])):
             selected = i == cur
             sw.blockSignals(True)
@@ -1565,13 +1585,13 @@ class AboutPage(QWidget):
         v.addWidget(cap)
         from engine.store import data_dir
         body = QLabel(
-            '一款免费、离线优先的现代桌面批量处理工作台。\n\n承诺:\n'
+            '面向 Windows 的免费、离线优先桌面批量处理工作台。\n\n设计理念与承诺:\n'
             '  · 永久免费 — 无会员、无付费墙、无广告\n'
-            '  · 离线优先 — 本地处理与离线 OCR 全程不出本机；AI 工作台默认零联网，支持本地 Ollama\n'
-            '  · 本地台账 — 处理记录只保存在您自己的电脑上\n'
-            '  · 安全可回退 — 预览、备份、撤销机制保护您的文件\n'
+            '  · 离线优先 — 本地批处理与 RapidOCR 全程不出本机；AI 工作台默认零联网，支持本地 Ollama\n'
+            '  · 本地台账 — 处理记录与参数方案只保存在你自己的电脑上\n'
+            '  · 安全可回退 — 预览、原文件旁独立备份、撤销机制保护你的数据\n'
             '  · 全功能 — Word/Excel/PPT/PDF/文本/图片/重命名/文件整理/离线 OCR/'
-            'AI 智能批量工作台，以及合并、模板与流水线\n\n'
+            'AI 需求直出工作台，以及合并、模板与流水线\n\n'
             f'数据目录: {data_dir()}\n'
             f'任务台账: {os.path.join(data_dir(), "records")}\n\n'
             '常用工具可以收藏到首页；外观、字号和启动页面可在全局设置调整。\n'
@@ -1621,19 +1641,15 @@ class OfficeTemplatesPage(QWidget):
         form.addRow('输出目录', out_row)
         v.addLayout(form)
         self.desc = QFrame()
-        self.desc.setStyleSheet(
-            f'background:{self.main.theme.PAPER2};'
-            f'border:1px solid {self.main.theme.LINE};padding:14px;'
-            f'font-size:13px;')
+        self.desc.setProperty('subtleCard', True)
         dvl = QVBoxLayout(self.desc)
+        dvl.setContentsMargins(14, 12, 14, 12)
         self.desc_label = QLabel('')
         self.desc_label.setWordWrap(True)
         dvl.addWidget(self.desc_label)
         v.addWidget(self.desc)
-        gen = QPushButton('生成模板 + 示例数据 → 去批量生成')
-        gen.setStyleSheet(
-            f'background:{self.main.theme.ACCENT};color:white;padding:9px 28px;'
-            'font-weight:600;border:none;border-radius:9px;')
+        gen = QPushButton('生成模板与示例数据 → 去批量生成')
+        gen.setProperty('accent', True)
         gen.clicked.connect(self._generate)
         v.addWidget(gen)
         self.status = QLabel('')

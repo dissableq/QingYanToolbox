@@ -71,6 +71,13 @@ class UnifiedPage(QWidget):
         hint.setProperty('role', 'muted')
         layout.addWidget(hint)
 
+        drop_card = QFrame()
+        drop_card.setProperty('dropZone', True)
+        self.drop_card = drop_card
+        dc_l = QVBoxLayout(drop_card)
+        dc_l.setContentsMargins(16, 12, 16, 12)
+        dc_l.setSpacing(8)
+
         folder = QHBoxLayout()
         folder.setSpacing(8)
         self.root_edit = QLineEdit()
@@ -83,7 +90,7 @@ class UnifiedPage(QWidget):
         self.pick_btn = pick
         pick.clicked.connect(self.pick)
         folder.addWidget(pick)
-        layout.addLayout(folder)
+        dc_l.addLayout(folder)
 
         scope = WrapRow()
         self.checks = {}
@@ -100,18 +107,24 @@ class UnifiedPage(QWidget):
             cb.toggled.connect(self.invalidate)
             self.checks[key] = cb
             scope.addWidget(cb)
-        layout.addLayout(scope)
+        dc_l.addLayout(scope)
 
         formats = QLabel('内容支持 Word（docx/docm）、Excel（xlsx/xlsm）、PPT（pptx/pptm）和文本文件。'
                          'PDF、图片、旧版 doc/xls/ppt 仅处理名称；Excel 公式保持不变。')
         formats.setProperty('role', 'muted')
         formats.setWordWrap(True)
-        layout.addWidget(formats)
+        dc_l.addWidget(formats)
+        layout.addWidget(drop_card)
 
-        rules_box = QGroupBox('01  替换规则')
+        rules_box = QFrame()
+        rules_box.setProperty('surfaceCard', True)
         self.rules_box = rules_box
         rv = QVBoxLayout(rules_box)
+        rv.setContentsMargins(16, 12, 16, 12)
         rv.setSpacing(8)
+        r_hdr = QLabel('替换规则')
+        r_hdr.setProperty('role', 'section')
+        rv.addWidget(r_hdr)
         self.rules = QTableWidget(0, 3)
         self.rules.setObjectName('unified_rules')
         self.rules.setHorizontalHeaderLabels(['查找内容（区分大小写）', '替换为（留空表示删除）', ''])
@@ -138,11 +151,16 @@ class UnifiedPage(QWidget):
             buttons.addWidget(b)
         rv.addLayout(buttons)
 
-        result_box = QGroupBox('02  预览与结果')
+        result_box = QFrame()
+        result_box.setProperty('surfaceCard', True)
         self.result_box = result_box
         result_box.setMinimumHeight(160)
         pv = QVBoxLayout(result_box)
+        pv.setContentsMargins(16, 12, 16, 12)
         pv.setSpacing(8)
+        p_hdr = QLabel('预览与结果')
+        p_hdr.setProperty('role', 'section')
+        pv.addWidget(p_hdr)
         self.summary = QLabel('填写目标文件夹与替换规则后，点击「预览统一任务」。')
         self.summary.setWordWrap(True)
         self.summary.setObjectName('unified_summary')
@@ -463,16 +481,25 @@ class UnifiedPage(QWidget):
         if event.mimeData().hasUrls():
             self.root_edit.setProperty('dragActive', True)
             repolish(self.root_edit)
+            if hasattr(self, 'drop_card'):
+                self.drop_card.setProperty('dragActive', True)
+                repolish(self.drop_card)
             event.acceptProposedAction()
 
     def dragLeaveEvent(self, event):
         self.root_edit.setProperty('dragActive', False)
         repolish(self.root_edit)
+        if hasattr(self, 'drop_card'):
+            self.drop_card.setProperty('dragActive', False)
+            repolish(self.drop_card)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
         self.root_edit.setProperty('dragActive', False)
         repolish(self.root_edit)
+        if hasattr(self, 'drop_card'):
+            self.drop_card.setProperty('dragActive', False)
+            repolish(self.drop_card)
         paths = [u.toLocalFile() for u in event.mimeData().urls()]
         if paths and Path(paths[0]).is_dir() and not getattr(self.main, '_task_running', False):
             self.root_edit.setText(paths[0])

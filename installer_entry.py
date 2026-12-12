@@ -33,7 +33,7 @@ import zipfile
 
 APP_NAME = '青雁批量工具箱'
 APP_DIR = '青雁批量工具箱v3'
-VERSION = '4.1.0'
+VERSION = '5.0.0'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'
@@ -424,22 +424,13 @@ except Exception as exc:       # 未装 PySide6 时仍可做静默安装
 
 
 class InstallWizard(QObject):
-    """PySide6 安装向导: 路径可选、空间校验、后台解压、进度与取消。
+    """Porcelain & Ink Atelier two-pane interactive installer wizard."""
 
-    跨线程更新 UI 用 Qt 官方的信号槽机制(自动队列连接, 线程安全)。
-    注意: **不要用 QApplication.call_later_threadsafe** —— 那是 PyQt 的 API,
-    PySide6 没有这个属性, 调用会抛 AttributeError, 导致进度条永远停在 0%
-    (异常还会被 worker 的 except 吞掉, 表现为"装完了但进度不动")。
-    """
-
-    # 后台线程 -> 主线程
-    sig_progress = Signal(int, int, str)     # done, total, 当前文件
+    sig_progress = Signal(int, int, str)     # done, total, current file
     sig_finished = Signal(str, int)          # target, rc
 
     def __init__(self, zip_path: str, meta: dict, splash=None):
         from PySide6.QtWidgets import QApplication
-        # QObject 子类必须先初始化 Qt 侧对象, 否则访问 Signal 时会报
-        # "Signal source has been deleted"
         super().__init__()
         self.zip_path = zip_path
         self.meta = meta
@@ -451,7 +442,6 @@ class InstallWizard(QObject):
         self._rc = 0
 
         self.app = QApplication.instance() or QApplication(sys.argv)
-        # 主界面就绪后关掉启动提示
         if splash is not None:
             try:
                 splash.close()
@@ -461,14 +451,147 @@ class InstallWizard(QObject):
 
     # ---------------------------------------------------------- UI 构建
     def _build(self):
+        from PySide6.QtCore import QPointF, QRectF, Qt
+        from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
         from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout,
                                        QLabel, QLineEdit, QProgressBar,
-                                       QPushButton, QVBoxLayout, QWidget)
+                                       QPushButton, QStackedWidget,
+                                       QVBoxLayout, QWidget)
 
         self.sig_progress.connect(self._on_progress)
         self.sig_finished.connect(self._on_finish)
 
         wizard = self
+
+        class _BrandEmblem(QWidget):
+            def __init__(self, sz: int = 56, parent=None):
+                super().__init__(parent)
+                self.setFixedSize(sz, sz)
+                self._sz = sz
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                s = float(self._sz)
+                p.setPen(QPen(QColor(255, 255, 255, 48), 1.2))
+                p.setBrush(QColor(255, 255, 255, 24))
+                p.drawRoundedRect(QRectF(1.0, 1.0, s - 2.0, s - 2.0), s * 0.28, s * 0.28)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor('#7FE0D8'))
+                sc = s / 20.0
+                wing = QPainterPath()
+                wing.moveTo(3.2 * sc, 13.8 * sc)
+                wing.quadTo(9.2 * sc, 4.0 * sc, 17.0 * sc, 4.5 * sc)
+                wing.quadTo(12.5 * sc, 9.5 * sc, 11.5 * sc, 15.6 * sc)
+                wing.quadTo(8.5 * sc, 11.4 * sc, 3.2 * sc, 13.8 * sc)
+                wing.closeSubpath()
+                p.drawPath(wing)
+                p.end()
+
+        class _StepTimeline(QWidget):
+            _STEPS = (
+                ('配置安装', '选择位置与偏好'),
+                ('写入程序', '原子校验与部署'),
+                ('准备就绪', '创建快捷方式'),
+            )
+
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self._step = 0
+                self._failed = False
+                self.setMinimumHeight(176)
+
+            def set_step(self, step: int, failed: bool = False):
+                self._step = max(0, min(2, step))
+                self._failed = bool(failed)
+                self.update()
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                cx = 16.0
+                ys = [24.0, 82.0, 140.0]
+                for idx in range(len(self._STEPS) - 1):
+                    done = self._step > idx or (self._step == 2 and idx == 1 and not self._failed)
+                    p.setPen(QPen(QColor('#6FE3DA' if done else '#2C5C5E'), 1.8))
+                    p.drawLine(QPointF(cx, ys[idx] + 12.0), QPointF(cx, ys[idx + 1] - 12.0))
+
+                for idx, (title_txt, sub_txt) in enumerate(self._STEPS):
+                    cy = ys[idx]
+                    completed = idx < self._step or (idx == 2 and self._step == 2 and not self._failed)
+                    active = idx == self._step and not completed
+                    if completed:
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(QColor('#2EC4B6'))
+                        p.drawEllipse(QPointF(cx, cy), 10.5, 10.5)
+                        pen = QPen(QColor('#083335'), 2.0)
+                        pen.setCapStyle(Qt.RoundCap)
+                        pen.setJoinStyle(Qt.RoundJoin)
+                        p.setPen(pen)
+                        p.drawLine(QPointF(cx - 4.0, cy + 0.5), QPointF(cx - 1.2, cy + 3.4))
+                        p.drawLine(QPointF(cx - 1.2, cy + 3.4), QPointF(cx + 4.4, cy - 3.0))
+                    elif active:
+                        pen_col = '#F59E0B' if self._failed else '#7FE0D8'
+                        p.setPen(QPen(QColor(pen_col), 2.0))
+                        p.setBrush(QColor('#0D4B4E'))
+                        p.drawEllipse(QPointF(cx, cy), 10.5, 10.5)
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(QColor(pen_col))
+                        p.drawEllipse(QPointF(cx, cy), 4.0, 4.0)
+                    else:
+                        p.setPen(QPen(QColor('#3E6F72'), 1.5))
+                        p.setBrush(QColor('#0A393B'))
+                        p.drawEllipse(QPointF(cx, cy), 10.5, 10.5)
+
+                    tf = QFont(self.font())
+                    tf.setPixelSize(13)
+                    tf.setWeight(QFont.DemiBold if (active or completed) else QFont.Normal)
+                    p.setFont(tf)
+                    p.setPen(QColor('#FFFFFF' if (active or completed) else '#8BB7B9'))
+                    p.drawText(QRectF(36.0, cy - 13.0, self.width() - 40.0, 18.0), Qt.AlignLeft | Qt.AlignVCenter, title_txt)
+
+                    sf = QFont(self.font())
+                    sf.setPixelSize(11)
+                    p.setFont(sf)
+                    p.setPen(QColor('#A8D2D4' if active else '#6D9B9D'))
+                    p.drawText(QRectF(36.0, cy + 4.0, self.width() - 40.0, 16.0), Qt.AlignLeft | Qt.AlignVCenter, sub_txt)
+                p.end()
+
+        class _StatusBadge(QWidget):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.setFixedSize(64, 64)
+                self._state = 'ok'  # ok | warn | fail
+
+            def set_state(self, state: str):
+                self._state = state
+                self.update()
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                fill_map = {'ok': '#E4F2F0', 'warn': '#FEF3C7', 'fail': '#FEE2E2'}
+                stroke_map = {'ok': '#0F6B6B', 'warn': '#B45309', 'fail': '#B91C1C'}
+                fill = QColor(fill_map.get(self._state, '#E4F2F0'))
+                stroke = QColor(stroke_map.get(self._state, '#0F6B6B'))
+                p.setPen(QPen(stroke, 2.0))
+                p.setBrush(fill)
+                p.drawEllipse(QRectF(4.0, 4.0, 56.0, 56.0))
+                pen = QPen(stroke, 3.0)
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                p.setPen(pen)
+                if self._state == 'ok':
+                    p.drawLine(QPointF(21.0, 33.0), QPointF(29.0, 41.0))
+                    p.drawLine(QPointF(29.0, 41.0), QPointF(44.0, 24.0))
+                elif self._state == 'warn':
+                    p.drawLine(QPointF(32.0, 21.0), QPointF(32.0, 35.0))
+                    p.drawPoint(QPointF(32.0, 43.0))
+                else:
+                    p.drawLine(QPointF(23.0, 23.0), QPointF(41.0, 41.0))
+                    p.drawLine(QPointF(41.0, 23.0), QPointF(23.0, 41.0))
+                p.end()
+
         class WizardWindow(QWidget):
             def closeEvent(self, event):
                 if wizard._installing:
@@ -477,96 +600,259 @@ class InstallWizard(QObject):
                     event.ignore()
                 else:
                     event.accept()
+
         self.w = WizardWindow()
+        self.w.setObjectName('installerWindow')
         self.w.setWindowTitle(f'{APP_NAME} v{VERSION} 安装程序')
         self.w.setStyleSheet(_wizard_stylesheet())
-        self.w.setMinimumSize(680, 620)
-        self.w.resize(720, 680)
-        v = QVBoxLayout(self.w)
-        v.setContentsMargins(26, 22, 26, 20)
-        v.setSpacing(14)
+        self.w.setMinimumSize(840, 520)
+        self.w.resize(880, 550)
 
-        # 标题
-        t = QLabel(f'{APP_NAME}  v{VERSION}')
-        t.setProperty('role', 'title')
-        v.addWidget(t)
-        sub = QLabel('让重复工作，在这里一次完成。' )
-        sub.setProperty('role', 'muted')
-        v.addWidget(sub)
+        shell = QHBoxLayout(self.w)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        v.addWidget(line)
+        # ------------------------------------------------ 左栏：青黛品牌视觉栏
+        left = QFrame()
+        left.setObjectName('installerRail')
+        left.setFixedWidth(276)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(24, 28, 22, 24)
+        lv.setSpacing(14)
 
-        # 路径选择
-        self.lbl_path = QLabel('安装到')
+        lv.addWidget(_BrandEmblem(54))
+        brand_title = QLabel(APP_NAME)
+        brand_title.setObjectName('railTitle')
+        lv.addWidget(brand_title)
+
+        ver_row = QHBoxLayout()
+        ver_row.setContentsMargins(0, 0, 0, 0)
+        ver_pill = QLabel(f'v{VERSION}  ·  Windows 64-bit')
+        ver_pill.setObjectName('railBadge')
+        ver_row.addWidget(ver_pill)
+        ver_row.addStretch(1)
+        lv.addLayout(ver_row)
+
+        lv.addSpacing(8)
+        self._timeline = _StepTimeline()
+        lv.addWidget(self._timeline)
+        lv.addStretch(1)
+
+        hl_card = QFrame()
+        hl_card.setObjectName('railInfoCard')
+        hl_l = QVBoxLayout(hl_card)
+        hl_l.setContentsMargins(14, 12, 14, 12)
+        hl_l.setSpacing(6)
+        for line_txt in (
+            '· 194 项离线批处理与 RapidOCR',
+            '· AI 需求直出工作台，默认零联网',
+            '· 永久免费开源，卸载保留个人数据',
+        ):
+            lbl = QLabel(line_txt)
+            lbl.setObjectName('railNote')
+            lbl.setWordWrap(True)
+            hl_l.addWidget(lbl)
+        lv.addWidget(hl_card)
+        shell.addWidget(left)
+
+        # ------------------------------------------------ 右栏：白纸工坊向导区
+        right = QFrame()
+        right.setObjectName('installerMain')
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(32, 28, 32, 22)
+        rv.setSpacing(14)
+
+        self.stack = QStackedWidget()
+
+        # ---------- Page 0: Setup
+        pg_setup = QWidget()
+        sv = QVBoxLayout(pg_setup)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(12)
+
+        t_setup = QLabel('选择安装位置与偏好')
+        t_setup.setProperty('role', 'title')
+        sv.addWidget(t_setup)
+        s_setup = QLabel('程序将进行原子覆盖部署；如已安装旧版，将自动整理变更并保留您的个人配置。')
+        s_setup.setProperty('role', 'muted')
+        s_setup.setWordWrap(True)
+        sv.addWidget(s_setup)
+
+        self.lbl_path = QLabel('安装文件夹')
         self.lbl_path.setProperty('role', 'section')
-        v.addWidget(self.lbl_path)
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        sv.addWidget(self.lbl_path)
+        prow = QHBoxLayout()
+        prow.setSpacing(8)
         self.ed_path = QLineEdit(self.target)
-        self.ed_path.setPlaceholderText('选择安装目录, 留空则使用默认位置')
+        self.ed_path.setPlaceholderText('选择安装目录，留空则使用默认位置')
         self.ed_path.textChanged.connect(self._on_path_changed)
-        btn_browse = QPushButton('浏览…')
-        self.btn_browse = btn_browse
-        btn_browse.setFixedWidth(88)
-        btn_browse.clicked.connect(self._browse)
-        row.addWidget(self.ed_path, 1)
-        row.addWidget(btn_browse)
-        v.addLayout(row)
+        self.btn_browse = QPushButton('浏览…')
+        self.btn_browse.setFixedWidth(84)
+        self.btn_browse.setCursor(Qt.PointingHandCursor)
+        self.btn_browse.clicked.connect(self._browse)
+        self.btn_reset_dir = QPushButton('恢复默认')
+        self.btn_reset_dir.setProperty('ghostBtn', True)
+        self.btn_reset_dir.setCursor(Qt.PointingHandCursor)
+        self.btn_reset_dir.clicked.connect(lambda: self.ed_path.setText(default_install_dir()))
+        prow.addWidget(self.ed_path, 1)
+        prow.addWidget(self.btn_browse)
+        prow.addWidget(self.btn_reset_dir)
+        sv.addLayout(prow)
 
-        # 空间信息
+        space_card = QFrame()
+        space_card.setProperty('surfaceCard', True)
+        spc_l = QVBoxLayout(space_card)
+        spc_l.setContentsMargins(14, 12, 14, 12)
+        spc_l.setSpacing(6)
         self.lbl_space = QLabel('')
         self.lbl_space.setWordWrap(True)
         self.lbl_space.setProperty('role', 'muted')
-        v.addWidget(self.lbl_space)
+        spc_l.addWidget(self.lbl_space)
+        self.space_bar = QProgressBar()
+        self.space_bar.setObjectName('spaceMeter')
+        self.space_bar.setTextVisible(False)
+        self.space_bar.setFixedHeight(7)
+        self.space_bar.setRange(0, 100)
+        spc_l.addWidget(self.space_bar)
+        sv.addWidget(space_card)
 
-        # 功能清单
-        info = QLabel('包含: Word / Excel / PPT / PDF / 文本 / 图片 / 重命名 / '
-                      '文件整理 · 169 项批量操作' )
-        info.setProperty('role', 'muted')
-        info.setWordWrap(True)
-        v.addWidget(info)
-        tip = QLabel(f'用户数据(收藏 / 参数方案 / 任务台账)保存在:\n{user_data_dir()}\n'
-                     '卸载时不会删除, 重新安装后自动恢复。')
+        opt_card = QFrame()
+        opt_card.setProperty('surfaceCard', True)
+        oc_l = QVBoxLayout(opt_card)
+        oc_l.setContentsMargins(14, 12, 14, 12)
+        oc_l.setSpacing(8)
+        self.cb_shortcut = QCheckBox('创建桌面快捷方式（同时登记开始菜单与系统卸载入口）')
+        self.cb_shortcut.setChecked(True)
+        self.cb_launch = QCheckBox('安装完成后立即启动青雁批量工具箱')
+        self.cb_launch.setChecked(True)
+        oc_l.addWidget(self.cb_shortcut)
+        oc_l.addWidget(self.cb_launch)
+        sv.addWidget(opt_card)
+
+        tip = QLabel(
+            f'用户数据（收藏 / 参数方案 / 任务台账）保存在：\n{user_data_dir()}\n'
+            '卸载时保留这些数据，重新安装即可继续使用。'
+        )
         tip.setProperty('role', 'tip')
         tip.setWordWrap(True)
-        v.addWidget(tip)
+        sv.addWidget(tip)
+        sv.addStretch(1)
+        self.stack.addWidget(pg_setup)
 
-        # 进度
+        # ---------- Page 1: Installing Progress
+        pg_prog = QWidget()
+        pv = QVBoxLayout(pg_prog)
+        pv.setContentsMargins(0, 16, 0, 0)
+        pv.setSpacing(14)
+
+        t_prog = QLabel('正在写入程序文件')
+        t_prog.setProperty('role', 'title')
+        pv.addWidget(t_prog)
+        s_prog = QLabel('正在从内置安装包校验并解压运行环境与离线 OCR 组件，请稍候…')
+        s_prog.setProperty('role', 'muted')
+        s_prog.setWordWrap(True)
+        pv.addWidget(s_prog)
+
+        pv.addSpacing(12)
+        self.lbl_pct = QLabel('0%')
+        self.lbl_pct.setObjectName('installPct')
+        pv.addWidget(self.lbl_pct)
+
         self.pg = QProgressBar()
-        self.pg.setVisible(False)
-        self.pg.setFixedHeight(18)
-        v.addWidget(self.pg)
-        self.lbl_status = QLabel('')
+        self.pg.setObjectName('installProgress')
+        self.pg.setTextVisible(False)
+        self.pg.setFixedHeight(10)
+        self.pg.setRange(0, 100)
+        pv.addWidget(self.pg)
+
+        self.lbl_status = QLabel('正在准备解压…')
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setProperty('role', 'muted')
-        v.addWidget(self.lbl_status)
+        pv.addWidget(self.lbl_status)
 
-        # 勾选项
-        self.cb_launch = QCheckBox('安装完成后启动程序')
-        self.cb_launch.setChecked(True)
-        v.addWidget(self.cb_launch)
-        self.cb_shortcut = QCheckBox('创建桌面快捷方式')
-        self.cb_shortcut.setChecked(True)
-        v.addWidget(self.cb_shortcut)
+        pv.addStretch(1)
+        safe_card = QLabel('事务部署保障：文件先写入临时暂存区并校验清单；如取消或磁盘异常，将自动还原既有程序文件。')
+        safe_card.setProperty('role', 'tip')
+        safe_card.setWordWrap(True)
+        pv.addWidget(safe_card)
+        self.stack.addWidget(pg_prog)
 
-        v.addStretch(1)
+        # ---------- Page 2: Finish / Result
+        pg_fin = QWidget()
+        fv = QVBoxLayout(pg_fin)
+        fv.setContentsMargins(0, 12, 0, 0)
+        fv.setSpacing(12)
 
-        # 按钮
+        self._status_icon = _StatusBadge()
+        fv.addWidget(self._status_icon)
+
+        self.lbl_finish_title = QLabel('安装已完成')
+        self.lbl_finish_title.setProperty('role', 'title')
+        fv.addWidget(self.lbl_finish_title)
+
+        self.lbl_finish_sub = QLabel('')
+        self.lbl_finish_sub.setProperty('role', 'muted')
+        self.lbl_finish_sub.setWordWrap(True)
+        fv.addWidget(self.lbl_finish_sub)
+
+        fin_box = QFrame()
+        fin_box.setProperty('surfaceCard', True)
+        fb_l = QVBoxLayout(fin_box)
+        fb_l.setContentsMargins(14, 12, 14, 12)
+        fb_l.setSpacing(6)
+        fb_top = QHBoxLayout()
+        fb_top.setContentsMargins(0, 0, 0, 0)
+        fb_cap = QLabel('部署路径')
+        fb_cap.setProperty('role', 'section')
+        self.btn_open_target = QPushButton('打开目录')
+        self.btn_open_target.setCursor(Qt.PointingHandCursor)
+        self.btn_open_target.clicked.connect(self._open_finish_target)
+        fb_top.addWidget(fb_cap)
+        fb_top.addStretch(1)
+        fb_top.addWidget(self.btn_open_target)
+        fb_l.addLayout(fb_top)
+        self.finish_path_lbl = QLabel('')
+        self.finish_path_lbl.setProperty('role', 'muted')
+        self.finish_path_lbl.setWordWrap(True)
+        self.finish_path_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fb_l.addWidget(self.finish_path_lbl)
+        fv.addWidget(fin_box)
+        fv.addStretch(1)
+        self.stack.addWidget(pg_fin)
+
+        rv.addWidget(self.stack, 1)
+
+        # ---------- Footer
+        f_sep = QFrame()
+        f_sep.setObjectName('footerDivider')
+        rv.addWidget(f_sep)
+
         brow = QHBoxLayout()
+        brow.setSpacing(10)
         brow.addStretch(1)
         self.btn_cancel = QPushButton('取消')
+        self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.clicked.connect(self._on_cancel)
         self.btn_ok = QPushButton('开始安装')
         self.btn_ok.setProperty('accent', True)
+        self.btn_ok.setCursor(Qt.PointingHandCursor)
         self.btn_ok.clicked.connect(self._on_install)
         brow.addWidget(self.btn_cancel)
         brow.addWidget(self.btn_ok)
-        v.addLayout(brow)
+        rv.addLayout(brow)
+
+        shell.addWidget(right, 1)
 
         self._update_space()
         self.w.show()
+
+    @staticmethod
+    def _repolish(widget):
+        st = widget.style()
+        if st is not None:
+            st.unpolish(widget)
+            st.polish(widget)
+        widget.update()
 
     def _browse(self):
         from PySide6.QtWidgets import QFileDialog
@@ -583,17 +869,25 @@ class InstallWizard(QObject):
         need = self.install_size_mb or (self._payload_mb() * 3 + 40)
         free = free_space_mb(self.target or default_install_dir())
         ok_w = _writable(self.target or default_install_dir())
-        parts = [f'需要空间约 {need} MB',
-                 f'目标盘可用 {free} MB']
+        parts = [f'所需空间约 {need} MB', f'目标盘可用 {free} MB']
+        tone = 'ok'
         if free and free < need:
-            parts.append('⚠ 空间不足, 请更换安装位置')
-        if not ok_w:
-            parts.append('⚠ 该位置不可写, 请更换安装位置')
-        if os.path.isdir(self.target or '') and os.listdir(self.target or ''):
-            parts.append('该目录已有文件, 将执行覆盖安装')
-        self.lbl_space.setText('　'.join(parts))
-        self.lbl_space.setProperty('role', 'warn' if (free < need or not ok_w)
-                                   else 'muted')
+            parts.append('空间不足，请更换安装位置')
+            tone = 'fail'
+        elif not ok_w:
+            parts.append('该位置不可写，请更换安装位置')
+            tone = 'fail'
+        elif os.path.isdir(self.target or '') and os.listdir(self.target or ''):
+            parts.append('检测到已有文件，将安全覆盖更新')
+            tone = 'warn'
+        self.lbl_space.setText('  ·  '.join(parts))
+        self.lbl_space.setProperty('role', 'warn' if tone != 'ok' else 'muted')
+        self._repolish(self.lbl_space)
+        if hasattr(self, 'space_bar'):
+            pct = max(8, min(100, round(need * 100 / max(free, need)))) if free else 100
+            self.space_bar.setValue(pct)
+            self.space_bar.setProperty('tone', tone)
+            self._repolish(self.space_bar)
         self._refresh_btn()
 
     def _payload_mb(self) -> int:
@@ -609,19 +903,33 @@ class InstallWizard(QObject):
         self.btn_ok.setEnabled(bool(self.target) and _writable(self.target)
                                and free >= need)
 
+    def _open_finish_target(self):
+        path = self.target if self._done else os.path.join(tempfile.gettempdir(), 'qingyan_install_log.txt')
+        try:
+            if os.path.exists(path):
+                os.startfile(path)
+        except OSError:
+            pass
+
     # ---------------------------------------------------------- 安装流程
     def _on_cancel(self):
-        if self._done:
+        if self._done or (self.stack.currentIndex() == 2 and not self._installing):
             self.app.quit()
             return
         if self._installing:
             self._cancel = True
-            self.lbl_status.setText('正在取消…')
+            self.lbl_status.setText('正在取消，等待文件安全回滚…')
             return
-        # 未开始 -> 确认后退出
         self.w.close()
 
     def _on_install(self):
+        if self.stack.currentIndex() == 2 and not self._done:
+            self.stack.setCurrentIndex(0)
+            self._timeline.set_step(0)
+            self.btn_ok.setText('开始安装')
+            self.btn_cancel.setText('取消')
+            self._update_space()
+            return
         if self._done and self._rc == 0:
             if self.cb_launch.isChecked():
                 try:
@@ -640,7 +948,7 @@ class InstallWizard(QObject):
             r = QMessageBox.question(
                 self.w, f'{APP_NAME} 安装程序',
                 f'检测到该目录已有文件:\n{target}\n\n'
-                '继续将覆盖其中的同名文件, 是否继续?',
+                '继续将安全覆盖更新应用文件（个人文件不受影响），是否继续？',
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if r != QMessageBox.Yes:
                 return
@@ -652,15 +960,15 @@ class InstallWizard(QObject):
         self._installing = True
         self._cancel = False
         desktop = self.cb_shortcut.isChecked()
+        self.stack.setCurrentIndex(1)
+        self._timeline.set_step(1)
         self.btn_ok.setEnabled(False)
+        self.btn_ok.setText('安装中…')
         self.btn_cancel.setText('取消安装')
-        self.ed_path.setEnabled(False)
-        self.btn_browse.setEnabled(False)
-        self.cb_shortcut.setEnabled(False)
-        self.pg.setVisible(True)
         self.pg.setRange(0, 100)
         self.pg.setValue(0)
-        self.lbl_status.setText('正在准备解压…')
+        self.lbl_pct.setText('0%')
+        self.lbl_status.setText('正在准备解压与清单校验…')
 
         def worker():
             try:
@@ -681,27 +989,42 @@ class InstallWizard(QObject):
     def _on_progress(self, done, total, name):
         pct = int(done * 100 / total) if total else 0
         self.pg.setValue(pct)
+        self.lbl_pct.setText(f'{pct}%')
         self.lbl_status.setText(
-            f'正在解压 {pct}%  ({done}/{total})  {os.path.basename(name)[:36]}')
+            f'正在写入 ({done}/{total})  {os.path.basename(name)[:42]}')
 
     def _on_finish(self, target, rc):
         self._installing = False
         self._rc = rc
         self._done = rc == 0
+        self.stack.setCurrentIndex(2)
         self.btn_ok.setEnabled(True)
         self.btn_cancel.setText('关闭')
         if rc != 0:
-            self.ed_path.setEnabled(True)
-            self.btn_browse.setEnabled(True)
-            self.cb_shortcut.setEnabled(True)
+            self._timeline.set_step(2, failed=True)
+            log_path = os.path.join(tempfile.gettempdir(), 'qingyan_install_log.txt')
+            if rc == -1:
+                self._status_icon.set_state('warn')
+                self.lbl_finish_title.setText('安装已取消')
+                self.lbl_finish_sub.setText('您取消了本次安装，原有的程序与个人文件均已完整保留。')
+            else:
+                self._status_icon.set_state('fail')
+                self.lbl_finish_title.setText('安装未完成')
+                self.lbl_finish_sub.setText('请先关闭正在运行的青雁工作台后重试，或点击「关闭」更换安装路径。')
+            self.finish_path_lbl.setText(f'目标位置：{target}\n排查日志：{log_path}')
+            self.btn_open_target.setText('查看日志')
             self.btn_ok.setText('重新安装')
-            self.lbl_status.setText('安装已取消，原有文件已保留。' if rc == -1 else
-                '安装未完成。请关闭正在运行的青雁后重试，或选择其他位置。\n日志：' +
-                os.path.join(tempfile.gettempdir(), 'qingyan_install_log.txt'))
             return
+
+        self._timeline.set_step(2, failed=False)
+        self._status_icon.set_state('ok')
         self.pg.setValue(100)
-        self.lbl_status.setText(f'安装完成 · v{VERSION}\n{target}\n点击「完成」即可开始使用。')
-        self.btn_ok.setText('完成')
+        self.lbl_pct.setText('100%')
+        self.lbl_finish_title.setText('安装已完成')
+        self.lbl_finish_sub.setText(f'{APP_NAME} v{VERSION} 已部署到下方目录，快捷方式与卸载入口已就绪。')
+        self.finish_path_lbl.setText(target)
+        self.btn_open_target.setText('打开目录')
+        self.btn_ok.setText('立即启动' if self.cb_launch.isChecked() else '完成')
 
     def run(self) -> int:
         self.app.exec()
@@ -710,29 +1033,76 @@ class InstallWizard(QObject):
 
 def _wizard_stylesheet() -> str:
     return '''
-QWidget { font-family: "Microsoft YaHei UI"; font-size: 13px; color: #1A2430; }
-QWidget[role="title"] { font-size: 22px; font-weight: 700; color: #635BDF; }
-QLabel[role="muted"] { color: #7A858C; font-size: 12px; }
-QLabel[role="warn"] { color: #B36A00; font-size: 12px; }
-QLabel[role="section"] { font-weight: 700; font-size: 14px; color: #1A2430;
-                         padding-top: 4px; }
-QLabel[role="tip"] { color: #5A6B75; font-size: 11px; background:#F5F5FA;
-                     border:1px solid #E2E7F0; border-radius:14px;
-                     padding:8px 10px; }
-QLineEdit { border:1px solid #E2E7F0; border-radius:14px; padding:7px 10px;
-            background:#FFFFFF; }
-QPushButton { border:1px solid #C6D8E2; border-radius:14px; padding:7px 20px;
-              background:#FFFFFF; }
-QPushButton:hover { border-color:#635BDF; background:#F1F7FA; }
-QPushButton[accent="true"] { background:#635BDF; color:white; border:none;
-                             font-weight:600; padding:8px 26px; }
-QPushButton[accent="true"]:hover { background:#5149C8; }
-QPushButton:disabled { color:#7A858C; border-color:#E2E7F0; background:#F5F5FA; }
-QCheckBox { spacing:8px; }
-QProgressBar { border:none; border-radius:14px; background:#F5F5FA; height:16px;
-               text-align:center; font-size:11px; color:#7A858C; }
-QProgressBar::chunk { background:#635BDF; border-radius:14px; }
-QFrame { color:#E2E7F0; }
+QWidget { font-family: "Microsoft YaHei UI"; font-size: 13px; color: #141C1B; }
+QWidget#installerWindow { background: #FFFFFF; }
+QFrame#installerRail {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0B4346, stop:1 #093235);
+  border-right: 1px solid #0E5457;
+}
+QLabel#railTitle { font-size: 18px; font-weight: 700; color: #FFFFFF; background: transparent; }
+QLabel#railBadge {
+  background: rgba(255, 255, 255, 0.12); color: #BCEBE7;
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px;
+  padding: 3px 9px; font-size: 11px; font-weight: 600;
+}
+QFrame#railInfoCard {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px;
+}
+QLabel#railNote { color: #CBE5E4; font-size: 11px; background: transparent; }
+
+QFrame#installerMain { background: #FFFFFF; }
+QFrame#footerDivider { background: #E3E8E5; min-height: 1px; max-height: 1px; border: none; }
+QLabel { background: transparent; }
+QLabel[role="title"] { font-size: 20px; font-weight: 700; color: #141C1B; }
+QLabel[role="section"] { font-weight: 600; font-size: 13px; color: #141C1B; }
+QLabel[role="muted"] { color: #5E6D6A; font-size: 12px; }
+QLabel[role="warn"] { color: #B45309; font-size: 12px; font-weight: 600; }
+QLabel[role="tip"] {
+  color: #4D5E5B; font-size: 11px; background: #F5F7F6;
+  border: 1px solid #DCE2DE; border-radius: 8px; padding: 10px 12px;
+}
+QLabel#installPct { font-size: 32px; font-weight: 700; color: #0F6B6B; }
+
+QFrame[surfaceCard="true"] {
+  background: #F9FAF9; border: 1px solid #DCE2DE; border-radius: 10px;
+}
+QLineEdit {
+  border: 1px solid #C8D1CC; border-radius: 8px;
+  padding: 7px 11px; background: #FFFFFF; min-height: 22px;
+}
+QLineEdit:focus { border: 1px solid #0F6B6B; }
+QPushButton {
+  border: 1px solid #C8D1CC; border-radius: 8px;
+  padding: 7px 16px; background: #FFFFFF; color: #141C1B;
+}
+QPushButton:hover { border-color: #0F6B6B; background: #F2F7F6; }
+QPushButton[ghostBtn="true"] {
+  border: 1px solid transparent; background: transparent; color: #5E6D6A; padding: 7px 10px;
+}
+QPushButton[ghostBtn="true"]:hover { color: #0F6B6B; background: #E4F2F0; }
+QPushButton[accent="true"] {
+  background: #0F6B6B; color: #FFFFFF; border: 1px solid #0F6B6B;
+  font-weight: 600; padding: 8px 24px;
+}
+QPushButton[accent="true"]:hover { background: #0A5456; border-color: #0A5456; }
+QPushButton:disabled { color: #94A3A0; border-color: #E3E8E5; background: #F4F6F5; }
+QPushButton[accent="true"]:disabled { background: #CBD5D2; color: #FFFFFF; border-color: #CBD5D2; }
+
+QCheckBox { spacing: 8px; color: #141C1B; }
+QProgressBar#installProgress { border: none; border-radius: 5px; background: #E7ECEA; }
+QProgressBar#installProgress::chunk { background: #0F6B6B; border-radius: 5px; }
+QProgressBar#spaceMeter { border: none; border-radius: 3px; background: #E7ECEA; }
+QProgressBar#spaceMeter::chunk { background: #0F6B6B; border-radius: 3px; }
+QProgressBar#spaceMeter[tone="warn"]::chunk { background: #D97706; }
+QProgressBar#spaceMeter[tone="fail"]::chunk { background: #DC2626; }
+
+QFrame#splashCard {
+  background: #FFFFFF; border: 1px solid #DCE2DE; border-radius: 12px;
+}
+QFrame#splashRibbon {
+  background: #0B4346; border-top-left-radius: 12px; border-top-right-radius: 12px;
+}
 '''
 
 
@@ -751,34 +1121,51 @@ def _load_embedded(base: str) -> tuple:
 
 
 def _show_splash(app):
-    """显示"正在启动"提示窗, 返回该窗口。
-
-    onefile 启动时要先把 43MB 的 PySide6 解到临时目录, 这期间界面还没出来,
-    用户会以为程序卡死。先弹一个短提示, 让用户知道程序活着。
-
-    注意: 不能用子进程 —— onefile 下子进程会把运行库再解压一遍, 更慢。
-    这里直接在主进程建窗, 由 InstallWizard 复用同一个 QApplication。
-    """
+    """Show a crisp Porcelain & Ink splash card while PyInstaller unpacks onefile runtime."""
     try:
         from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+        from PySide6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
 
         w = QWidget()
         w.setWindowTitle(f'{APP_NAME} v{VERSION} 安装程序')
-        w.setFixedWidth(420)
+        w.setWindowFlags(Qt.SplashScreen | Qt.FramelessWindowHint)
+        w.setFixedSize(420, 176)
         w.setStyleSheet(_wizard_stylesheet())
-        v = QVBoxLayout(w)
-        v.setContentsMargins(24, 20, 24, 20)
-        v.addSpacing(10)
-        t = QLabel('正在启动安装程序…')
+
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame()
+        card.setObjectName('splashCard')
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(0, 0, 0, 18)
+        cv.setSpacing(10)
+
+        ribbon = QFrame()
+        ribbon.setObjectName('splashRibbon')
+        ribbon.setFixedHeight(8)
+        cv.addWidget(ribbon)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(24, 10, 24, 0)
+        body.setSpacing(6)
+        t = QLabel(f'{APP_NAME}  v{VERSION}')
         t.setProperty('role', 'title')
         t.setAlignment(Qt.AlignCenter)
-        v.addWidget(t)
-        tip = QLabel('首次运行需先解压运行库，请稍候')
+        body.addWidget(t)
+        tip = QLabel('正在准备安装环境，请稍候…')
         tip.setProperty('role', 'muted')
         tip.setAlignment(Qt.AlignCenter)
-        v.addWidget(tip)
-        v.addSpacing(10)
+        body.addWidget(tip)
+        body.addSpacing(8)
+        bar = QProgressBar()
+        bar.setObjectName('installProgress')
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        bar.setRange(0, 0)
+        body.addWidget(bar)
+        cv.addLayout(body)
+        outer.addWidget(card)
+
         w.show()
         app.processEvents()
         return w

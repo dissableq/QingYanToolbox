@@ -18,12 +18,12 @@ class CommandPaletteDialog(QDialog):
         self.resize(620, 460)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 18, 18, 16)
         layout.setSpacing(10)
 
         top = QHBoxLayout()
-        tip = QLabel('快速直达（输入关键词过滤，↑↓ 选择，Enter 跳转）')
-        tip.setProperty('role', 'muted')
+        tip = QLabel('搜索工具、页面或快捷动作（↑↓ 选择，Enter 直达）')
+        tip.setProperty('role', 'section')
         top.addWidget(tip, 1)
         layout.addLayout(top)
 

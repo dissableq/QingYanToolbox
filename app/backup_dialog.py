@@ -10,11 +10,13 @@ class BackupDialog(QDialog):
     def __init__(self,main,exiting=False):
         super().__init__(main);self.main=main;self.exiting=exiting
         self.setObjectName('backupDialog');self.setWindowTitle('退出前保留备份' if exiting else '原文件备份管理')
-        self.resize(820,540);layout=QVBoxLayout(self);layout.setSpacing(14)
-        self.info=QLabel();self.info.setWordWrap(True);layout.addWidget(self.info)
+        self.resize(840,560);layout=QVBoxLayout(self);layout.setContentsMargins(20,18,20,18);layout.setSpacing(12)
+        self.info=QLabel();self.info.setProperty('role','section');self.info.setWordWrap(True);layout.addWidget(self.info)
         note=QLabel('备份保存在原文件所在目录的“备份”文件夹。清理只删除下表记录的备份；清理后无法通过这些备份恢复原文件内容。')
-        note.setWordWrap(True);layout.addWidget(note)
+        note.setProperty('role','muted');note.setWordWrap(True);layout.addWidget(note)
         self.table=QTableWidget(0,3);self.table.setObjectName('backupTable')
+        self.table.verticalHeader().setVisible(False);self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setHorizontalHeaderLabels(['原文件 / 任务','备份位置','大小'])
         self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)

@@ -352,6 +352,21 @@ def _paint(name: str, pm, color: str):
         p.drawLine(QPointF(6.5, 8.5), QPointF(9, 10.5))
         p.drawLine(QPointF(9, 10.5), QPointF(6.5, 12.5))
         p.drawLine(QPointF(10.5, 12.5), QPointF(13.5, 12.5))
+    elif name == 'upload':
+        p.setPen(_pen(color, 1.8))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(10, 12.5), QPointF(10, 4.2))
+        p.drawLine(QPointF(6.8, 7.2), QPointF(10, 4.0))
+        p.drawLine(QPointF(13.2, 7.2), QPointF(10, 4.0))
+        p.drawLine(QPointF(4, 13.5), QPointF(4, 16))
+        p.drawLine(QPointF(4, 16), QPointF(16, 16))
+        p.drawLine(QPointF(16, 16), QPointF(16, 13.5))
+    elif name == 'arrow_right':
+        p.setPen(_pen(color, 1.8))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(4.5, 10), QPointF(15.5, 10))
+        p.drawLine(QPointF(11.8, 6.2), QPointF(15.6, 10))
+        p.drawLine(QPointF(11.8, 13.8), QPointF(15.6, 10))
     p.end()
 
 

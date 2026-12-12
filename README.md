@@ -1,8 +1,8 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v4.1.0**，提供 23 个页面和 194 个操作入口。
+面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.0.0**，提供 23 个页面和 194 个操作入口。
 
-采用全新 Studio Workbench 界面（可折叠侧边栏、`Ctrl+K` 全局命令面板、Hero 快速启动台、亮/暗主题），集中处理 Word、Excel、PowerPoint、PDF、图片和文本，内置轻量离线 RapidOCR 识别（扫描 PDF/图片转 TXT/Word）与可选 OpenAI 兼容 AI 智能工作台（支持本地 Ollama / LM Studio 或自备 API Key，启动默认零联网）。
+采用全新「青瓷工坊（Porcelain & Ink Atelier）」设计语言重塑整套桌面界面与安装向导（浅青瓷双区可收起侧栏、52px 轻盈顶栏与 `Ctrl+K` 全局命令面板、去线框化触觉拖放区与全高结果台、双栏步骤时间轴安装程序），集中处理 Word、Excel、PowerPoint、PDF、图片和文本，内置轻量离线 RapidOCR 识别（扫描 PDF/图片转 TXT/Word）与可选 OpenAI 兼容 AI 需求直出工作台（支持本地 Ollama / LM Studio 或自备 API Key，启动默认零联网）。
 
 ## 下载与运行
 

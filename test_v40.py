@@ -372,12 +372,59 @@ class V40FeatureTests(unittest.TestCase):
             APP.processEvents()
             self.assertEqual(ai_pg.run_btn.text(), '生成执行方案')
 
-            for p in Path('app').rglob('*.py'):
+            for p in [*Path('app').rglob('*.py'), Path('installer_entry.py')]:
                 for ln, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                     bad = [ch for ch in line if ord(ch) > 0xFFFF]
                     self.assertFalse(bad, f'{p}:{ln} contains non-BMP emoji {bad}')
         finally:
             win.close()
+
+    def test_v50_porcelain_atelier_and_installer_ui(self):
+        import zipfile
+        import installer_entry as ie
+
+        win = MainWindow()
+        win.show()
+        APP.processEvents()
+        try:
+            # Default Porcelain & Ink Atelier celadon accent
+            self.assertEqual(win.theme.accent.upper(), '#0F6B6B')
+            self.assertEqual(win.pages[1].file_box.property('dropZone'), True)
+
+            # Pinned sidebar shortcut syncs nav selection
+            pin_ai = win._pinned_btns[22]
+            pin_ai.click()
+            APP.processEvents()
+            self.assertEqual(win.nav.currentRow(), 22)
+            self.assertTrue(pin_ai.isChecked())
+            self.assertFalse(win._pinned_btns[0].isChecked())
+        finally:
+            win.close()
+
+        # Installer Splash + Wizard across Setup -> Progress -> Finish
+        zip_p = self.root / 'payload.zip'
+        with zipfile.ZipFile(zip_p, 'w') as zf:
+            zf.writestr('青雁批量工具箱v3.exe', b'exe')
+            zf.writestr('_internal/ok.txt', b'1')
+        splash = ie._show_splash(APP)
+        self.assertIsNotNone(splash)
+        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱v3.exe', 'version': ie.VERSION}, splash=splash)
+        try:
+            self.assertEqual(wiz.stack.currentIndex(), 0)
+            wiz.ed_path.setText(str(self.root / 'installed'))
+            APP.processEvents()
+            self.assertTrue(wiz.btn_ok.isEnabled())
+            wiz.stack.setCurrentIndex(1)
+            wiz._timeline.set_step(1)
+            wiz._on_progress(1, 2, '_internal/ok.txt')
+            APP.processEvents()
+            self.assertEqual(wiz.lbl_pct.text(), '50%')
+            wiz._on_finish(str(self.root / 'installed'), 0)
+            APP.processEvents()
+            self.assertEqual(wiz.stack.currentIndex(), 2)
+            self.assertEqual(wiz.lbl_finish_title.text(), '安装已完成')
+        finally:
+            wiz.w.close()
 
     def test_v41_ai_builders_sandbox_security_and_agent_execution(self):
         out = self.root / 'agent_out'

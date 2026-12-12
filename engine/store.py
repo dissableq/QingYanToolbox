@@ -269,7 +269,7 @@ class ParamStore:
         ui = self.load_ui()
         return {
             'mode': ui.get('theme_mode', 'light'),        # light | dark
-            'accent': ui.get('accent', '#635BDF'),
+            'accent': ui.get('accent', '#0F6B6B'),
             'font_scale': ui.get('font_scale', 1.0),
         }
 

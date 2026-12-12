@@ -164,39 +164,34 @@ def build_home(home):
         home._entries.extend((page.title, o, getattr(page, 'OP_HINTS', {}).get(o, '')) for o in ops)
 
     outer = QVBoxLayout(home)
-    outer.setContentsMargins(24, 16, 24, 14)
-    outer.setSpacing(12)
+    outer.setContentsMargins(28, 22, 28, 16)
+    outer.setSpacing(14)
 
-    # ------------------------------------------------ Studio Hero Banner
-    hero = QFrame()
-    hero.setProperty('heroCard', True)
+    # ------------------------------------------------ Editorial Atelier Header
+    hero = QWidget()
     hero.setObjectName('homeHeroCard')
     home.hero_card = hero
     hv = QVBoxLayout(hero)
-    hv.setContentsMargins(20, 16, 20, 16)
-    hv.setSpacing(10)
+    hv.setContentsMargins(0, 0, 0, 4)
+    hv.setSpacing(6)
 
-    hero_top = QHBoxLayout()
-    eyebrow = QLabel('QINGYAN STUDIO  ·  OFFLINE BATCH WORKBENCH')
-    eyebrow.setProperty('role', 'eyebrow')
-    hero_top.addWidget(eyebrow)
-    hero_top.addStretch(1)
-    stat_pill = QLabel(f'{len(home._entries)} 项批处理能力 · 离线 OCR · 备份可撤销')
-    stat_pill.setProperty('role', 'pill')
-    hero_top.addWidget(stat_pill)
-    hv.addLayout(hero_top)
-
-    title = QLabel('今天，少一点重复工作。')
+    title = QLabel('青雁工作台')
     title.setProperty('role', 'heroTitle')
     hv.addWidget(title)
+
+    sub_lbl = QLabel(f'本地离线批处理与 AI 自主执行，涵盖 {len(home._entries)} 项能力，数据全程留在你的电脑上。')
+    sub_lbl.setProperty('role', 'muted')
+    sub_lbl.setWordWrap(True)
+    hv.addWidget(sub_lbl)
+    hv.addSpacing(6)
 
     tiles = WrapRow()
     home._hero_tiles = []
     quick_defs = (
-        ('统一替换', 'unified', '内容+名称一步修改', '统一替换', '内容与名称统一替换'),
-        ('AI 智能工作台', 'ai', '输入需求 · 直出文件', 'AI 智能工作台', None),
-        ('格式转换与 OCR', 'ocr', '含扫描 PDF/图片识字', '格式转换', None),
-        ('任务流水线', 'pipeline', '多步串联自动批处理', '任务流水线', None),
+        ('统一替换', 'unified', '内容与名称一步同步修改', '统一替换', '内容与名称统一替换'),
+        ('AI 智能工作台', 'ai', '输入需求 · 直出最终文件', 'AI 智能工作台', None),
+        ('格式转换与 OCR', 'ocr', '支持扫描 PDF 与图片识字', '格式转换', None),
+        ('任务流水线', 'pipeline', '多步操作串联自动批处理', '任务流水线', None),
     )
     for idx, (label, icon_name, sub, target_page, target_op) in enumerate(quick_defs):
         btn = QPushButton(f'{label}\n{sub}')
