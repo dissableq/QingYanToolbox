@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
 
 from engine.core import BatchWorker, FileResult, TaskSpec
 from engine.store import ParamStore
+from app import icons
 from app.design import repolish
 from app.layouts import WrapRow
 
@@ -76,14 +77,21 @@ class FunctionPage(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(10)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(10)
+        icon_lbl = QLabel()
+        icon_name = icons.NAV_ICONS.get(self.title, 'star')
+        icon_lbl.setPixmap(icons.get_icon_pixmap(icon_name, 22, th.ACCENT_BRIGHT))
         cap = QLabel(self.title)
-        cap.setStyleSheet(
-            f'font-size:{th.px(21)}px;font-weight:600;color:{th.INK};')
-        root.addWidget(cap)
+        cap.setProperty('role', 'title')
+        hdr_row.addWidget(icon_lbl)
+        hdr_row.addWidget(cap)
+        hdr_row.addStretch(1)
+        root.addLayout(hdr_row)
         if self.desc:
             tip = QLabel(self.desc)
             tip.setWordWrap(True)
-            tip.setStyleSheet(f'color:{th.MUTED};font-size:{th.px(12)}px;')
+            tip.setProperty('role', 'muted')
             root.addWidget(tip)
 
         # 文件选择卡片
@@ -332,6 +340,7 @@ class FunctionPage(QWidget):
         self.result_table.horizontalHeader().setSectionResizeMode(
             2, QHeaderView.Stretch)
         self.result_table.verticalHeader().setVisible(False)
+        self.result_table.setShowGrid(False)
         self.result_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.result_table.setAlternatingRowColors(True)
         self.result_table.setContextMenuPolicy(Qt.CustomContextMenu)

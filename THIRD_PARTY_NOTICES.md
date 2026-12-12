@@ -18,6 +18,13 @@
 | charset-normalizer | 3.5.2 | MIT |
 | chardet | 7.6.0 | 0BSD |
 | lxml | 6.1.3 | BSD-3-Clause，含上游库许可 |
+| rapidocr-onnxruntime | 1.2.3 | Apache-2.0（含内嵌 OCR 模型） |
+| onnxruntime | — | MIT |
+| opencv-python | — | Apache-2.0 |
+| numpy | — | BSD-3-Clause |
+| Shapely | — | BSD-3-Clause |
+| pyclipper | — | MIT |
+| PyYAML | — | MIT |
 
 精确版本由 `requirements.txt` 固定。发布脚本将已安装运行依赖及其传递依赖的许可证、版本与上游链接收集到发行版的 `licenses/` 目录；应以各组件随附的许可原文为准。
 

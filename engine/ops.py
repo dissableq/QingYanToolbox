@@ -511,6 +511,18 @@ def build_rename_plan(files: list, options: dict) -> list:
                 ne = new_ext_raw if new_ext_raw.startswith('.') else '.' + new_ext_raw
                 new_base = base
                 ext = ne
+        elif mode == 'case':
+            cm = options.get('case_mode') or '全小写'
+            if cm == '全小写':
+                new_base = base.lower()
+                ext = ext.lower()
+            elif cm == '全大写':
+                new_base = base.upper()
+            elif cm == '单词首字母大写':
+                new_base = base.title()
+        elif mode == 'sanitize':
+            new_base = re.sub(r'[#%&\s\{\}<>\*\?/\$!\'":@+\`|=]+', '_', base).strip('._ ')
+            new_base = re.sub(r'_+', '_', new_base) or base
         if ext_case == 'lower':
             ext = ext.lower()
         elif ext_case == 'upper':
@@ -521,7 +533,8 @@ def build_rename_plan(files: list, options: dict) -> list:
             new_name = old
         # 计划内查重: 同目录下目标名已被其他条目/磁盘占用则追加序号
         taken = used.setdefault(os.path.abspath(dirpath), set())
-        if new_name != old and os.path.normcase(new_name) in taken:
+        if (os.path.normcase(new_name) != os.path.normcase(old)
+                and os.path.normcase(new_name) in taken):
             i = 1
             nb, ne = os.path.splitext(new_name)
             while (os.path.normcase(f'{nb}_{i}{ne}') in taken):

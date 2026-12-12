@@ -199,7 +199,7 @@ def main():
             window = MainWindow(); window.resize(1320, 860); window.show()
             for index in range(len(window.pages)):
                 window.goto_page(index); app.processEvents()
-            chk('安装版 22 个页面创建并切换', len(window.pages) == 22)
+            chk('安装版 23 个页面创建并切换', len(window.pages) == 23)
             window.goto_page(0); app.processEvents()
             chk('安装版首页渲染', window.grab().save(os.environ['QINGYAN_SMOKE_GUI']))
             window.apply_theme('dark', '#315CF5', 1.25)

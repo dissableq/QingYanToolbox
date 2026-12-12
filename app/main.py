@@ -12,11 +12,11 @@ import sys
 import traceback
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton,
-                               QStackedWidget, QStyleFactory,
+                               QStackedWidget, QStyle, QStyleFactory,
                                QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
@@ -25,7 +25,7 @@ from app.theme import Theme
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '3.4.3'
+APP_VERSION = '4.0.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -34,18 +34,46 @@ class NavGroupDelegate(QStyledItemDelegate):
     _HEADERS = {
         1: '文档与媒体',
         7: '整理与批处理',
-        15: '记录与流程',
+        15: '记录与智能',
         19: '系统与帮助',
+        22: '智能助手',
     }
     _BAND = 24
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.collapsed = False
+        self.accent = '#635BDF'
+
     def sizeHint(self, option, index):
         sz = super().sizeHint(option, index)
+        if self.collapsed:
+            return QSize(44, 40)
         if index.row() in self._HEADERS:
             return QSize(sz.width(), sz.height() + self._BAND)
         return sz
 
     def paint(self, painter, option, index):
+        if self.collapsed:
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            r = option.rect.adjusted(2, 2, -2, -2)
+            if option.state & QStyle.State_Selected:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(self.accent))
+                painter.drawRoundedRect(r, 10, 10)
+            elif option.state & QStyle.State_MouseOver:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 28))
+                painter.drawRoundedRect(r, 10, 10)
+            icon = index.data(Qt.DecorationRole)
+            if isinstance(icon, QIcon) and not icon.isNull():
+                pm = icon.pixmap(20, 20)
+                x = r.left() + (r.width() - pm.width()) // 2
+                y = r.top() + (r.height() - pm.height()) // 2
+                painter.drawPixmap(x, y, pm)
+            painter.restore()
+            return
         title = self._HEADERS.get(index.row())
         if not title:
             super().paint(painter, option, index)
@@ -112,6 +140,7 @@ class MainWindow(QMainWindow):
         self.page_index_by_title = {}
         self.feature_page_map = {}
         self.pages = []
+        self._sidebar_collapsed = False
 
         central = QWidget()
         central.setObjectName("workspace")
@@ -127,8 +156,16 @@ class MainWindow(QMainWindow):
             f'background:{self.theme.PAPER};'
             f'border-bottom:1px solid {self.theme.LINE};')
         hv = QHBoxLayout(header)
-        hv.setContentsMargins(24, 12, 24, 12)
+        hv.setContentsMargins(16, 10, 20, 10)
         hv.setSpacing(8)
+        self.sidebar_toggle_btn = QPushButton('')
+        self.sidebar_toggle_btn.setObjectName('sidebarToggleBtn')
+        self.sidebar_toggle_btn.setProperty('iconBtn', True)
+        self.sidebar_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.sidebar_toggle_btn.setToolTip('收起 / 展开左侧导航栏')
+        self.sidebar_toggle_btn.clicked.connect(lambda: self.toggle_sidebar())
+        hv.addWidget(self.sidebar_toggle_btn)
+
         self.logo_btn = QPushButton(f'{APP_NAME} v{APP_VERSION}')
         self.logo_btn.setCursor(Qt.PointingHandCursor)
         self.logo_btn.setStyleSheet(
@@ -137,19 +174,25 @@ class MainWindow(QMainWindow):
             'text-align:left;padding:2px 8px;border-radius:8px;')
         self.logo_btn.clicked.connect(lambda: self.goto_page(0))
         hv.addWidget(self.logo_btn)
-        badges = QLabel('本地处理 · 隐私优先')
-        badges.setProperty('role', 'muted')
-        badges.setStyleSheet(
-            f'color:{self.theme.MUTED};font-size:12px;letter-spacing:0.5px;')
+        badges = QLabel('离线优先 · 本地处理')
+        badges.setProperty('role', 'pill')
         hv.addWidget(badges)
         hv.addStretch(1)
-        self.header_search_btn = QPushButton('搜索工具  Ctrl+F')
+        self.header_search_btn = QPushButton('搜索工具或命令  Ctrl+K')
         self.header_search_btn.setObjectName('headerSearchBtn')
         self.header_search_btn.setProperty('headerBtn', True)
         self.header_search_btn.setCursor(Qt.PointingHandCursor)
-        self.header_search_btn.setToolTip('跳转到首页并聚焦搜索框 (Ctrl+F)')
-        self.header_search_btn.clicked.connect(self._focus_search)
+        self.header_search_btn.setToolTip('打开全局命令面板 (Ctrl+K)')
+        self.header_search_btn.clicked.connect(self.open_command_palette)
         hv.addWidget(self.header_search_btn)
+        self.header_ai_btn = QPushButton('AI 工作台')
+        self.header_ai_btn.setObjectName('headerAiBtn')
+        self.header_ai_btn.setProperty('headerBtn', True)
+        self.header_ai_btn.setCursor(Qt.PointingHandCursor)
+        self.header_ai_btn.setToolTip('打开 AI 智能工作台（支持本地 Ollama 或兼容 API）')
+        self.header_ai_btn.clicked.connect(
+            lambda: self.goto_page(self.page_index_by_title.get('AI 智能工作台', 0)))
+        hv.addWidget(self.header_ai_btn)
         self.header_unified_btn = QPushButton('统一替换')
         self.header_unified_btn.setObjectName('headerUnifiedBtn')
         self.header_unified_btn.setProperty('headerBtn', True)
@@ -174,11 +217,12 @@ class MainWindow(QMainWindow):
 
         # ------------------------------------------------------------- 主体
         body = QHBoxLayout()
-        body.setSpacing(2)
+        body.setSpacing(6)
         body.setContentsMargins(12, 10, 0, 4)
         self.nav = QListWidget()
-        self.nav.setFixedWidth(176)
-        self.nav.setItemDelegate(NavGroupDelegate(self.nav))
+        self.nav.setFixedWidth(216)
+        self._nav_delegate = NavGroupDelegate(self.nav)
+        self.nav.setItemDelegate(self._nav_delegate)
         self.nav.setStyleSheet(
             'QListWidget{border:none;border-right:1px solid '
             f'{self.theme.LINE};background:{self.theme.PAPER2};font-size:13px;}}'
@@ -195,6 +239,7 @@ class MainWindow(QMainWindow):
         v.addLayout(body, 1)
 
         # 构建页面
+        from app.pages.ai_page import AiWorkbenchPage
         from app.pages.unified_page import UnifiedPage
         from app.pages.convert_page import ConvertPage
         from app.pages.feature_pages import (ExcelPage, FilesPage, ImagePage,
@@ -217,6 +262,7 @@ class MainWindow(QMainWindow):
             '任务台账': RecordsPage, '回收站': TrashPage,
             '任务流水线': PipelinePage, '统一替换': UnifiedPage, '帮助中心': HelpPage,
             '全局设置': SettingsPage, '关于': AboutPage,
+            'AI 智能工作台': AiWorkbenchPage,
         }
         self._page_defs = [(title, cls_map.get(title)) for title, _ in
                            self._default_page_titles()]
@@ -234,6 +280,7 @@ class MainWindow(QMainWindow):
         for i, (name, _cls) in enumerate(self._page_defs):
             self.page_index_by_title[name] = i
             it = QListWidgetItem(name)
+            it.setToolTip(name)
             it.setIcon(icons.get_icon(icons.NAV_ICONS.get(name, 'star'),
                                       20, self.theme.INK))
             self.nav.addItem(it)
@@ -285,6 +332,8 @@ class MainWindow(QMainWindow):
             target = startup if startup in self.page_index_by_title else last
             if target and target in self.page_index_by_title:
                 self.nav.setCurrentRow(self.page_index_by_title[target])
+            if ui.get('sidebar_collapsed'):
+                self.toggle_sidebar(True)
         except Exception:
             pass
         # The homepage provides onboarding without an interrupting first-run dialog.
@@ -310,7 +359,7 @@ class MainWindow(QMainWindow):
                 ('办公模板库', None), ('合并与拆分', None),
                 ('辅助工具', None), ('任务台账', None), ('回收站', None),
                 ('任务流水线', None), ('统一替换', None), ('帮助中心', None),
-                ('全局设置', None), ('关于', None))
+                ('全局设置', None), ('关于', None), ('AI 智能工作台', None))
 
     # ------------------------------------------------------------- 主题
     def apply_theme(self, mode: str, accent: str, scale: float):
@@ -323,10 +372,36 @@ class MainWindow(QMainWindow):
         self.apply_theme(new_mode, self.theme.accent, self.theme.font_scale)
         self.show_status('已切换为深色主题' if new_mode == 'dark' else '已切换为浅色主题')
 
+    def toggle_sidebar(self, collapsed=None):
+        if collapsed is None:
+            collapsed = not getattr(self, '_sidebar_collapsed', False)
+        self._sidebar_collapsed = bool(collapsed)
+        if hasattr(self, '_nav_delegate'):
+            self._nav_delegate.collapsed = self._sidebar_collapsed
+        self.nav.setFixedWidth(64 if self._sidebar_collapsed else 216)
+        self.nav.setProperty('collapsed', self._sidebar_collapsed)
+        from app.design import repolish
+        repolish(self.nav)
+        self.nav.doItemsLayout()
+        try:
+            self.store.save_ui({'sidebar_collapsed': self._sidebar_collapsed})
+        except Exception:
+            pass
+
+    def open_command_palette(self):
+        from app.command_palette import CommandPaletteDialog
+        CommandPaletteDialog(self).exec()
+
     def _refresh_header_icons(self):
         ink = self.theme.INK
+        if hasattr(self, 'sidebar_toggle_btn'):
+            self.sidebar_toggle_btn.setIcon(icons.get_icon('sidebar', 18, ink))
+        if hasattr(self, 'logo_btn'):
+            self.logo_btn.setIcon(icons.get_icon('brand', 20, self.theme.ACCENT))
         if hasattr(self, 'header_search_btn'):
             self.header_search_btn.setIcon(icons.get_icon('search', 16, ink))
+        if hasattr(self, 'header_ai_btn'):
+            self.header_ai_btn.setIcon(icons.get_icon('ai', 16, self.theme.ACCENT_BRIGHT))
         if hasattr(self, 'header_unified_btn'):
             self.header_unified_btn.setIcon(icons.get_icon('unified', 16, ink))
         if hasattr(self, 'theme_toggle_btn'):
@@ -337,11 +412,15 @@ class MainWindow(QMainWindow):
                 '切换到浅色主题' if dark else '切换到深色主题')
 
     def _apply_theme_hooks(self):
+        if hasattr(self, '_nav_delegate'):
+            self._nav_delegate.accent = self.theme.ACCENT
         from app.design import apply_design
         apply_design(self)
 
     # ------------------------------------------------------------- 快捷键
     def _setup_shortcuts(self):
+        sc = QShortcut(QKeySequence('Ctrl+K'), self)
+        sc.activated.connect(self.open_command_palette)
         sc = QShortcut(QKeySequence('Ctrl+F'), self)
         sc.activated.connect(self._focus_search)
         for i in range(10):
@@ -374,6 +453,11 @@ class MainWindow(QMainWindow):
                 page.run_task()
             elif page.preview_btn.isEnabled():
                 page.preview()
+        elif getattr(page, 'kind', '') == 'ai':
+            if page.run_btn.isEnabled():
+                page.do_run()
+            elif page.preview_btn.isVisible() and page.preview_btn.isEnabled():
+                page.do_preview()
         elif getattr(page, 'title', '') == '合并与拆分' and hasattr(page, 'do_merge'):
             page.do_merge()
 
@@ -607,6 +691,7 @@ class MainWindow(QMainWindow):
         try:
             ui = {'size': [self.width(), self.height()],
                   'pos': [self.x(), self.y()],
+                  'sidebar_collapsed': bool(getattr(self, '_sidebar_collapsed', False)),
                   'last_page':
                       self.nav.item(self.nav.currentRow()).text()
                       if self.nav.currentRow() >= 0 else '首页'}

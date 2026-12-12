@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='qingyan_surface_') as tmp:
                     'lines_spec':'2','line_match':'重复','line_new':'changed','insert_text':'inserted','prefix':'new_',
                     'suffix':'_done','new_ext':'.log','excel_edit':str(rules),'excel_file':str(listing),'merge_target':str(out),
                     'out_dir':str(out),'pdf_out_dir':str(out),'tpl_edit':str(source),'data_edit':str(data),'name_col':'name',
-                    'fixed_time':'2026-10-01 12:00:00','ts_fixed':'2026-10-01 12:00:00','targets':str(out),'copy_targets':str(out),'crop':'5,5,5,5','grid':'2,2','erase_rect':'0,0,20,20','erase_color':'#FFFFFF'}
+                    'fixed_time':'2026-10-01 12:00:00','ts_fixed':'2026-10-01 12:00:00','targets':str(out),'copy_targets':str(out),'compare_dir':str(src),'crop':'5,5,5,5','grid':'2,2','erase_rect':'0,0,20,20','erase_color':'#FFFFFF','line_kw':'target','line_prefix':'[','line_suffix':']'}
             for name,value in values.items():
                 w=page._widgets.get(name)
                 if isinstance(w,QLineEdit):w.setText(value)

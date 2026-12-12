@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
 
 from app.pages.base import FunctionPage
 from engine.core import FileResult
-from engine import advanced_ops, office_ops, ops
+from engine import advanced_ops, extra_ops, office_ops, ops
 
 
 def _combo(items):
@@ -50,14 +50,20 @@ class WordPage(FunctionPage):
         '修改元数据': '修改文档的作者/标题等属性',
         '压缩(重打包)': '重新压缩文件，体积变小，内容不变',
         '按段落拆分': '把长文档按每 N 段拆成多个文件',
+        '敏感信息一键脱敏': '自动打码文档中的手机号、身份证号、邮箱和银行卡号',
+        '批量提取表格到 Excel': '把文档里的所有表格提取保存为 Excel 工作簿',
+        '按标题拆分': '按 Word 标题层级（H1/H2）拆分成独立章节文档',
+        '字数与结构统计': '统计段落数、字数、中文字符数、表格与图片数并导出 Excel',
     }
     desc = ('Word 批量处理：内容替换、图片/批注/链接/域/修订/宏清理、'
-            '页眉页脚、水印、样式、元数据等')
+            '脱敏/提表/拆分/统计、页眉页脚、水印、样式、元数据')
     OPS = ('查找替换', '删除空白段落', '删除全部图片', '删除批注',
            '取消超链接', '删除域', '接受修订', '拒绝修订', '删除宏',
            '删除水印', '删除页眉页脚', '设置页眉页脚', '添加水印',
            '删除或修改背景', '提取图片', '设置内容样式', '设置页面样式',
-           '清空元数据', '修改元数据', '压缩(重打包)', '按段落拆分')
+           '清空元数据', '修改元数据', '压缩(重打包)', '按段落拆分',
+           '敏感信息一键脱敏', '批量提取表格到 Excel', '按标题拆分',
+           '字数与结构统计')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
                        '添加水印': (('wm', '水印文字'),),
                        }
@@ -73,6 +79,7 @@ class WordPage(FunctionPage):
         '修改元数据': ('meta_author', 'meta_title'),
         '压缩(重打包)': (),
         '按段落拆分': ('docx_chunk',),
+        '按标题拆分': ('heading_level',),
     }
 
     def build_options(self, form):
@@ -120,6 +127,8 @@ class WordPage(FunctionPage):
         ch.setRange(1, 100000)
         ch.setValue(50)
         self._field(form, 'docx_chunk', '每份段落数(拆分)', ch)
+        self._field(form, 'heading_level', '拆分标题级别',
+                    _combo(('1 级标题 (Heading 1)', '2 级标题 (Heading 2)')))
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -142,7 +151,11 @@ class WordPage(FunctionPage):
                    '提取图片': 'extimg', '设置内容样式': 'style',
                    '设置页面样式': 'page', '清空元数据': 'meta_c',
                    '修改元数据': 'meta_m', '压缩(重打包)': 'compress',
-                   '按段落拆分': 'split'}
+                   '按段落拆分': 'split',
+                   '敏感信息一键脱敏': 'desensitize',
+                   '批量提取表格到 Excel': 'extract_tables',
+                   '按标题拆分': 'split_heading',
+                   '字数与结构统计': 'word_stats'}
         o = {'op': key_map.get(op, ''), 'op_name': op}
         if op == '查找替换':
             o['find'] = self._widgets['find'].text()
@@ -174,6 +187,8 @@ class WordPage(FunctionPage):
             o['meta_mode'] = '清空'
         elif op == '按段落拆分':
             o['docx_chunk'] = self._widgets['docx_chunk'].value()
+        elif op == '按标题拆分':
+            o['heading_level'] = 2 if self._widgets['heading_level'].currentText().startswith('2') else 1
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o
@@ -199,6 +214,10 @@ class WordPage(FunctionPage):
             'meta_c': advanced_ops.docx_meta, 'meta_m': advanced_ops.docx_meta,
             'compress': office_ops.docx_compress,
             'split': advanced_ops.docx_split_by_paragraphs,
+            'desensitize': extra_ops.docx_desensitize,
+            'extract_tables': extra_ops.docx_extract_tables_excel,
+            'split_heading': extra_ops.docx_split_by_heading,
+            'word_stats': extra_ops.docx_word_stats,
         }.get(op)
 
 
@@ -230,14 +249,18 @@ class ExcelPage(FunctionPage):
         '清空元数据': '抹掉作者、标题等文档属性，保护隐私',
         '修改元数据': '修改文档的作者等属性',
         '压缩重存': '重新压缩文件，体积变小，内容不变',
+        '提取图片': '把工作簿里嵌入的图片导出保存为独立图片文件',
+        '敏感信息一键脱敏': '自动打码非公式单元格里的手机号、身份证、邮箱和银行卡号',
+        '表格一键美化': '一键添加表头浅蓝底纹、细边框、冻结首行并自适应列宽',
     }
     desc = ('Excel 批量处理：内容替换、行列清理、公式、Sheet 管理、页眉页脚、'
-            '拆分合并、格式转换、元数据')
+            '脱敏/美化/提图、拆分合并、格式转换、元数据')
     OPS = ('查找替换', '删除空行', '删除重复行', '删除空白列', '删除空白 Sheet',
            '公式转值', '删除图片', '删除宏', '删除页眉页脚', '设置页眉页脚',
            '添加水印', 'Sheet 改名', 'Sheet 排序', '删除指定 Sheet',
            '插入 Sheet', '按 Sheet 拆分', '按行数拆分', '转 CSV', '转 TXT',
-           '转 HTML', '清空元数据', '修改元数据', '压缩重存')
+           '转 HTML', '清空元数据', '修改元数据', '压缩重存',
+           '提取图片', '敏感信息一键脱敏', '表格一键美化')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
                        '添加水印': (('wm', '水印文字'),)}
     OP_FIELDS = {
@@ -274,6 +297,8 @@ class ExcelPage(FunctionPage):
         rp.setValue(1000)
         self._field(form, 'rows_per', '每份行数(拆分)', rp)
         self._field(form, 'meta_author', '作者', QLineEdit())
+        self._field(form, 'reorder_mode', '重排方式',
+                    _combo(('页面倒序', '仅保留奇数页', '仅保留偶数页')))
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -297,7 +322,8 @@ class ExcelPage(FunctionPage):
                    '按行数拆分': 'split_rows', '转 CSV': 'csv',
                    '转 TXT': 'txt', '转 HTML': 'html',
                    '清空元数据': 'meta_c', '修改元数据': 'meta_m',
-                   '压缩重存': 'compress'}
+                   '压缩重存': 'compress', '提取图片': 'extimg',
+                   '敏感信息一键脱敏': 'desensitize', '表格一键美化': 'beautify'}
         o = {'op': op, 'key': key_map.get(op, '')}
         if op == '查找替换':
             o['find'] = self._widgets['find'].text()
@@ -325,6 +351,8 @@ class ExcelPage(FunctionPage):
             o['meta_author'] = self._widgets['meta_author'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
+        elif op == '页面倒序 / 奇偶页提取':
+            o['reorder_mode'] = self._widgets['reorder_mode'].currentText()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o
@@ -382,6 +410,9 @@ class ExcelPage(FunctionPage):
                 p, {**op, 'xlsx_split_mode': 'rows'}),
             'meta_c': advanced_ops.xlsx_meta, 'meta_m': advanced_ops.xlsx_meta,
             'compress': office_ops.xlsx_compress,
+            'extimg': advanced_ops.xlsx_extract_images,
+            'desensitize': extra_ops.xlsx_desensitize,
+            'beautify': extra_ops.xlsx_beautify,
         }.get(key)
 
 
@@ -406,17 +437,20 @@ class PptPage(FunctionPage):
         '清空元数据': '抹掉作者、标题等属性，保护隐私',
         '修改元数据': '修改作者/标题等属性',
         '压缩': '重新压缩文件，体积变小，内容不变',
+        '删除指定页': '删除指定的幻灯片页码（如 1,3,5-7）',
     }
-    desc = ('PPT 批量处理：内容替换、图片/备注/宏清理、页眉页脚、背景、'
+    desc = ('PPT 批量处理：内容替换、删指定页、图片/备注/宏清理、页眉页脚、背景、'
             '拆分合并、元数据、压缩')
-    OPS = ('查找替换', '删除空白页', '删除图片', '删除备注', '提取备注',
+    OPS = ('查找替换', '删除空白页', '删除指定页', '删除图片', '删除备注', '提取备注',
            '删除宏', '删除页眉页脚', '添加水印', '设置背景', '重置背景',
            '按页拆分', '提取页码范围', '提取图片', '清空元数据', '修改元数据',
            '压缩')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
-                       '添加水印': (('wm', '水印文字'),)}
+                       '添加水印': (('wm', '水印文字'),),
+                       '删除指定页': (('pages_spec', '删除页码'),)}
     OP_FIELDS = {
         '查找替换': ('find', 'replace'),
+        '删除指定页': ('pages_spec',),
         '添加水印': ('wm',),
         '设置背景': ('bg_color',),
         '按页拆分': ('p_chunk',),
@@ -445,7 +479,12 @@ class PptPage(FunctionPage):
         ch.setRange(1, 1000)
         ch.setValue(1)
         self._field(form, 'p_chunk', '每份页数(拆分)', ch)
+        pspec = QLineEdit()
+        pspec.setPlaceholderText('删除页码, 如 1,3,5-7')
+        self._field(form, 'pages_spec', '删除页码', pspec)
         self._field(form, 'meta_author', '作者', QLineEdit())
+        self._field(form, 'reorder_mode', '重排方式',
+                    _combo(('页面倒序', '仅保留奇数页', '仅保留偶数页')))
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -465,11 +504,14 @@ class PptPage(FunctionPage):
                    '设置背景': 'bg', '重置背景': 'bg_r',
                    '按页拆分': 'split', '提取页码范围': 'ext_pages',
                    '提取图片': 'extimg', '清空元数据': 'meta_c',
-                   '修改元数据': 'meta_m', '压缩': 'compress'}
+                   '修改元数据': 'meta_m', '压缩': 'compress',
+                   '删除指定页': 'del_pages'}
         o = {'op': key_map.get(op, ''), 'op_name': op}
         if op == '查找替换':
             o['find'] = self._widgets['find'].text()
             o['replace'] = self._widgets['replace'].text()
+        elif op == '删除指定页':
+            o['pages_spec'] = self._widgets['pages_spec'].text()
         elif op == '添加水印':
             o['wm_text'] = self._widgets['wm'].text() or '青雁水印'
         elif op == '设置背景':
@@ -487,6 +529,8 @@ class PptPage(FunctionPage):
             o['meta_author'] = self._widgets['meta_author'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
+        elif op == '页面倒序 / 奇偶页提取':
+            o['reorder_mode'] = self._widgets['reorder_mode'].currentText()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o
@@ -510,6 +554,7 @@ class PptPage(FunctionPage):
             'extimg': advanced_ops.pptx_extract_images,
             'meta_c': advanced_ops.pptx_meta, 'meta_m': advanced_ops.pptx_meta,
             'compress': advanced_ops.pptx_compress,
+            'del_pages': office_ops.pptx_delete_pages,
         }.get(key)
 
 
@@ -540,14 +585,18 @@ class PdfPage(FunctionPage):
         '压缩': '清理冗余对象，体积变小，内容不变',
         '生成空白 PDF': '生成指定页数的空白 PDF（用于打印草稿）',
         'PDF 页数统计': '统计文件夹里所有 PDF 的页数并导出 Excel',
+        '转灰度(黑白省墨)': '把彩色 PDF 转为灰度黑白版，显著降低打印耗墨与体积',
+        '页面倒序 / 奇偶页提取': '将 PDF 页面倒序排列，或仅提取奇数页/偶数页（双面扫描整理常用）',
+        '提取书签目录': '提取 PDF 内嵌的书签目录层级并保存为 TXT 文件',
     }
-    desc = ('PDF 批量处理：拆分合并、页面处理、水印印章、页眉页脚、加密、'
+    desc = ('PDF 批量处理：拆分合并、页面重排/灰度/目录提取、水印印章、页眉页脚、加密、'
             '元数据、压缩、图片提取')
     OPS = ('每N页拆分', '提取页码范围', '删除指定页', '删除空白页', '批量旋转',
            '插入空白页', '页面裁剪', '统一页面尺寸(A4/A3)', '删除页眉页脚(裁边)',
            '添加页眉页脚', '添加水印', '添加骑缝章', '加密', '解密', '全页链接',
            '移除链接', '提取图片', '清空元数据', '修改元数据', '压缩',
-           '生成空白 PDF', 'PDF 页数统计')
+           '生成空白 PDF', 'PDF 页数统计', '转灰度(黑白省墨)',
+           '页面倒序 / 奇偶页提取', '提取书签目录')
     REQUIRED_FIELDS = {'加密': (('pwd', '加密口令'),),
                        '解密': (('pwd', '解密口令'),),
                        '添加骑缝章': (('seal_edit', '印章图片'),),
@@ -570,6 +619,7 @@ class PdfPage(FunctionPage):
         '解密': ('pwd',),
         '全页链接': ('link_url',),
         '修改元数据': ('meta_author',),
+        '页面倒序 / 奇偶页提取': ('reorder_mode',),
     }
 
     def build_options(self, form):
@@ -632,6 +682,8 @@ class PdfPage(FunctionPage):
         pwd.setToolTip('口令(加密/解密)')
         self._field(form, 'pwd', '口令', pwd)
         self._field(form, 'meta_author', '作者', QLineEdit())
+        self._field(form, 'reorder_mode', '重排方式',
+                    _combo(('页面倒序', '仅保留奇数页', '仅保留偶数页')))
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='输出目录(留空=源文件旁)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -659,7 +711,10 @@ class PdfPage(FunctionPage):
                    '解密': 'decrypt', '全页链接': 'link', '移除链接': 'nolink',
                    '提取图片': 'extimg', '清空元数据': 'meta_c',
                    '修改元数据': 'meta_m', '压缩': 'compress',
-                   '生成空白 PDF': 'blank', 'PDF 页数统计': 'pdfcount'}
+                   '生成空白 PDF': 'blank', 'PDF 页数统计': 'pdfcount',
+                   '转灰度(黑白省墨)': 'grayscale',
+                   '页面倒序 / 奇偶页提取': 'reorder',
+                   '提取书签目录': 'extract_toc'}
         o = {'op': op, 'pdf_op': key_map.get(op, ''), 'op_name': op}
         if op == '每N页拆分':
             o['chunk_size'] = self._widgets['chunk'].value()
@@ -699,6 +754,8 @@ class PdfPage(FunctionPage):
             o['meta_author'] = self._widgets['meta_author'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
+        elif op == '页面倒序 / 奇偶页提取':
+            o['reorder_mode'] = self._widgets['reorder_mode'].currentText()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o
@@ -724,6 +781,9 @@ class PdfPage(FunctionPage):
                 p, {**op, 'mode': 'blank'}),
             'pdfcount': lambda p, op: ops.pdf_blank_and_count(
                 p, {**op, 'mode': 'count'}),
+            'grayscale': advanced_ops.pdf_grayscale,
+            'reorder': extra_ops.pdf_reorder_pages,
+            'extract_toc': extra_ops.pdf_extract_toc,
         }.get(key)
 
 
@@ -753,14 +813,18 @@ class TextPage(FunctionPage):
         '全角转半角': '把全角字母数字标点转成半角（排版清理常用）',
         '半角转全角': '把半角字母数字标点转成全角',
         '中文标点统一': '把中文语境里的英文标点替换成中文标点',
+        '敏感信息一键脱敏': '自动打码文本里的手机号、身份证、邮箱和银行卡号',
+        '批量提取联系信息→Excel': '从文本批量提取手机号、邮箱、网址、身份证号汇总成 Excel',
+        '文本行排序/筛选/加前后缀': '对文本所有行做升/降序排序、按关键词保留或删除行、批量加前后缀',
     }
-    desc = ('文本批量处理：替换(正则/Excel规则)、行操作、编码、格式转换、拆分合并')
+    desc = ('文本批量处理：替换(正则/Excel规则)、脱敏/提取/排序、行操作、编码、格式转换、拆分合并')
     OPS = ('查找替换', 'Excel 规则批量替换', '删除空行', '删除重复行',
            '清理行尾空格', '删除或替换指定行', '指定位置插入行', '换行符转换',
            'BOM 添加/移除', '编码转换', '按行数拆分', 'TXT→HTML',
            'Markdown→HTML', 'Markdown→Word', 'HTML→TXT', 'HTML→Word',
            'JSON 格式化', 'JSON→CSV', 'JSON→TXT', '全角转半角', '半角转全角',
-           '中文标点统一')
+           '中文标点统一', '敏感信息一键脱敏', '批量提取联系信息→Excel',
+           '文本行排序/筛选/加前后缀')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
                        'Excel 规则批量替换': (('rules_edit', '规则 Excel'),)}
     OP_FIELDS = {
@@ -773,6 +837,7 @@ class TextPage(FunctionPage):
         'BOM 添加/移除': ('bom',),
         '编码转换': ('enc_to',),
         '按行数拆分': ('lines_per',),
+        '文本行排序/筛选/加前后缀': ('tx_line_mode', 'line_kw', 'line_prefix', 'line_suffix'),
     }
 
     def build_options(self, form):
@@ -808,6 +873,12 @@ class TextPage(FunctionPage):
         lp.setRange(1, 1000000)
         lp.setValue(1000)
         self._field(form, 'lines_per', '每份行数(拆分)', lp)
+        self._field(form, 'tx_line_mode', '处理方式',
+                    _combo(('行升序排序', '行降序排序', '仅保留含关键词行',
+                            '删除含关键词行', '每行加前后缀')))
+        self._field(form, 'line_kw', '关键词(筛选时)', QLineEdit())
+        self._field(form, 'line_prefix', '行前缀(加前后缀时)', QLineEdit())
+        self._field(form, 'line_suffix', '行后缀(加前后缀时)', QLineEdit())
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -837,7 +908,10 @@ class TextPage(FunctionPage):
                    'HTML→TXT': 'html2txt', 'HTML→Word': 'html2docx',
                    'JSON 格式化': 'json_fmt', 'JSON→CSV': 'json_csv',
                    'JSON→TXT': 'json_txt', '全角转半角': 'fw_half',
-                   '半角转全角': 'fw_full', '中文标点统一': 'fw_punct'}
+                   '半角转全角': 'fw_full', '中文标点统一': 'fw_punct',
+                   '敏感信息一键脱敏': 'desensitize',
+                   '批量提取联系信息→Excel': 'extract_entities',
+                   '文本行排序/筛选/加前后缀': 'line_transform'}
         o = {'op': key_map.get(op, ''), 'op_name': op}
         if op == '查找替换':
             o['find'] = self._widgets['find'].text()
@@ -867,6 +941,11 @@ class TextPage(FunctionPage):
             # 引擎靠 json_target 决定输出格式, 默认是 txt。不传就等于
             # 用户点"JSON→CSV"却拿到 .txt。
             o['json_target'] = 'csv' if op == 'JSON→CSV' else 'txt'
+        elif op == '文本行排序/筛选/加前后缀':
+            o['line_mode'] = self._widgets['tx_line_mode'].currentText()
+            o['line_kw'] = self._widgets['line_kw'].text()
+            o['line_prefix'] = self._widgets['line_prefix'].text()
+            o['line_suffix'] = self._widgets['line_suffix'].text()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o
@@ -978,6 +1057,9 @@ class TextPage(FunctionPage):
             'fw_half': ops.text_fullwidth_convert,
             'fw_full': ops.text_fullwidth_convert,
             'fw_punct': ops.text_fullwidth_convert,
+            'desensitize': extra_ops.text_desensitize,
+            'extract_entities': extra_ops.text_extract_entities,
+            'line_transform': extra_ops.text_line_transform,
         }.get(key)
 
 
@@ -999,19 +1081,23 @@ class ImagePage(FunctionPage):
         '网格分割': '按「行,列」把一张图切成 N 块小图（九宫格等）',
         '擦除区域': '把指定矩形区域用纯色盖掉或打成马赛克（去水印/隐私）',
         '清空元数据': '抹掉 EXIF 拍摄信息（机型/GPS 位置等隐私）',
+        '按目标体积(KB)压缩': '自动二分画质并按需缩图，把图片精确压到目标 KB 以内（报名/上传常用）',
+        '自动裁剪白边': '自动检测并裁掉图片四周纯色空白边框',
     }
-    desc = '图片批量处理：压缩/尺寸/裁剪/旋转/水印/格式/颜色/分割/擦除/元数据'
-    OPS = ('格式转换', '压缩', '调整尺寸', '添加水印', '旋转', '翻转', '裁剪',
-           '颜色模式', '网格分割', '擦除区域', '清空元数据')
+    desc = '图片批量处理：压缩/按KB控大小/尺寸/裁剪去白边/旋转/水印/格式/颜色/分割/擦除/元数据'
+    OPS = ('格式转换', '压缩', '按目标体积(KB)压缩', '调整尺寸', '添加水印', '旋转', '翻转', '裁剪',
+           '自动裁剪白边', '颜色模式', '网格分割', '擦除区域', '清空元数据')
     REQUIRED_FIELDS = {'擦除区域': (('erase_rect', '擦除区域坐标'),)}
     OP_FIELDS = {
         '格式转换': ('fmt', 'quality'),
         '压缩': ('quality', 'max_width'),
+        '按目标体积(KB)压缩': ('target_kb',),
         '调整尺寸': ('width', 'height', 'keep_ratio'),
         '添加水印': ('wm_text', 'wm_pos', 'wm_opacity', 'wm_size'),
         '旋转': ('angle',),
         '翻转': ('flip',),
         '裁剪': ('crop',),
+        '自动裁剪白边': ('trim_tol',),
         '颜色模式': ('color_mode',),
         '网格分割': ('grid',),
         '擦除区域': ('erase_rect', 'erase_mode', 'erase_color'),
@@ -1030,6 +1116,15 @@ class ImagePage(FunctionPage):
         mw.setValue(0)
         mw.setToolTip('最大宽度, 0=不限')
         self._field(form, 'max_width', '最大宽度', mw)
+        tkb = QSpinBox()
+        tkb.setRange(10, 51200)
+        tkb.setValue(200)
+        self._field(form, 'target_kb', '目标上限(KB)', tkb)
+        ttol = QSpinBox()
+        ttol.setRange(0, 100)
+        ttol.setValue(18)
+        ttol.setToolTip('颜色容差，越大越宽松')
+        self._field(form, 'trim_tol', '边框容差', ttol)
         w = QSpinBox()
         w.setRange(0, 20000)
         self._field(form, 'width', '宽', w)
@@ -1081,8 +1176,10 @@ class ImagePage(FunctionPage):
     def collect_options(self):
         op = self._widgets['op'].currentText()
         op_map = {'格式转换': 'convert', '压缩': 'compress',
+                  '按目标体积(KB)压缩': 'compress_kb',
                   '调整尺寸': 'resize', '添加水印': 'watermark',
                   '旋转': 'rotate', '翻转': 'flip', '裁剪': 'crop',
+                  '自动裁剪白边': 'trim_border',
                   '颜色模式': 'color', '网格分割': 'split',
                   '擦除区域': 'erase', '清空元数据': 'strip'}
         pos_map = {'右下': 'br', '中下': 'bc', '左下': 'bl', '右中': 'cr',
@@ -1095,6 +1192,10 @@ class ImagePage(FunctionPage):
         elif op == '压缩':
             o['quality'] = self._widgets['quality'].value()
             o['max_width'] = self._widgets['max_width'].value()
+        elif op == '按目标体积(KB)压缩':
+            o['target_kb'] = self._widgets['target_kb'].value()
+        elif op == '自动裁剪白边':
+            o['trim_tol'] = self._widgets['trim_tol'].value()
         elif op == '调整尺寸':
             o['width'] = self._widgets['width'].value()
             o['height'] = self._widgets['height'].value()
@@ -1126,6 +1227,10 @@ class ImagePage(FunctionPage):
         key = self.collect_options().get('op')
         if key == 'erase':
             return advanced_ops.image_erase
+        if key == 'compress_kb':
+            return extra_ops.image_compress_to_kb
+        if key == 'trim_border':
+            return extra_ops.image_trim_border
         return ops.process_image
 
 
@@ -1141,8 +1246,10 @@ class RenamePage(FunctionPage):
         'Excel 对照表改名(文件)': '按 Excel 两列「原名|新名」的对照关系改名',
         'Excel 对照表改名(文件夹)': '选择父目录，按 Excel 对照关系给其中的子文件夹改名',
         '文件夹序号编排': '选择父目录，把其中的子文件夹按顺序改成 001、002…',
+        '大小写转换': '批量把文件名改成全小写、全大写或单词首字母大写',
+        '清理特殊字符': '自动把文件名里的多余空格与特殊符号整理为下划线',
     }
-    desc = '批量重命名：序号/替换/前后缀/日期/扩展名/Excel 对照表，支持文件与文件夹'
+    desc = '批量重命名：序号/替换/前后缀/日期/扩展名/大小写/清理字符/Excel 对照表'
     ALWAYS_VISIBLE = ()
     # 重命名页早期没设必填: 查找留空时 base.replace('', 'X') 会把单字符
     # 逐个插进文件名 (report.txt → XrXeXpXoXrXtX.txt), 其他页都有拦截。
@@ -1156,12 +1263,14 @@ class RenamePage(FunctionPage):
         'Excel 对照表改名(文件)': ('excel_edit',),
         'Excel 对照表改名(文件夹)': ('excel_edit',),
         '文件夹序号编排': ('seq_start', 'seq_pad', 'prefix'),
+        '大小写转换': ('case_mode',),
+        '清理特殊字符': (),
     }
 
     def build_options(self, form):
         self.modes = ('序号编排', '查找替换', '加前后缀', '加日期', '扩展名替换',
                       'Excel 对照表改名(文件)', 'Excel 对照表改名(文件夹)',
-                      '文件夹序号编排')
+                      '文件夹序号编排', '大小写转换', '清理特殊字符')
         self._field(form, 'mode', '模式', _combo(self.modes))
         ss = QSpinBox()
         ss.setRange(0, 999999)
@@ -1178,12 +1287,11 @@ class RenamePage(FunctionPage):
         ne = QLineEdit()
         ne.setPlaceholderText('.jpg')
         self._field(form, 'new_ext', '新扩展名', ne)
-        ee = QLineEdit()
-        ee.setPlaceholderText('xlsx 两列: 原名 | 新名')
-        self._field(form, 'excel_edit', 'Excel 对照', ee)
-        eb = QPushButton('选 Excel')
-        eb.clicked.connect(self.pick_excel)
-        form.addRow('', eb)
+        self._field(form, 'case_mode', '转换形式',
+                    _combo(('全小写', '全大写', '单词首字母大写')))
+        self._dir_field(form, 'excel_edit', 'Excel 对照',
+                        placeholder='xlsx 两列: 原名 | 新名',
+                        btn_text='选 Excel', slot=self.pick_excel)
         # 信号由基类 _setup_op_fields 统一连接, 此处不再重复连接
         # (重复连接会让一次切换触发多次 apply_op_fields)
         self.apply_op_fields()
@@ -1200,7 +1308,8 @@ class RenamePage(FunctionPage):
                     '加前后缀': 'prefix', '加日期': 'add_date',
                     '扩展名替换': 'ext', 'Excel 对照表改名(文件)': 'excel',
                     'Excel 对照表改名(文件夹)': 'excel_dir',
-                    '文件夹序号编排': 'dir_seq'}
+                    '文件夹序号编排': 'dir_seq',
+                    '大小写转换': 'case', '清理特殊字符': 'sanitize'}
         o = {'mode': mode_map.get(mode, 'sequence'), 'op_name': mode}
         if mode in ('序号编排', '文件夹序号编排'):
             o['seq_start'] = self._widgets['seq_start'].value()
@@ -1216,6 +1325,8 @@ class RenamePage(FunctionPage):
             o['suffix'] = self._widgets['suffix'].text()
         elif mode == '扩展名替换':
             o['new_ext'] = self._widgets['new_ext'].text()
+        elif mode == '大小写转换':
+            o['case_mode'] = self._widgets['case_mode'].currentText()
         elif mode.startswith('Excel 对照表'):
             o['excel_map'] = self._widgets['excel_edit'].text()
         return o
@@ -1387,6 +1498,8 @@ class FilesPage(FunctionPage):
         '文本行统计': '统计文本文件的行数/字数/字符数，导出 Excel',
         '修改时间批改(固定时间)': '把文件修改时间统一改成指定时间',
         '修改时间批改(按文件名日期)': '从文件名里识别日期并改成该日期',
+        '目录拍平(提取全部子文件)': '把所有嵌套子文件夹里的文件统一提取到顶层目录（支持撤销）',
+        '双文件夹差异对比': '对比两个文件夹的新增、缺失和内容差异文件，导出 Excel 报告',
     }
     CONFIRM_OPS = {
         '删除文件(进回收备份区)':
@@ -1403,7 +1516,7 @@ class FilesPage(FunctionPage):
         '清理空文件':
             '将把范围内的空文件（0 字节）移入回收备份区（可恢复）。\n继续吗？',
     }
-    desc = ('文件整理：清单/压缩/解压/分类/复制/同名文件夹/删除(可恢复)/'
+    desc = ('文件整理：清单/压缩/解压/分类/复制/拍平/目录对比/删除(可恢复)/'
             'Excel 批量操作/清理')
     OPS = ('导出文件清单', '导出清单到 Excel', '打包为 zip', '解压 zip',
            '按扩展名分类', '按日期分类', '复制到多目录', '多源复制到一处',
@@ -1412,7 +1525,9 @@ class FilesPage(FunctionPage):
            'Excel 批量创建文件/文件夹', '冗余命名清理', '重复文件查找',
            '自动清理重复文件', '清理空文件夹', '清理空文件', '文件哈希校验',
            '文本行统计', '修改时间批改(固定时间)',
-           '修改时间批改(按文件名日期)')
+           '修改时间批改(按文件名日期)',
+           '目录拍平(提取全部子文件)', '双文件夹差异对比')
+    REQUIRED_FIELDS = {'双文件夹差异对比': (('compare_dir', '对比文件夹'),)}
     OP_FIELDS = {
         '复制到多目录': ('targets',),
         '多源复制到一处': ('merge_target',),
@@ -1420,6 +1535,7 @@ class FilesPage(FunctionPage):
         'Excel 批量创建文件/文件夹': ('excel_edit',),
         '文件哈希校验': ('hash_alg',),
         '修改时间批改(固定时间)': ('ts_fixed',),
+        '双文件夹差异对比': ('compare_dir',),
     }
     DIR_LEVEL_OPS = frozenset({'清理空文件夹', '清理空文件', '重复文件查找',
                                '自动清理重复文件', '文件哈希校验', '文本行统计',
@@ -1428,28 +1544,24 @@ class FilesPage(FunctionPage):
                                '按扩展名分类', '按日期分类',
                                '删除文件夹(进回收备份区)',
                                'Excel 清单批量复制',
-                               'Excel 批量创建文件/文件夹'})
+                               'Excel 批量创建文件/文件夹',
+                               '目录拍平(提取全部子文件)',
+                               '双文件夹差异对比'})
 
     def build_options(self, form):
         self._field(form, 'op', '操作', _combo(self.OPS))
-        t = QLineEdit()
-        t.setPlaceholderText('多目标目录, 分号分隔(复制到多目录)')
-        self._field(form, 'targets', '目标目录', t)
-        tb = QPushButton('选目录')
-        tb.clicked.connect(self.pick_targets)
-        form.addRow('', tb)
-        m = QLineEdit()
-        m.setPlaceholderText('汇总目标目录(多源复制)')
-        self._field(form, 'merge_target', '汇总目标', m)
-        mb = QPushButton('选汇总目录')
-        mb.clicked.connect(self.pick_merge)
-        form.addRow('', mb)
-        e = QLineEdit()
-        e.setPlaceholderText('清单 Excel 路径')
-        self._field(form, 'excel_edit', 'Excel 清单', e)
-        eb = QPushButton('选 Excel')
-        eb.clicked.connect(self.pick_excel)
-        form.addRow('', eb)
+        self._dir_field(form, 'targets', '目标目录',
+                        placeholder='多目标目录, 分号分隔(复制到多目录)',
+                        btn_text='选目录', slot=self.pick_targets)
+        self._dir_field(form, 'merge_target', '汇总目标',
+                        placeholder='汇总目标目录(多源复制)',
+                        btn_text='选汇总目录', slot=self.pick_merge)
+        self._dir_field(form, 'excel_edit', 'Excel 清单',
+                        placeholder='清单 Excel 路径',
+                        btn_text='选 Excel', slot=self.pick_excel)
+        self._dir_field(form, 'compare_dir', '对比文件夹',
+                        placeholder='选择第二个对比文件夹',
+                        btn_text='选文件夹', slot=self.pick_compare)
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='输出/工作目录(留空=源目录)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -1459,6 +1571,11 @@ class FilesPage(FunctionPage):
         self._field(form, 'ts_fixed', '目标时间', tf)
         # 信号由基类 _setup_op_fields 统一连接, 避免重复触发
         self.apply_op_fields()
+
+    def pick_compare(self):
+        d = QFileDialog.getExistingDirectory(self, '选择对比文件夹')
+        if d:
+            self._widgets['compare_dir'].setText(d)
 
     def pick_targets(self):
         d = QFileDialog.getExistingDirectory(self, '选择目标目录')
@@ -1498,7 +1615,9 @@ class FilesPage(FunctionPage):
                    '清理空文件': 'empty_files', '文件哈希校验': 'hash',
                    '文本行统计': 'tstats',
                    '修改时间批改(固定时间)': 'ts_fixed',
-                   '修改时间批改(按文件名日期)': 'ts_name'}
+                   '修改时间批改(按文件名日期)': 'ts_name',
+                   '目录拍平(提取全部子文件)': 'flatten',
+                   '双文件夹差异对比': 'diff_dirs'}
         # op=机内名(process_fileops 等处理器读取), op_name=显示名(台账/确认用)
         o = {'op': key_map.get(op, ''), 'key': key_map.get(op, ''),
              'op_name': op}
@@ -1508,6 +1627,8 @@ class FilesPage(FunctionPage):
             o['merge_target'] = self._widgets['merge_target'].text()
         elif op in ('Excel 清单批量复制', 'Excel 批量创建文件/文件夹'):
             o['excel_file'] = self._widgets['excel_edit'].text()
+        elif op == '双文件夹差异对比':
+            o['compare_dir'] = self._widgets['compare_dir'].text().strip()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         o['hash_alg'] = self._widgets['hash_alg'].currentText()
@@ -1535,6 +1656,8 @@ class FilesPage(FunctionPage):
             'merge_src': self._merge_src,
             'copy_by_excel': self._copy_by_excel,
             'create_by_excel': self._create_by_excel,
+            'flatten': extra_ops.files_flatten_dir,
+            'diff_dirs': extra_ops.files_diff_dirs,
         }.get(key)
 
     def _dup_clean_proc(self, path, options):

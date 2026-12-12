@@ -96,6 +96,18 @@ CONVERT_LIST = (
     ('PDF → PPT', 'pdf2ppt',
      '把 PDF 每一页贴进 PPT（16:9 居中），保持页面外观，页内文字为图片',
      '源文件：.pdf'),
+    ('图片 → TXT (离线 OCR)', 'img_ocr_txt',
+     '离线识别图片里的中英文文字，导出纯文本（零联网）',
+     '源文件：.png .jpg .bmp .webp .tif 等'),
+    ('图片 → Word (离线 OCR)', 'img_ocr_word',
+     '离线识别图片里的文字，生成可编辑 Word 文档（零联网）',
+     '源文件：.png .jpg .bmp .webp .tif 等'),
+    ('扫描 PDF → TXT (离线 OCR)', 'pdf_ocr_txt',
+     '离线识别扫描件 PDF 每页文字，导出纯文本（零联网）',
+     '源文件：.pdf'),
+    ('扫描 PDF → Word (离线 OCR)', 'pdf_ocr_word',
+     '离线识别扫描件 PDF 每页文字，重建可编辑 Word（零联网）',
+     '源文件：.pdf'),
 )
 
 

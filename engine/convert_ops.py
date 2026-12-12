@@ -1679,6 +1679,13 @@ def convert_pdf_to_ppt(path: str, options: dict) -> FileResult:
     return FileResult(path, 'ok', f'→ PPT({n} 页, 16:9 居中)', out)
 
 
+def _ocr_convert(fn_name: str):
+    def _runner(path: str, options: dict) -> FileResult:
+        from engine import ocr_ops
+        return getattr(ocr_ops, fn_name)(path, options)
+    return _runner
+
+
 CONVERTERS = {
     'office2pdf': convert_office_to_pdf,
     'pdf2word': convert_pdf_to_word,
@@ -1701,6 +1708,10 @@ CONVERTERS = {
     'html2word': convert_html_to_word,
     'img2word': convert_image_to_word,
     'pdf2ppt': convert_pdf_to_ppt,
+    'img_ocr_txt': _ocr_convert('ocr_file_to_txt'),
+    'img_ocr_word': _ocr_convert('ocr_file_to_docx'),
+    'pdf_ocr_txt': _ocr_convert('ocr_file_to_txt'),
+    'pdf_ocr_word': _ocr_convert('ocr_file_to_docx'),
 }
 
 
@@ -1748,5 +1759,9 @@ def supported_exts(convert_key: str) -> tuple:
     if convert_key == 'img2word':
         return tuple(sorted(IMG_EXTS))
     if convert_key == 'pdf2ppt':
+        return ('.pdf',)
+    if convert_key in ('img_ocr_txt', 'img_ocr_word'):
+        return tuple(sorted(IMG_EXTS))
+    if convert_key in ('pdf_ocr_txt', 'pdf_ocr_word'):
         return ('.pdf',)
     return ()

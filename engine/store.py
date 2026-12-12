@@ -303,6 +303,19 @@ class ParamStore:
         data.get('pipelines', {}).pop(name, None)
         self._save_all(data)
 
+    # ------------------------------------------------------- v4: ai config
+    def load_ai_config(self) -> dict:
+        cfg = self._load_all().get('ai_config')
+        return dict(cfg) if isinstance(cfg, dict) else {}
+
+    def save_ai_config(self, cfg: dict) -> None:
+        data = self._load_all()
+        stored = dict(cfg or {})
+        if stored.get('session_only_key'):
+            stored['api_key'] = ''
+        data['ai_config'] = stored
+        self._save_all(data)
+
 
 def is_first_run() -> bool:
     """首次启动检测: flags/first_run.json 不存在即视为首次。"""

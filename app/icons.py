@@ -311,6 +311,47 @@ def _paint(name: str, pm, color: str):
         p.setPen(_pen(color, 1.8))
         p.drawLine(QPointF(5.5, 5.5), QPointF(14.5, 14.5))
         p.drawLine(QPointF(14.5, 5.5), QPointF(5.5, 14.5))
+    elif name == 'brand':
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        path = QPainterPath()
+        path.moveTo(3, 13.5)
+        path.quadTo(9, 4, 17, 4.5)
+        path.quadTo(12.5, 9.5, 11.5, 15.5)
+        path.quadTo(8.5, 11.5, 3, 13.5)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == 'ai':
+        p.setPen(_pen(color, 1.6))
+        p.setBrush(Qt.NoBrush)
+        path = QPainterPath()
+        path.moveTo(10, 3)
+        path.quadTo(10.5, 9.5, 17, 10)
+        path.quadTo(10.5, 10.5, 10, 17)
+        path.quadTo(9.5, 10.5, 3, 10)
+        path.quadTo(9.5, 9.5, 10, 3)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == 'sidebar':
+        p.setPen(_pen(color, 1.7))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(2.8, 3.5, 14.4, 13), 2.2, 2.2)
+        p.drawLine(QPointF(7.5, 3.8), QPointF(7.5, 16.2))
+    elif name == 'ocr':
+        p.setPen(_pen(color, 1.7))
+        p.setBrush(Qt.NoBrush)
+        for x0, y0, dx, dy in ((3.2, 3.2, 3.5, 3.5), (16.8, 3.2, -3.5, 3.5),
+                               (3.2, 16.8, 3.5, -3.5), (16.8, 16.8, -3.5, -3.5)):
+            p.drawLine(QPointF(x0, y0), QPointF(x0 + dx, y0))
+            p.drawLine(QPointF(x0, y0), QPointF(x0, y0 + dy))
+        p.drawLine(QPointF(6.5, 10), QPointF(13.5, 10))
+    elif name == 'command':
+        p.setPen(_pen(color, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(3, 4, 14, 12), 2.5, 2.5)
+        p.drawLine(QPointF(6.5, 8.5), QPointF(9, 10.5))
+        p.drawLine(QPointF(9, 10.5), QPointF(6.5, 12.5))
+        p.drawLine(QPointF(10.5, 12.5), QPointF(13.5, 12.5))
     p.end()
 
 
@@ -350,6 +391,7 @@ NAV_ICONS = {
     '回收站': 'trash',
     '任务流水线': 'pipeline',
     '统一替换': 'unified',
+    'AI 智能工作台': 'ai',
     '批量打印': 'print',
     '格式转换': 'convert',
     '帮助中心': 'help',

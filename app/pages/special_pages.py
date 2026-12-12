@@ -153,6 +153,7 @@ class MergePage(QWidget):
         self.type_box = QComboBox()
         self.type_box.addItems(('PDF 合并', 'PDF 每 N 页拆分', '文本合并',
                                 'Word 合并(追加段落)', 'Excel 合并(多 Sheet)',
+                                'Excel 纵向合并(同结构单 Sheet)',
                                 'PPT 合并', '图片拼接长图', '图片合并 PDF'))
         form.addRow('合并类型', self.type_box)
         self.chunk = QSpinBox()
@@ -224,7 +225,9 @@ class MergePage(QWidget):
             out = QFileDialog.getExistingDirectory(self, '选择拆分输出目录')
         else:
             extension = {'PDF 合并':'pdf','文本合并':'txt','Word 合并(追加段落)':'docx',
-                         'Excel 合并(多 Sheet)':'xlsx','PPT 合并':'pptx',
+                         'Excel 合并(多 Sheet)':'xlsx',
+                         'Excel 纵向合并(同结构单 Sheet)':'xlsx',
+                         'PPT 合并':'pptx',
                          '图片拼接长图':'png','图片合并 PDF':'pdf'}[kind]
             out, _ = QFileDialog.getSaveFileName(self, '保存结果', 'merged.'+extension,
                                                 '*.'+extension)
@@ -1462,25 +1465,26 @@ class HelpPage(QWidget):
         qv.setSpacing(10)
         steps = QLabel(
             '只需三步，完成第一次批量处理：\n'
-            '① 选功能 — 首页点一个功能卡片，按分类筛选，或在搜索框输入关键词（Ctrl+F）\n'
+            '① 选功能 — 按 Ctrl+K 随时呼出全局命令面板，或在首页点击卡片/分类标签（Ctrl+F 搜索）\n'
             '② 选文件 — 页面里点「添加文件 / 添加文件夹」，或把文件直接拖进窗口\n'
             '    · 「展开文件清单」可预览将处理的文件；扩展名/大小/日期可过滤\n'
             '③ 点执行 — 参数区只显示当前操作需要的参数，每个操作都有白话说明；\n'
             '    · 执行前说明条会告诉你：结果输出到哪 / 是否修改原文件\n'
-            '    · 可先点「预览处理结果」核对后直接点「确认并开始处理」，或直接点「开始处理」\n'
+            '    · 可先点「预览处理结果」核对后直接点「确认并开始处理」，或按 Ctrl+Enter 快速开始\n'
             '    · 处理中底部实时显示进度、速度与预计剩余时间；结果区支持按全部/成功/失败/跳过筛选\n\n'
+            '离线 OCR 与 AI 智能工作台：\n'
+            '  · 「格式转换」内置本地离线 OCR，支持扫描件 PDF 和图片直接识别为 TXT / 可编辑 Word\n'
+            '  · 「AI 智能工作台」支持连接本地 Ollama / LM Studio 或自带 API Key，完成批量摘要、结构化提取、智能重命名与分类归档\n\n'
             '放心用，处处有后悔药：\n'
             '  · 就地修改自动保存到原文件旁“备份”文件夹\n'
             '  · 任务完成后的结果快捷条里可「打开输出目录」或「撤销本次操作」\n'
             '  · 删除类操作先确认，且都进「回收站」可恢复\n'
             '  · 重命名可在「任务台账」里撤销\n\n'
             '效率技巧:\n'
-            '  · 顶栏支持一键搜索、快速进入「统一替换」、管理备份与切换亮/暗主题\n'
+            '  · 顶栏支持 Ctrl+K 命令面板、直达「AI 工作台」/「统一替换」、管理备份、收起侧栏与切换亮/暗主题\n'
             '  · 首页点击卡片「收藏」或右键任一功能可加入收藏\n'
             '  · 「方案 ▾」把当前参数存为命名方案，下次一键载入\n'
-            '  · 执行过的参数自动记忆，下次打开不用重填\n'
-            '  · 「任务流水线」把多步操作串成链自动执行（可保存命名方案）\n'
-            '  · 「全局设置」可切换深色主题、强调色色块和字号')
+            '  · 「任务流水线」把多步操作串成链自动执行（可保存命名方案）')
         steps.setWordWrap(True)
         steps.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
         qv.addWidget(steps)
@@ -1489,15 +1493,16 @@ class HelpPage(QWidget):
 
         keys = QWidget()
         kv = QVBoxLayout(keys)
-        ktable = QTableWidget(5, 2)
+        ktable = QTableWidget(6, 2)
         ktable.setHorizontalHeaderLabels(('快捷键', '功能'))
         ktable.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         ktable.setEditTriggers(QTableWidget.NoEditTriggers)
         for r, (k, d) in enumerate((
-                ('Ctrl+F', '聚焦首页搜索框'),
+                ('Ctrl+K', '打开全局命令面板（秒搜全部工具/页面/操作）'),
+                ('Ctrl+F', '跳转到首页并聚焦搜索框'),
                 ('Ctrl+1 ~ Ctrl+9, Ctrl+0', '跳转到第 1~10 个页面'),
                 ('Ctrl+L', '打开任务台账'),
-                ('Ctrl+Enter', '在功能页直接执行任务'),
+                ('Ctrl+Enter', '在功能页/统一替换/AI 工作台直接执行任务'),
                 ('F1', '打开本帮助中心'))):
             ktable.setItem(r, 0, QTableWidgetItem(k))
             ktable.setItem(r, 1, QTableWidgetItem(d))
@@ -1508,21 +1513,14 @@ class HelpPage(QWidget):
         fv = QVBoxLayout(faq)
         faql = QLabel(
             'Q: 需要联网吗？\n'
-            'A: 完全不需要。安装、使用全程离线，不发送任何数据。\n\n'
+            'A: 日常全部批量处理与内置离线 OCR 完全不需要联网。仅当你主动在「AI 智能工作台」配置远程 API 并发起任务时才会按需访问所配接口（若接本地 Ollama 也全程不出本机）。\n\n'
             'Q: 为什么有些文件显示「跳过」？\n'
             'A: 跳过 = 无需处理（如未匹配到内容、已是目标编码），不是错误。\n\n'
             'Q: 处理会破坏原文件吗？\n'
             'A: 选「输出目录」则原文件不动；就地修改自动保存到原文件旁“备份”文件夹；'
             '重命名/删除可撤销或从回收备份区恢复。\n\n'
-            'Q: 格式转换的结果能编辑吗？\n'
-            'A: 能。所有转换产物都是真格式文件（不是截图）：'
-            'PDF→Word 得到每段可编辑的 .docx；Office→PDF 用本机 Office 渲染，'
-            '版式与原文件一致。产物默认放在源文件旁的「_转换结果」文件夹，'
-            '原文件不动。\n\n'
-            'Q: PDF 转 Word 后是图片吗？\n'
-            'A: 不是。转换提取 PDF 里的文字层，重建为真正的 Word 段落'
-            '（标题层级、加粗、居中都保留）。扫描件（纯图片 PDF）没有文字层，'
-            '会明确提示不支持。\n\n'
+            'Q: 扫描件 PDF 或图片能识别文字吗？\n'
+            'A: 能。v4.0 内置本地离线 OCR 引擎，在「格式转换」里选「扫描 PDF → Word / TXT (离线 OCR)」或「图片 → Word / TXT (离线 OCR)」即可纯本地识别。\n\n'
             'Q: 支持 .doc/.xls/.ppt 老格式吗？\n'
             'A: 请先在 Office 中另存为 .docx/.xlsx/.pptx。\n\n'
             'Q: 参数每次都要重填吗？\n'
@@ -1562,18 +1560,18 @@ class AboutPage(QWidget):
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(32, 26, 26, 16)
-        cap = QLabel(f'青雁批量工具箱 v{parent_main.APP_VERSION if parent_main else "3.4.2"}')
+        cap = QLabel(f'青雁批量工具箱 v{parent_main.APP_VERSION if parent_main else "4.0.0"}')
         cap.setProperty('role', 'title')
         v.addWidget(cap)
         from engine.store import data_dir
         body = QLabel(
-            '一款完全免费、完全离线的桌面批量处理工具箱。\n\n承诺:\n'
+            '一款免费、离线优先的现代桌面批量处理工作台。\n\n承诺:\n'
             '  · 永久免费 — 无会员、无付费墙、无广告\n'
-            '  · 完全离线 — 无账号、无授权服务器、不发送任何数据\n'
+            '  · 离线优先 — 本地处理与离线 OCR 全程不出本机；AI 工作台默认零联网，支持本地 Ollama\n'
             '  · 本地台账 — 处理记录只保存在您自己的电脑上\n'
             '  · 安全可回退 — 预览、备份、撤销机制保护您的文件\n'
-            '  · 全功能 — Word/Excel/PPT/PDF/文本/图片/重命名/文件整理 '
-            '169 项操作，以及合并、模板与流水线\n\n'
+            '  · 全功能 — Word/Excel/PPT/PDF/文本/图片/重命名/文件整理/离线 OCR/'
+            'AI 智能批量工作台，以及合并、模板与流水线\n\n'
             f'数据目录: {data_dir()}\n'
             f'任务台账: {os.path.join(data_dir(), "records")}\n\n'
             '常用工具可以收藏到首页；外观、字号和启动页面可在全局设置调整。\n'

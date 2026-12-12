@@ -703,14 +703,43 @@ def pptx_delete_pages(path: str, options: dict) -> FileResult:
     from pptx import Presentation
 
     prs = Presentation(path)
+    xml_slides = prs.slides._sldIdLst
+    ids = list(xml_slides)
+    total = len(ids)
+    spec = str(options.get('pages_spec', '') or '').strip()
+    if spec:
+        kill = set()
+        for part in spec.split(','):
+            part = part.strip()
+            if not part:
+                continue
+            if '-' in part:
+                a, _, b = part.partition('-')
+                if a.strip().isdigit() and b.strip().isdigit():
+                    lo = max(1, min(total, int(a)))
+                    hi = max(1, min(total, int(b)))
+                    for p in range(min(lo, hi), max(lo, hi) + 1):
+                        kill.add(p - 1)
+            elif part.isdigit():
+                p = int(part)
+                if 1 <= p <= total:
+                    kill.add(p - 1)
+        if not kill:
+            return FileResult(path, 'skipped', '未命中有效页码')
+        if len(kill) >= total:
+            return FileResult(path, 'fail',
+                              '该范围会删除全部页面, 已中止(会产生打不开的演示文稿)')
+        for idx in sorted(kill, reverse=True):
+            xml_slides.remove(ids[idx])
+        out, undo = _out_or_inplace(path, options, '_pages')
+        atomic_save(prs.save, out)
+        return FileResult(path, 'ok', f'删除 {len(kill)} 页({spec})', out, undo=undo)
+
     try:
         start = int(options.get('page_start', 1) or 1)
         end = int(options.get('page_end', -1) or -1)
     except (TypeError, ValueError):
         return FileResult(path, 'fail', '页码需为整数')
-    xml_slides = prs.slides._sldIdLst
-    ids = list(xml_slides)
-    total = len(ids)
     if end < 0:
         end = total
     start = max(1, start)

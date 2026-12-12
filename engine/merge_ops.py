@@ -19,6 +19,9 @@ def merge_files(_path, options):
     elif kind == 'Excel 合并(多 Sheet)':
         from engine.workbooks import merge_workbooks
         merge_workbooks(files, out)
+    elif kind == 'Excel 纵向合并(同结构单 Sheet)':
+        from engine.extra_ops import xlsx_merge_vertical
+        xlsx_merge_vertical(files, out)
     elif kind == 'PPT 合并':
         from engine.advanced_ops import pptx_merge_files
         pptx_merge_files(files, out)

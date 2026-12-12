@@ -13,7 +13,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.'), ('app/assets', 'app/assets')] + collect_data_files('docxcompose'),
+    datas=[('icon.ico', '.'), ('app/assets', 'app/assets')] + collect_data_files('docxcompose') + collect_data_files('rapidocr_onnxruntime'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
