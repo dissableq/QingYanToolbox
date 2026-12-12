@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QVBoxLayout)
 
-from app import icons
+from app import icons, motion
 
 
 class CommandPaletteDialog(QDialog):
@@ -22,7 +22,7 @@ class CommandPaletteDialog(QDialog):
         layout.setSpacing(10)
 
         top = QHBoxLayout()
-        tip = QLabel('搜索工具、页面或快捷动作（↑↓ 选择，Enter 直达）')
+        tip = QLabel('搜索工具、页面或快捷动作（方向键选择，Enter 直达）')
         tip.setProperty('role', 'section')
         top.addWidget(tip, 1)
         layout.addLayout(top)
@@ -92,6 +92,10 @@ class CommandPaletteDialog(QDialog):
                 break
         if self.listw.count() > 0:
             self.listw.setCurrentRow(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        motion.fade_in(self, duration=140, start_opacity=0.65)
 
     def _activate(self, item: QListWidgetItem):
         if item is None:

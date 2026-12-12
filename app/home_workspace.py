@@ -1,13 +1,17 @@
-"""Responsive Studio Dashboard home page with Hero launchpad, category pills, and tool cards."""
+# -*- coding: utf-8 -*-
+"""Porcelain & Ink Atelier organic home workspace with medallion quick cards & calm hierarchy."""
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPainter, QPalette
-from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
-    QComboBox, QPushButton, QWidget, QScrollArea, QFrame, QSizePolicy, QLayout, QMessageBox,
-    QStyle, QStyleOptionButton)
-from app import icons
-from app.layouts import WrapRow
-from engine.store import Favorites, load_recent
+from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLayout, QLineEdit, QMessageBox,
+                               QPushButton, QScrollArea, QSizePolicy, QStyle,
+                               QStyleOptionButton, QVBoxLayout, QWidget)
+
+from app import icons, motion
 from app.home_registry import COMMON_ENTRIES
+from app.layouts import WrapRow
+from app.theme import _mix
+from engine.store import Favorites, load_recent
 
 
 class CardGrid(QWidget):
@@ -15,7 +19,7 @@ class CardGrid(QWidget):
         super().__init__()
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(10)
+        self.grid.setSpacing(12)
         self.cards = []
         self.columns = 0
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -42,7 +46,7 @@ class CardGrid(QWidget):
         self.reflow()
 
     def reflow(self):
-        columns = max(1, min(3, (max(self.width(), 260) + 10) // 300))
+        columns = max(1, min(3, (max(self.width(), 260) + 12) // 300))
         if columns != self.columns:
             while self.grid.count():
                 self.grid.takeAt(0)
@@ -75,6 +79,71 @@ class WrappedTitle(QPushButton):
         painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, self.text())
 
 
+class _HeroStudioCard(QFrame):
+    """Soft rounded studio card with HiDPI duotone medallion and right directional cue."""
+
+    def __init__(self, idx: int, label: str, icon_name: str, sub: str,
+                 tint_hex: str, target_page: str, target_op, home):
+        super().__init__()
+        self._home = home
+        self._idx = idx
+        self._icon_name = icon_name
+        self._tint_hex = tint_hex
+        self.setProperty('studioCard', True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumWidth(210)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        hl = QHBoxLayout(self)
+        hl.setContentsMargins(14, 12, 14, 12)
+        hl.setSpacing(12)
+
+        self.medallion = QLabel()
+        self.medallion.setFixedSize(40, 40)
+        hl.addWidget(self.medallion)
+
+        mid = QVBoxLayout()
+        mid.setContentsMargins(0, 0, 0, 0)
+        mid.setSpacing(2)
+        self.btn = QPushButton(label)
+        self.btn.setProperty('quickTile', True)
+        self.btn.setObjectName(f'heroTile_{idx}')
+        self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.clicked.connect(
+            lambda _=False, p=target_page, o=target_op: home.main.goto_feature(p, o))
+        mid.addWidget(self.btn)
+
+        sub_lbl = QLabel(sub)
+        sub_lbl.setProperty('role', 'muted')
+        sub_lbl.setWordWrap(True)
+        mid.addWidget(sub_lbl)
+        hl.addLayout(mid, 1)
+
+        self.arrow_lbl = QLabel()
+        self.arrow_lbl.setFixedSize(16, 16)
+        hl.addWidget(self.arrow_lbl)
+        self.refresh_icons()
+
+    def refresh_icons(self):
+        th = self._home.main.theme
+        fg = th.ACCENT_BRIGHT if self._idx == 1 else self._tint_hex
+        if th.mode == 'dark':
+            fg = _mix(fg, '#FFFFFF', 0.42)
+            bg = _mix(self._tint_hex, th.PAPER, 0.78)
+        else:
+            bg = _mix(self._tint_hex, th.PAPER, 0.88)
+        self.medallion.setPixmap(icons.get_medallion_pixmap(self._icon_name, 40, 20, bg, fg, 12))
+        self.arrow_lbl.setPixmap(icons.get_icon_pixmap('arrow_right', 15, th.MUTED))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            if self.childAt(event.position().toPoint()) is not self.btn:
+                self.btn.click()
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+
 class ToolCard(QFrame):
     def __init__(self, home, page, operation, hint='', favorite=False):
         super().__init__()
@@ -85,13 +154,20 @@ class ToolCard(QFrame):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         scale = home.main.theme.font_scale
-        self.setMinimumHeight(round(108 * scale))
+        self.setMinimumHeight(round(112 * scale))
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setContentsMargins(15, 12, 15, 12)
         layout.setSpacing(6)
 
+        th = home.main.theme
         top = QHBoxLayout()
         top.setSpacing(6)
+        self._cat_ico = QLabel()
+        self._cat_ico.setFixedSize(16, 16)
+        ico_name = icons.GROUP_ICONS.get(page, icons.NAV_ICONS.get(page, 'star'))
+        self._cat_ico.setPixmap(icons.get_icon_pixmap(ico_name, 15, th.ACCENT_BRIGHT))
+        top.addWidget(self._cat_ico)
+
         badge = QLabel(page)
         badge.setProperty('role', 'badge')
         badge.setObjectName(f'badge_{page}_{operation}')
@@ -104,10 +180,11 @@ class ToolCard(QFrame):
         star.setAccessibleName(('取消收藏 ' if favorite else '收藏 ') + page + ' ' + operation)
         star.setCheckable(True)
         star.setChecked(favorite)
-        star.setMinimumSize(round(58 * scale), round(26 * scale))
+        star.setMinimumSize(round(64 * scale), round(26 * scale))
         star.setCursor(Qt.PointingHandCursor)
         star.clicked.connect(lambda checked: toggle_favorite(home, operation, page, operation, not checked))
         self._star = star
+        self._sync_star_icon(favorite)
         top.addWidget(star)
         layout.addLayout(top)
 
@@ -132,11 +209,17 @@ class ToolCard(QFrame):
         text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         layout.addWidget(text, 1)
 
+    def _sync_star_icon(self, favorite: bool):
+        th = self._home.main.theme
+        self._star.setIcon(icons.get_icon('star' if favorite else 'star_outline', 13,
+                                          th.ACCENT_BRIGHT if favorite else th.MUTED))
+
     def set_favorite(self, favorite: bool):
         self._star.blockSignals(True)
         self._star.setChecked(favorite)
         self._star.setText('已收藏' if favorite else '收藏')
         self._star.setAccessibleName(('取消收藏 ' if favorite else '收藏 ') + self._page + ' ' + self._operation)
+        self._sync_star_icon(favorite)
         self._star.blockSignals(False)
 
     def mouseReleaseEvent(self, event):
@@ -167,53 +250,45 @@ def build_home(home):
     outer.setContentsMargins(28, 22, 28, 16)
     outer.setSpacing(14)
 
-    # ------------------------------------------------ Editorial Atelier Header
-    hero = QWidget()
+    # ------------------------------------------------ 温润柔光工作台起点
+    hero = QFrame()
     hero.setObjectName('homeHeroCard')
     home.hero_card = hero
     hv = QVBoxLayout(hero)
-    hv.setContentsMargins(0, 0, 0, 4)
-    hv.setSpacing(6)
+    hv.setContentsMargins(24, 20, 24, 20)
+    hv.setSpacing(8)
 
-    title = QLabel('青雁工作台')
+    title = QLabel('你好，今天想处理什么文件？')
     title.setProperty('role', 'heroTitle')
     hv.addWidget(title)
 
-    sub_lbl = QLabel(f'本地离线批处理与 AI 自主执行，涵盖 {len(home._entries)} 项能力，数据全程留在你的电脑上。')
+    sub_lbl = QLabel(f'本地离线批处理与 AI 自主执行 · 涵盖 {len(home._entries)} 项能力，数据全程留在你的电脑上。')
     sub_lbl.setProperty('role', 'muted')
     sub_lbl.setWordWrap(True)
     hv.addWidget(sub_lbl)
     hv.addSpacing(6)
 
-    tiles = WrapRow()
-    home._hero_tiles = []
+    studio_row = QGridLayout()
+    studio_row.setContentsMargins(0, 0, 0, 0)
+    studio_row.setSpacing(10)
+    home._hero_cards = []
     quick_defs = (
-        ('统一替换', 'unified', '内容与名称一步同步修改', '统一替换', '内容与名称统一替换'),
-        ('AI 智能工作台', 'ai', '输入需求 · 直出最终文件', 'AI 智能工作台', None),
-        ('格式转换与 OCR', 'ocr', '支持扫描 PDF 与图片识字', '格式转换', None),
-        ('任务流水线', 'pipeline', '多步操作串联自动批处理', '任务流水线', None),
+        ('统一替换', 'unified', '内容与名称一步同步改', '#1D6391', '统一替换', '内容与名称统一替换'),
+        ('AI 智能工作台', 'ai', '输入需求直出最终文件', '#0F6B6B', 'AI 智能工作台', None),
+        ('格式转换与 OCR', 'ocr', '扫描件与图片离线 OCR', '#2E5E4E', '格式转换', None),
+        ('任务流水线', 'pipeline', '多步操作串联自动执行', '#9A5B25', '任务流水线', None),
     )
-    for idx, (label, icon_name, sub, target_page, target_op) in enumerate(quick_defs):
-        btn = QPushButton(f'{label}\n{sub}')
-        btn.setProperty('quickTile', True)
-        btn.setObjectName(f'heroTile_{idx}')
-        btn.setIcon(icons.get_icon(icon_name, 20, home.main.theme.ACCENT_BRIGHT))
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(lambda _=False, p=target_page, o=target_op: home.main.goto_feature(p, o))
-        tiles.addWidget(btn)
-        home._hero_tiles.append((btn, icon_name))
-    hv.addLayout(tiles)
+    for idx, (label, icon_name, sub, tint_hex, target_page, target_op) in enumerate(quick_defs):
+        scard = _HeroStudioCard(idx, label, icon_name, sub, tint_hex, target_page, target_op, home)
+        studio_row.addWidget(scard, idx // 2 if len(quick_defs) > 4 else 0, idx % 4)
+        studio_row.setColumnStretch(idx % 4, 1)
+        home._hero_cards.append(scard)
+    hv.addLayout(studio_row)
     outer.addWidget(hero)
 
-    # ------------------------------------------------ Search + Category Pills
-    row = QHBoxLayout()
-    row.setSpacing(10)
-    home.search_edit = QLineEdit()
-    home.search_edit.setObjectName('featureSearch')
-    home.search_edit.setAccessibleName('搜索工具')
-    home.search_edit.setClearButtonEnabled(True)
-    home.search_edit.setPlaceholderText('搜索工具名称或说明（或按 Ctrl+K 打开命令面板），例如：脱敏、OCR、拆分…')
-    row.addWidget(home.search_edit, 1)
+    # ------------------------------------------------ 简洁分类筛选 + 轻量搜索条
+    filter_bar = QHBoxLayout()
+    filter_bar.setSpacing(12)
 
     categories = list(dict.fromkeys(e[0] for e in home._entries))
     home.category = QComboBox()
@@ -221,7 +296,6 @@ def build_home(home):
     home.category.setAccessibleName('工具分类')
     home.category.addItems(['全部分类'] + categories)
     home.category.hide()
-    outer.addLayout(row)
 
     pills = WrapRow()
     home._cat_pills = {}
@@ -235,7 +309,18 @@ def build_home(home):
         pill.clicked.connect(lambda _=False, c=cat: home.category.setCurrentText(c))
         pills.addWidget(pill)
         home._cat_pills[cat] = pill
-    outer.addLayout(pills)
+    filter_bar.addLayout(pills, 1)
+
+    home.search_edit = QLineEdit()
+    home.search_edit.setObjectName('featureSearch')
+    home.search_edit.setAccessibleName('搜索工具')
+    home.search_edit.setClearButtonEnabled(True)
+    home.search_edit.setFixedWidth(260)
+    home.search_edit.setPlaceholderText('筛选当前列表（如：脱敏、OCR）')
+    home._search_action = home.search_edit.addAction(
+        icons.get_icon('search', 14, home.main.theme.MUTED), QLineEdit.LeadingPosition)
+    filter_bar.addWidget(home.search_edit, 0, Qt.AlignTop)
+    outer.addLayout(filter_bar)
 
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
@@ -253,8 +338,8 @@ def build_home(home):
         return label
 
     home._fav_title = heading('我的收藏')
-    home._fav_hint = QLabel('点击工具卡片右上角的「收藏」，常用工具会固定在这里。')
-    home._fav_hint.setProperty('role', 'emptyHint')
+    home._fav_hint = QLabel('提示：点击任意工具卡片右上角的星标「收藏」，常用工具会置顶显示在这里。')
+    home._fav_hint.setProperty('role', 'muted')
     home._fav_hint.setWordWrap(True)
     contents.addWidget(home._fav_hint)
     home.fav_area = CardGrid()
@@ -308,7 +393,7 @@ def _rebuild_tool_pool(home):
     favorites = {(x['page'], x['name']) for x in home._fav.load()}
     home._all_cards = []
     home._buttons = {}
-    home._card_scale = home.main.theme.font_scale
+    home._card_theme_sig = (home.main.theme.mode, home.main.theme.accent, home.main.theme.font_scale)
     for page, op, hint in home._entries:
         card = ToolCard(home, page, op, hint, (page, op) in favorites)
         card.setParent(home.tool_area)
@@ -317,7 +402,9 @@ def _rebuild_tool_pool(home):
 
 
 def refresh_tools(home):
-    if len(getattr(home, '_all_cards', [])) != len(home._entries):
+    sig = (home.main.theme.mode, home.main.theme.accent, home.main.theme.font_scale)
+    if (len(getattr(home, '_all_cards', [])) != len(home._entries)
+            or getattr(home, '_card_theme_sig', None) != sig):
         _rebuild_tool_pool(home)
     query = home.search_edit.text().strip().casefold()
     category = home.category.currentText()
@@ -338,10 +425,12 @@ def refresh_tools(home):
     searching = bool(query) or category != '全部分类'
     if hasattr(home, 'hero_card'):
         home.hero_card.setVisible(not searching)
-    for w in (home._fav_title, home._fav_hint, home.fav_area, home._recent_title, home.recent_area):
-        w.setVisible(not searching and (w is not home._fav_hint or not favorites))
-    if not searching:
-        home._recent_title.setVisible(bool(home.recent_area.cards))
+    has_favs = bool(home.fav_area.cards)
+    home._fav_title.setVisible(not searching and has_favs)
+    home.fav_area.setVisible(not searching and has_favs)
+    home._fav_hint.setVisible(not searching and not has_favs)
+    home._recent_title.setVisible(not searching and bool(home.recent_area.cards))
+    home.recent_area.setVisible(not searching and bool(home.recent_area.cards))
 
 
 def refresh_favorites(home):
@@ -350,7 +439,10 @@ def refresh_favorites(home):
              for x in home._fav.load() if (x['page'], x['name']) in known]
     home.fav_area.set_cards(cards)
     home._fav_title.setText(f'我的收藏  ·  {len(cards)}')
-    home._fav_hint.setVisible(not cards)
+    searching = bool(home.search_edit.text().strip()) or home.category.currentText() != '全部分类'
+    home._fav_title.setVisible(not searching and bool(cards))
+    home.fav_area.setVisible(not searching and bool(cards))
+    home._fav_hint.setVisible(not searching and not cards)
 
 
 def refresh_recent(home):
@@ -358,15 +450,20 @@ def refresh_recent(home):
     favorites = {(x['page'], x['name']) for x in home._fav.load()}
     entries = [(p, o) for p, o, *_ in load_recent(home.main.RECORDS_DIR, 6) if (p, o) in known]
     home.recent_area.set_cards([ToolCard(home, p, o, known[(p, o)], (p, o) in favorites) for p, o in entries])
-    home._recent_title.setVisible(bool(entries))
+    searching = bool(home.search_edit.text().strip()) or home.category.currentText() != '全部分类'
+    home._recent_title.setVisible(not searching and bool(entries))
+    home.recent_area.setVisible(not searching and bool(entries))
 
 
 def refresh_home(home):
+    sig = (home.main.theme.mode, home.main.theme.accent, home.main.theme.font_scale)
     if (len(getattr(home, '_all_cards', [])) != len(home._entries)
-            or getattr(home, '_card_scale', None) != home.main.theme.font_scale):
+            or getattr(home, '_card_theme_sig', None) != sig):
         _rebuild_tool_pool(home)
-    for btn, icon_name in getattr(home, '_hero_tiles', []):
-        btn.setIcon(icons.get_icon(icon_name, 20, home.main.theme.ACCENT_BRIGHT))
+    for sc in getattr(home, '_hero_cards', []):
+        sc.refresh_icons()
+    if hasattr(home, '_search_action'):
+        home._search_action.setIcon(icons.get_icon('search', 14, home.main.theme.MUTED))
     refresh_favorites(home)
     refresh_recent(home)
     refresh_tools(home)

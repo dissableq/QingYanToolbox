@@ -1,5 +1,16 @@
 # 更新记录
 
+## 5.1.0 — 2026-12-12
+
+- **温润圆角视觉、自然动效、全套 `2× HiDPI` 矢量图标与符号全面清理**：
+  - **全套 `2× HiDPI` 双色调矢量图标重绘（`app/icons.py`）**：基于统一 `24×24` 矢量画板、圆润线帽/拐角与轻柔和色双层填充（`2.0×` 像素比输出），重绘并扩充全部 44 枚应用、动作与状态图标（含新增 `upload` / `star_outline` / `status_ok` / `status_fail` / `status_warn` / `status_skip` / `backup` / `undo` / `refresh` / `play` / `clock` / `folder_open` 及 `get_medallion_pixmap` 徽章生成器），彻底告别字母拼字与低清锯齿。
+  - **温润大圆角与统一控件箭头 SVG（`app/theme.py`、`app/design.py`、`app/assets/*.svg`）**：柔和提升浅色宣纸层次与圆角几何（Hero 卡片 `20px`、表面卡与拖放区 `16px`、工具卡片 `15px`、按钮与输入框 `10px`、复选框 `6px`、全胶囊滚动条）；补齐 `chevron_up.svg`、`chevron_down.svg` 与新版圆角 `check.svg` / `chevron.svg`，统一 `QSpinBox`、`QComboBox` 与带下拉菜单按钮指示器。
+  - **丝滑动效系统（`app/motion.py`）**：新增侧栏宽度平滑折叠（`216px ⇄ 64px`）、页面切换柔和淡入、`CommandPaletteDialog` 浮现动画与轻柔和阴影，并自动适配 `QT_QPA_PLATFORM=offscreen` 零延迟测试模式。
+  - **自然初始界面与符号除瑕（`app/main.py`、`app/home_workspace.py`、`app/pages/base.py`、`app/pages/special_pages.py`、`app/command_palette.py`）**：
+    - 移除原侧栏顶部的重复「首页」与冗余搜索叠加：升级为「`2×2` 快捷工坊（AI 工作台 / 统一替换 / 格式转换 / 流水线）」卡片网格（侧栏折叠时自动隐藏）；首页合并冗余搜索框为单行「分类胶囊 + 轻量列表筛选」，空收藏时自动折叠空白占位墙。
+    - 全面清除界面中的生硬字符符号（`✔ ✘ ⚠ ✕ ▾ ① ② ③ ● ○ ↑↓`），改为矢量状态图标、清晰文字提示与键盘说明。
+  - **安装程序与启动卡片润色（`installer_entry.py`）**：新增自定义 `QPainter` 抗锯齿圆角复选框 `_SmoothCheckBox`、双层青瓷飞燕徽章 `_BrandEmblem`、矢量柔光要点圆点 `_RailDot`，升级 `14px` 圆角表面卡与 `10px` 控件，并加入页面淡入与进度条平滑滑动动画。
+
 ## 5.0.0 — 2026-12-12
 
 - **「青瓷工坊（Porcelain & Ink Atelier）」全套 UI 与安装向导从零重构**：

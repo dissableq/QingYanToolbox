@@ -33,7 +33,7 @@ import zipfile
 
 APP_NAME = '青雁批量工具箱'
 APP_DIR = '青雁批量工具箱v3'
-VERSION = '5.0.0'
+VERSION = '5.1.0'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'
@@ -451,17 +451,63 @@ class InstallWizard(QObject):
 
     # ---------------------------------------------------------- UI 构建
     def _build(self):
-        from PySide6.QtCore import QPointF, QRectF, Qt
-        from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-        from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout,
-                                       QLabel, QLineEdit, QProgressBar,
-                                       QPushButton, QStackedWidget,
-                                       QVBoxLayout, QWidget)
+        from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation
+        from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+        from PySide6.QtWidgets import (QCheckBox, QFrame, QGraphicsOpacityEffect,
+                                       QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+                                       QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
         self.sig_progress.connect(self._on_progress)
         self.sig_finished.connect(self._on_finish)
 
         wizard = self
+        is_offscreen = os.environ.get('QT_QPA_PLATFORM', '').lower() == 'offscreen'
+
+        class _SmoothCheckBox(QCheckBox):
+            """Custom painted 6px-rounded Porcelain & Ink checkbox (zero external SVGs)."""
+
+            def __init__(self, text: str, parent=None):
+                super().__init__(text, parent)
+                self.setCursor(Qt.PointingHandCursor)
+                self.setMinimumHeight(26)
+
+            def hitButton(self, pos):
+                return self.rect().contains(pos)
+
+            def sizeHint(self):
+                fm = self.fontMetrics()
+                w = 28 + fm.horizontalAdvance(self.text()) + 8
+                h = max(26, fm.height() + 8)
+                return QSize(w, h)
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                h = float(self.height())
+                box_sz = 18.0
+                by = (h - box_sz) * 0.5
+                rect = QRectF(1.0, by, box_sz, box_sz)
+                checked = self.isChecked()
+                hovered = self.underMouse()
+                if checked:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor('#0A5456' if hovered else '#0F6B6B'))
+                    p.drawRoundedRect(rect, 6.0, 6.0)
+                    pen = QPen(QColor('#FFFFFF'), 2.1)
+                    pen.setCapStyle(Qt.RoundCap)
+                    pen.setJoinStyle(Qt.RoundJoin)
+                    p.setPen(pen)
+                    p.drawLine(QPointF(5.2, by + 9.2), QPointF(8.2, by + 12.2))
+                    p.drawLine(QPointF(8.2, by + 12.2), QPointF(14.0, by + 5.8))
+                else:
+                    p.setPen(QPen(QColor('#0F6B6B' if hovered else '#A9B8B3'), 1.5))
+                    p.setBrush(QColor('#F2F7F6' if hovered else '#FFFFFF'))
+                    p.drawRoundedRect(rect, 6.0, 6.0)
+                p.setFont(self.font())
+                p.setPen(QColor('#141C1B' if self.isEnabled() else '#94A3A0'))
+                p.drawText(QRectF(27.0, 0.0, max(10.0, self.width() - 28.0), h),
+                           Qt.AlignLeft | Qt.AlignVCenter, self.text())
+                p.end()
 
         class _BrandEmblem(QWidget):
             def __init__(self, sz: int = 56, parent=None):
@@ -473,20 +519,53 @@ class InstallWizard(QObject):
                 p = QPainter(self)
                 p.setRenderHint(QPainter.Antialiasing, True)
                 s = float(self._sz)
-                p.setPen(QPen(QColor(255, 255, 255, 48), 1.2))
-                p.setBrush(QColor(255, 255, 255, 24))
-                p.drawRoundedRect(QRectF(1.0, 1.0, s - 2.0, s - 2.0), s * 0.28, s * 0.28)
+                grad = QLinearGradient(0.0, 0.0, s, s)
+                grad.setColorAt(0.0, QColor(127, 224, 216, 46))
+                grad.setColorAt(1.0, QColor(255, 255, 255, 16))
+                p.setPen(QPen(QColor(168, 238, 232, 76), 1.3))
+                p.setBrush(grad)
+                p.drawRoundedRect(QRectF(1.5, 1.5, s - 3.0, s - 3.0), s * 0.30, s * 0.30)
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor('#7FE0D8'))
-                sc = s / 20.0
+                sc = s / 24.0
+                p.setBrush(QColor('#9CF0E9'))
                 wing = QPainterPath()
-                wing.moveTo(3.2 * sc, 13.8 * sc)
-                wing.quadTo(9.2 * sc, 4.0 * sc, 17.0 * sc, 4.5 * sc)
-                wing.quadTo(12.5 * sc, 9.5 * sc, 11.5 * sc, 15.6 * sc)
-                wing.quadTo(8.5 * sc, 11.4 * sc, 3.2 * sc, 13.8 * sc)
+                wing.moveTo(3.8 * sc, 16.5 * sc)
+                wing.quadTo(11.0 * sc, 4.6 * sc, 20.4 * sc, 5.4 * sc)
+                wing.quadTo(15.0 * sc, 11.4 * sc, 13.8 * sc, 18.6 * sc)
+                wing.quadTo(10.2 * sc, 13.6 * sc, 3.8 * sc, 16.5 * sc)
                 wing.closeSubpath()
                 p.drawPath(wing)
+                p.setBrush(QColor(255, 255, 255, 110))
+                inner = QPainterPath()
+                inner.moveTo(6.5 * sc, 15.6 * sc)
+                inner.quadTo(11.8 * sc, 7.6 * sc, 18.8 * sc, 6.2 * sc)
+                inner.quadTo(14.5 * sc, 10.6 * sc, 13.4 * sc, 15.8 * sc)
+                inner.quadTo(10.8 * sc, 13.0 * sc, 6.5 * sc, 15.6 * sc)
+                inner.closeSubpath()
+                p.drawPath(inner)
                 p.end()
+
+        class _RailDot(QWidget):
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self.setFixedSize(12, 16)
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(111, 227, 218, 90))
+                p.drawEllipse(QPointF(6.0, 8.0), 4.5, 4.5)
+                p.setBrush(QColor('#7FE0D8'))
+                p.drawEllipse(QPointF(6.0, 8.0), 2.1, 2.1)
+                p.end()
+
+        self._QVariantAnimation = QVariantAnimation
+        self._QEasingCurve = QEasingCurve
+        self._QGraphicsOpacityEffect = QGraphicsOpacityEffect
+        self._is_offscreen = is_offscreen
+        self._pg_anim = None
+        self._fade_anim = None
 
         class _StepTimeline(QWidget):
             _STEPS = (
@@ -642,16 +721,21 @@ class InstallWizard(QObject):
         hl_card.setObjectName('railInfoCard')
         hl_l = QVBoxLayout(hl_card)
         hl_l.setContentsMargins(14, 12, 14, 12)
-        hl_l.setSpacing(6)
+        hl_l.setSpacing(7)
         for line_txt in (
-            '· 194 项离线批处理与 RapidOCR',
-            '· AI 需求直出工作台，默认零联网',
-            '· 永久免费开源，卸载保留个人数据',
+            '194 项离线批处理与 RapidOCR',
+            'AI 需求直出工作台，默认零联网',
+            '永久免费开源，卸载保留个人数据',
         ):
+            rrow = QHBoxLayout()
+            rrow.setContentsMargins(0, 0, 0, 0)
+            rrow.setSpacing(7)
+            rrow.addWidget(_RailDot(), 0, Qt.AlignVCenter)
             lbl = QLabel(line_txt)
             lbl.setObjectName('railNote')
             lbl.setWordWrap(True)
-            hl_l.addWidget(lbl)
+            rrow.addWidget(lbl, 1)
+            hl_l.addLayout(rrow)
         lv.addWidget(hl_card)
         shell.addWidget(left)
 
@@ -721,9 +805,9 @@ class InstallWizard(QObject):
         oc_l = QVBoxLayout(opt_card)
         oc_l.setContentsMargins(14, 12, 14, 12)
         oc_l.setSpacing(8)
-        self.cb_shortcut = QCheckBox('创建桌面快捷方式（同时登记开始菜单与系统卸载入口）')
+        self.cb_shortcut = _SmoothCheckBox('创建桌面快捷方式（同时登记开始菜单与系统卸载入口）')
         self.cb_shortcut.setChecked(True)
-        self.cb_launch = QCheckBox('安装完成后立即启动青雁批量工具箱')
+        self.cb_launch = _SmoothCheckBox('安装完成后立即启动青雁批量工具箱')
         self.cb_launch.setChecked(True)
         oc_l.addWidget(self.cb_shortcut)
         oc_l.addWidget(self.cb_launch)
@@ -922,9 +1006,60 @@ class InstallWizard(QObject):
             return
         self.w.close()
 
+    def _switch_page(self, idx: int):
+        self.stack.setCurrentIndex(idx)
+        w = self.stack.currentWidget()
+        if w is None or self._is_offscreen:
+            return
+        if self._fade_anim is not None:
+            try:
+                self._fade_anim.stop()
+            except Exception:
+                pass
+        eff = self._QGraphicsOpacityEffect(w)
+        eff.setOpacity(0.42)
+        w.setGraphicsEffect(eff)
+        anim = self._QVariantAnimation(w)
+        anim.setDuration(180)
+        anim.setStartValue(0.42)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(self._QEasingCurve.OutCubic)
+        anim.valueChanged.connect(lambda v, e=eff: e.setOpacity(float(v)))
+
+        def _done():
+            w.setGraphicsEffect(None)
+
+        anim.finished.connect(_done)
+        self._fade_anim = anim
+        anim.start()
+
+    def _set_progress_smooth(self, pct: int):
+        pct = max(0, min(100, int(pct)))
+        if self._is_offscreen or pct <= self.pg.value():
+            if self._pg_anim is not None:
+                try:
+                    self._pg_anim.stop()
+                except Exception:
+                    pass
+            self.pg.setValue(pct)
+            return
+        if self._pg_anim is not None:
+            try:
+                self._pg_anim.stop()
+            except Exception:
+                pass
+        anim = self._QVariantAnimation(self.pg)
+        anim.setDuration(140)
+        anim.setStartValue(self.pg.value())
+        anim.setEndValue(pct)
+        anim.setEasingCurve(self._QEasingCurve.OutCubic)
+        anim.valueChanged.connect(lambda v: self.pg.setValue(int(v)))
+        self._pg_anim = anim
+        anim.start()
+
     def _on_install(self):
         if self.stack.currentIndex() == 2 and not self._done:
-            self.stack.setCurrentIndex(0)
+            self._switch_page(0)
             self._timeline.set_step(0)
             self.btn_ok.setText('开始安装')
             self.btn_cancel.setText('取消')
@@ -960,7 +1095,7 @@ class InstallWizard(QObject):
         self._installing = True
         self._cancel = False
         desktop = self.cb_shortcut.isChecked()
-        self.stack.setCurrentIndex(1)
+        self._switch_page(1)
         self._timeline.set_step(1)
         self.btn_ok.setEnabled(False)
         self.btn_ok.setText('安装中…')
@@ -988,7 +1123,7 @@ class InstallWizard(QObject):
 
     def _on_progress(self, done, total, name):
         pct = int(done * 100 / total) if total else 0
-        self.pg.setValue(pct)
+        self._set_progress_smooth(pct)
         self.lbl_pct.setText(f'{pct}%')
         self.lbl_status.setText(
             f'正在写入 ({done}/{total})  {os.path.basename(name)[:42]}')
@@ -997,7 +1132,7 @@ class InstallWizard(QObject):
         self._installing = False
         self._rc = rc
         self._done = rc == 0
-        self.stack.setCurrentIndex(2)
+        self._switch_page(2)
         self.btn_ok.setEnabled(True)
         self.btn_cancel.setText('关闭')
         if rc != 0:
@@ -1018,7 +1153,7 @@ class InstallWizard(QObject):
 
         self._timeline.set_step(2, failed=False)
         self._status_icon.set_state('ok')
-        self.pg.setValue(100)
+        self._set_progress_smooth(100)
         self.lbl_pct.setText('100%')
         self.lbl_finish_title.setText('安装已完成')
         self.lbl_finish_sub.setText(f'{APP_NAME} v{VERSION} 已部署到下方目录，快捷方式与卸载入口已就绪。')
@@ -1034,24 +1169,24 @@ class InstallWizard(QObject):
 def _wizard_stylesheet() -> str:
     return '''
 QWidget { font-family: "Microsoft YaHei UI"; font-size: 13px; color: #141C1B; }
-QWidget#installerWindow { background: #FFFFFF; }
+QWidget#installerWindow { background: #FAFBFA; }
 QFrame#installerRail {
-  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0B4346, stop:1 #093235);
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0C4A4D, stop:1 #093235);
   border-right: 1px solid #0E5457;
 }
 QLabel#railTitle { font-size: 18px; font-weight: 700; color: #FFFFFF; background: transparent; }
 QLabel#railBadge {
-  background: rgba(255, 255, 255, 0.12); color: #BCEBE7;
-  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px;
-  padding: 3px 9px; font-size: 11px; font-weight: 600;
+  background: rgba(255, 255, 255, 0.14); color: #C5F0EC;
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 9px;
+  padding: 3px 10px; font-size: 11px; font-weight: 600;
 }
 QFrame#railInfoCard {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 12px;
 }
-QLabel#railNote { color: #CBE5E4; font-size: 11px; background: transparent; }
+QLabel#railNote { color: #D4ECEA; font-size: 11px; background: transparent; }
 
-QFrame#installerMain { background: #FFFFFF; }
+QFrame#installerMain { background: #FAFBFA; }
 QFrame#footerDivider { background: #E3E8E5; min-height: 1px; max-height: 1px; border: none; }
 QLabel { background: transparent; }
 QLabel[role="title"] { font-size: 20px; font-weight: 700; color: #141C1B; }
@@ -1059,26 +1194,26 @@ QLabel[role="section"] { font-weight: 600; font-size: 13px; color: #141C1B; }
 QLabel[role="muted"] { color: #5E6D6A; font-size: 12px; }
 QLabel[role="warn"] { color: #B45309; font-size: 12px; font-weight: 600; }
 QLabel[role="tip"] {
-  color: #4D5E5B; font-size: 11px; background: #F5F7F6;
-  border: 1px solid #DCE2DE; border-radius: 8px; padding: 10px 12px;
+  color: #4D5E5B; font-size: 11px; background: #F2F5F4;
+  border: 1px solid #E1E7E4; border-radius: 10px; padding: 10px 12px;
 }
 QLabel#installPct { font-size: 32px; font-weight: 700; color: #0F6B6B; }
 
 QFrame[surfaceCard="true"] {
-  background: #F9FAF9; border: 1px solid #DCE2DE; border-radius: 10px;
+  background: #FFFFFF; border: 1px solid #E1E7E4; border-radius: 14px;
 }
 QLineEdit {
-  border: 1px solid #C8D1CC; border-radius: 8px;
+  border: 1px solid #C8D1CC; border-radius: 10px;
   padding: 7px 11px; background: #FFFFFF; min-height: 22px;
 }
-QLineEdit:focus { border: 1px solid #0F6B6B; }
+QLineEdit:focus { border: 2px solid #0F6B6B; padding: 6px 10px; }
 QPushButton {
-  border: 1px solid #C8D1CC; border-radius: 8px;
+  border: 1px solid #CBD4CF; border-radius: 10px;
   padding: 7px 16px; background: #FFFFFF; color: #141C1B;
 }
-QPushButton:hover { border-color: #0F6B6B; background: #F2F7F6; }
+QPushButton:hover { border-color: #0F6B6B; background: #EEF6F5; }
 QPushButton[ghostBtn="true"] {
-  border: 1px solid transparent; background: transparent; color: #5E6D6A; padding: 7px 10px;
+  border: 1px solid transparent; background: transparent; color: #5E6D6A; padding: 7px 12px;
 }
 QPushButton[ghostBtn="true"]:hover { color: #0F6B6B; background: #E4F2F0; }
 QPushButton[accent="true"] {
@@ -1098,10 +1233,11 @@ QProgressBar#spaceMeter[tone="warn"]::chunk { background: #D97706; }
 QProgressBar#spaceMeter[tone="fail"]::chunk { background: #DC2626; }
 
 QFrame#splashCard {
-  background: #FFFFFF; border: 1px solid #DCE2DE; border-radius: 12px;
+  background: #FFFFFF; border: 1px solid #DFE5E2; border-radius: 14px;
 }
 QFrame#splashRibbon {
-  background: #0B4346; border-top-left-radius: 12px; border-top-right-radius: 12px;
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0F6B6B, stop:1 #2EC4B6);
+  border-top-left-radius: 14px; border-top-right-radius: 14px;
 }
 '''
 

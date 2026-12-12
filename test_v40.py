@@ -382,6 +382,26 @@ class V40FeatureTests(unittest.TestCase):
     def test_v50_porcelain_atelier_and_installer_ui(self):
         import zipfile
         import installer_entry as ie
+        from app import icons
+
+        # Verify zero raw Dingbat symbols remain in UI source files
+        raw_dingbats = set('✔✘⚠✕▾①②③●○')
+        for p in [*Path('app').rglob('*.py'), Path('installer_entry.py')]:
+            for ln, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+                hit = [ch for ch in line if ch in raw_dingbats]
+                self.assertFalse(hit, f'{p}:{ln} contains raw Dingbat {hit}')
+
+        # Verify HiDPI 2x vector icon rasterization & rounded SVGs
+        pm = icons.get_icon_pixmap('pdf', 16, '#0F6B6B')
+        self.assertEqual(pm.devicePixelRatio(), 2.0)
+        for key in ('upload', 'star_outline', 'status_ok', 'status_fail',
+                    'status_warn', 'status_skip', 'backup', 'undo', 'play',
+                    'folder_open', 'clock'):
+            kpm = icons.get_icon_pixmap(key, 16, '#0F6B6B')
+            self.assertFalse(kpm.isNull(), key)
+            self.assertEqual(kpm.devicePixelRatio(), 2.0, key)
+        for svg in ('check.svg', 'chevron.svg', 'chevron_up.svg', 'chevron_down.svg'):
+            self.assertTrue((Path('app/assets') / svg).is_file(), svg)
 
         win = MainWindow()
         win.show()
@@ -391,13 +411,17 @@ class V40FeatureTests(unittest.TestCase):
             self.assertEqual(win.theme.accent.upper(), '#0F6B6B')
             self.assertEqual(win.pages[1].file_box.property('dropZone'), True)
 
-            # Pinned sidebar shortcut syncs nav selection
+            # Empty favorites stays hidden on organic Home workspace
+            self.assertFalse(win.pages[0]._fav_title.isVisible())
+
+            # Quick studio 2x2 dock omits duplicate 首页 and syncs nav selection
+            self.assertNotIn(0, win._pinned_btns)
             pin_ai = win._pinned_btns[22]
             pin_ai.click()
             APP.processEvents()
             self.assertEqual(win.nav.currentRow(), 22)
             self.assertTrue(pin_ai.isChecked())
-            self.assertFalse(win._pinned_btns[0].isChecked())
+            self.assertFalse(win._pinned_btns[18].isChecked())
         finally:
             win.close()
 
@@ -411,10 +435,14 @@ class V40FeatureTests(unittest.TestCase):
         wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱v3.exe', 'version': ie.VERSION}, splash=splash)
         try:
             self.assertEqual(wiz.stack.currentIndex(), 0)
+            self.assertTrue(wiz.cb_shortcut.isChecked())
+            wiz.cb_shortcut.click()
+            APP.processEvents()
+            self.assertFalse(wiz.cb_shortcut.isChecked())
             wiz.ed_path.setText(str(self.root / 'installed'))
             APP.processEvents()
             self.assertTrue(wiz.btn_ok.isEnabled())
-            wiz.stack.setCurrentIndex(1)
+            wiz._switch_page(1)
             wiz._timeline.set_step(1)
             wiz._on_progress(1, 2, '_internal/ok.txt')
             APP.processEvents()

@@ -395,9 +395,9 @@ class ToolsPage(QWidget):
         try:
             ms = re.findall(pat, self.rx_text.toPlainText())
             self.rx_result.setText(
-                f'✔ 匹配 {len(ms)} 处: ' + str(ms[:10])[:200])
+                f'匹配 {len(ms)} 处：' + str(ms[:10])[:200])
         except re.error as e:
-            self.rx_result.setText('✘ 正则错误: ' + str(e))
+            self.rx_result.setText('正则错误：' + str(e))
 
     def _rg_run(self):
         from engine.advanced_ops import regexp_builder
@@ -425,26 +425,26 @@ class ToolsPage(QWidget):
             obj = json.loads(self.json_edit.toPlainText())
             self.json_edit.setPlainText(
                 json.dumps(obj, ensure_ascii=False, indent=2))
-            self.json_status.setText('✔ 已格式化')
+            self.json_status.setText('已完成格式化')
         except Exception as e:
-            self.json_status.setText('✘ ' + str(e))
+            self.json_status.setText('格式错误：' + str(e))
 
     def _json_min(self):
         import json
         try:
             obj = json.loads(self.json_edit.toPlainText())
             self.json_edit.setPlainText(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
-            self.json_status.setText('✔ 已压缩')
+            self.json_status.setText('已完成压缩')
         except Exception as e:
-            self.json_status.setText('✘ ' + str(e))
+            self.json_status.setText('格式错误：' + str(e))
 
     def _json_check(self):
         import json
         try:
             json.loads(self.json_edit.toPlainText())
-            self.json_status.setText('✔ JSON 有效')
+            self.json_status.setText('JSON 格式有效')
         except Exception as e:
-            self.json_status.setText('✘ ' + str(e))
+            self.json_status.setText('格式错误：' + str(e))
 
     def _diff(self):
         a = self.diff_a.toPlainText().splitlines()
@@ -1485,10 +1485,10 @@ class HelpPage(QWidget):
         qv.setSpacing(10)
         steps = QLabel(
             '只需三步，完成第一次批量处理：\n'
-            '① 选功能 — 按 Ctrl+K 随时呼出全局命令面板，或在首页点击卡片/分类标签（Ctrl+F 搜索）\n'
-            '② 选文件 — 页面里点「添加文件 / 添加文件夹」，或把文件直接拖进窗口\n'
+            '1. 选功能 — 按 Ctrl+K 随时呼出全局命令面板，或在首页点击卡片/分类标签（Ctrl+F 搜索）\n'
+            '2. 选文件 — 页面里点「添加文件 / 添加文件夹」，或把文件直接拖进窗口\n'
             '    · 「展开文件清单」可预览将处理的文件；扩展名/大小/日期可过滤\n'
-            '③ 点执行 — 参数区只显示当前操作需要的参数，每个操作都有白话说明；\n'
+            '3. 点执行 — 参数区只显示当前操作需要的参数，每个操作都有白话说明；\n'
             '    · 执行前说明条会告诉你：结果输出到哪 / 是否修改原文件\n'
             '    · 可先点「预览处理结果」核对后直接点「确认并开始处理」，或按 Ctrl+Enter 快速开始\n'
             '    · 处理中底部实时显示进度、速度与预计剩余时间；结果区支持按全部/成功/失败/跳过筛选\n\n'
@@ -1502,8 +1502,8 @@ class HelpPage(QWidget):
             '  · 重命名可在「任务台账」里撤销\n\n'
             '效率技巧:\n'
             '  · 顶栏支持 Ctrl+K 命令面板、直达「AI 工作台」/「统一替换」、管理备份、收起侧栏与切换亮/暗主题\n'
-            '  · 首页点击卡片「收藏」或右键任一功能可加入收藏\n'
-            '  · 「方案 ▾」把当前参数存为命名方案，下次一键载入\n'
+            '  · 首页点击卡片收藏星标或右键任一功能可加入收藏\n'
+            '  · 点击「方案」菜单可把当前参数存为命名方案，下次一键载入\n'
             '  · 「任务流水线」把多步操作串成链自动执行（可保存命名方案）')
         steps.setWordWrap(True)
         steps.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
@@ -1540,11 +1540,11 @@ class HelpPage(QWidget):
             'A: 选「输出目录」则原文件不动；就地修改自动保存到原文件旁“备份”文件夹；'
             '重命名/删除可撤销或从回收备份区恢复。\n\n'
             'Q: 扫描件 PDF 或图片能识别文字吗？\n'
-            'A: 能。v4.0 内置本地离线 OCR 引擎，在「格式转换」里选「扫描 PDF → Word / TXT (离线 OCR)」或「图片 → Word / TXT (离线 OCR)」即可纯本地识别。\n\n'
+            'A: 能。工具箱内置 RapidOCR 本地离线识别引擎，在「格式转换」里选「扫描 PDF 转 Word / TXT (离线 OCR)」或「图片转 Word / TXT (离线 OCR)」即可纯本地识别。\n\n'
             'Q: 支持 .doc/.xls/.ppt 老格式吗？\n'
             'A: 请先在 Office 中另存为 .docx/.xlsx/.pptx。\n\n'
             'Q: 参数每次都要重填吗？\n'
-            'A: 不用。执行过的参数自动记忆；也可用「方案 ▾」保存为命名方案随时载入。')
+            'A: 不用。执行过的参数自动记忆；也可用「方案」菜单保存为命名方案随时载入。')
         faql.setWordWrap(True)
         faql.setStyleSheet(f'font-size:{self.main.theme.px(13)}px;')
         fv.addWidget(faql)
@@ -1688,7 +1688,7 @@ class OfficeTemplatesPage(QWidget):
         except Exception as e:
             QMessageBox.warning(self, self.main.APP_NAME, '生成失败: ' + str(e))
             return
-        self.status.setText(f'✔ 已生成: {tpl_path}\n✔ 示例数据: {data_path}')
+        self.status.setText(f'已生成模板：{tpl_path}\n已生成示例数据：{data_path}')
         tidx = page_index(self.main._page_defs, '模板批量生成')
         if tidx < 0:
             self.main.show_status('模板已生成, 但未找到「模板批量生成」页')

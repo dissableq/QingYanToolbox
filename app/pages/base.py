@@ -231,10 +231,12 @@ class FunctionPage(QWidget):
         btn_row = WrapRow()
         self.preview_btn = QPushButton('预览处理结果')
         self.preview_btn.setObjectName(self.kind + '_preview')
+        self.preview_btn.setIcon(icons.get_icon('search', 15, th.MUTED))
         self.preview_btn.clicked.connect(self.do_preview)
         self.run_btn = QPushButton('开始处理')
         self.run_btn.setObjectName(self.kind + '_run')
         self.run_btn.setProperty('accent', True)
+        self.run_btn.setIcon(icons.get_icon('play', 15, '#FFFFFF'))
         self.run_btn.clicked.connect(self.do_run)
         self.cancel_btn = QPushButton('取消任务')
         self.cancel_btn.setObjectName(self.kind + '_cancel')
@@ -321,27 +323,34 @@ class FunctionPage(QWidget):
         self.result_banner.setProperty('tone', 'ok')
         bl = QHBoxLayout(self.result_banner)
         bl.setContentsMargins(12, 8, 12, 8)
+        bl.setSpacing(8)
+        self.banner_icon_lbl = QLabel()
+        self.banner_icon_lbl.setFixedSize(18, 18)
+        bl.addWidget(self.banner_icon_lbl)
         self.banner_label = QLabel('')
         self.banner_label.setWordWrap(True)
         self.banner_label.setProperty('role', 'section')
         bl.addWidget(self.banner_label, 1)
         self.banner_open_btn = QPushButton('打开输出目录')
+        self.banner_open_btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
         self.banner_open_btn.setCursor(Qt.PointingHandCursor)
         self.banner_open_btn.clicked.connect(self._banner_open)
         bl.addWidget(self.banner_open_btn)
         self.banner_undo_btn = QPushButton('撤销本次操作')
+        self.banner_undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
         self.banner_undo_btn.setCursor(Qt.PointingHandCursor)
         self.banner_undo_btn.setToolTip(
             '把本次任务改动过的文件恢复到执行前的状态')
         self.banner_undo_btn.clicked.connect(self._banner_undo)
         bl.addWidget(self.banner_undo_btn)
-        banner_close = QPushButton('✕')
+        banner_close = QPushButton('')
+        banner_close.setIcon(icons.get_icon('close', 14, th.MUTED))
         banner_close.setAccessibleName('关闭结果提示')
         banner_close.setObjectName(self.kind + '_dismissResult')
         banner_close.setProperty('compact', True)
-        banner_close.setStyleSheet('padding:0;')
+        banner_close.setStyleSheet('padding:0;border:none;background:transparent;')
         banner_close.setFlat(True)
-        banner_close.setFixedWidth(28)
+        banner_close.setFixedSize(26, 26)
         banner_close.clicked.connect(lambda: self.result_banner.hide())
         bl.addWidget(banner_close)
         self.result_banner.hide()
@@ -736,7 +745,7 @@ class FunctionPage(QWidget):
         combo = self._op_widget()
         operation = combo.currentText() if combo is not None else ''
         if n == 0:
-            parts.append('① 先在上方选择要处理的文件或文件夹（支持直接拖入窗口）')
+            parts.append('先在上方选择要处理的文件或文件夹（支持直接拖入窗口）')
             tone = 'muted'
         elif self.kind == 'rename' or (self.kind == 'files' and any(
                 word in operation for word in ('删除', '清理', '分类', '修改时间'))):
@@ -750,7 +759,7 @@ class FunctionPage(QWidget):
         elif getattr(self, 'MODIFIES_SOURCE', True) is False:
             # 转换/打印/只读查询类操作从不改动原文件, 说成"直接修改原文件"
             # 会让用户以为有风险而不敢点, 或反过来以为有备份而放心乱点。
-            parts.append(f'✔ 将处理 {n} 个文件，原文件保持不动')
+            parts.append(f'将处理 {n} 个文件，原文件保持不动')
             tone = 'ok'
         else:
             out_dir = ''
@@ -758,11 +767,11 @@ class FunctionPage(QWidget):
             if isinstance(w, QLineEdit):
                 out_dir = w.text().strip()
             if out_dir:
-                parts.append(f'✔ 将处理 {n} 个文件，结果输出到：{out_dir}（原文件保持不动）')
+                parts.append(f'将处理 {n} 个文件，结果输出到：{out_dir}（原文件保持不动）')
                 tone = 'ok'
             else:
-                parts.append(f'⚠ 将直接修改 {n} 个原文件 — 原文件会自动备份到“备份”文件夹，'
-                             '可在保留备份时恢复。若想保留原文件，请先在下方'
+                parts.append(f'提醒：将直接修改 {n} 个原文件（已自动备份到“备份”文件夹，'
+                             '可在保留备份时恢复）。若想保留原文件，请先在下方'
                              '「输出目录」选择新位置')
                 tone = 'warn'
         missing = []
@@ -1179,18 +1188,21 @@ class FunctionPage(QWidget):
         th = self.main.theme
         row = self.result_table.rowCount()
         self.result_table.insertRow(row)
-        dot = '●' if r.status == 'ok' else ('●' if r.status == 'fail' else '○')
         label = {'ok': '成功', 'fail': '失败', 'skipped': '跳过'}.get(
             r.status, r.status)
-        s_item = QTableWidgetItem(dot + ' ' + label)
+        s_item = QTableWidgetItem(label)
         s_item.setData(Qt.UserRole, r.status)
-        color = QColor(th.OKC)
+        color_hex = th.OKC
+        icon_name = 'status_ok'
         if r.status == 'fail':
-            color = QColor(th.FAILC)
+            color_hex = th.FAILC
+            icon_name = 'status_fail'
         elif r.status == 'skipped':
             # 跳过与成功用同一强调色时, 批量扫结果很容易漏看
-            color = QColor(th.MUTED)
-        s_item.setForeground(color)
+            color_hex = th.MUTED
+            icon_name = 'status_skip'
+        s_item.setIcon(icons.get_icon(icon_name, 14, color_hex))
+        s_item.setForeground(QColor(color_hex))
         detail = r.detail or ''
         if r.output:
             detail = (detail + '  → ' + r.output).strip(' →')
@@ -1257,14 +1269,19 @@ class FunctionPage(QWidget):
         self._banner_undo_actions = list(self.worker.undo_actions) \
             if self.worker is not None else []
         # 全部失败时不能还打勾说"任务完成", 否则用户扫一眼就走, 以为成了
+        th = self.main.theme
         if ok == 0 and fail > 0:
+            self.banner_icon_lbl.setPixmap(
+                icons.get_icon_pixmap('status_fail', 18, th.FAILC))
             self.banner_label.setText(
-                f'✘ 全部失败 — {fail} 个文件都没处理成功'
+                f'全部失败 — {fail} 个文件都没处理成功'
                 '（看下方结果表的原因列）')
             self.result_banner.setProperty('tone', 'fail')
         else:
+            self.banner_icon_lbl.setPixmap(
+                icons.get_icon_pixmap('status_ok', 18, th.OKC))
             self.banner_label.setText(
-                f'✔ 任务完成 — 成功 {ok} 个'
+                f'任务完成 — 成功 {ok} 个'
                 + (f'，失败 {fail} 个（可点击上方「失败」筛选定位）' if fail else '')
                 + (f'，跳过 {skip} 个' if skip else ''))
             self.result_banner.setProperty('tone', 'ok')
@@ -1276,6 +1293,8 @@ class FunctionPage(QWidget):
 
     def on_cancelled(self):
         self.on_finished(self.worker.results, '')
+        self.banner_icon_lbl.setPixmap(
+            icons.get_icon_pixmap('status_warn', 18, self.main.theme.WARNC))
         self.banner_label.setText('任务已取消 · 已完成的结果和撤销记录已保留')
         self.main.show_status('任务已取消')
 

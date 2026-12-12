@@ -11,21 +11,21 @@ import os
 import sys
 import traceback
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                               QListWidget, QListWidgetItem, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton,
                                QStackedWidget, QStyle, QStyleFactory,
                                QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
-from app import icons
+from app import icons, motion
 from app.theme import Theme
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.0.0'
+APP_VERSION = '5.1.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -67,23 +67,25 @@ class NavGroupDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.State_MouseOver)
 
         if self.collapsed:
-            r = option.rect.adjusted(4, 2, -4, -2)
+            r = option.rect.adjusted(5, 2, -5, -2)
             if selected:
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(self.accent_soft))
-                painter.drawRoundedRect(r, 8, 8)
+                painter.drawRoundedRect(r, 10, 10)
                 painter.setBrush(QColor(self.accent))
-                painter.drawRoundedRect(r.left() + 1, r.center().y() - 9, 3, 18, 1.5, 1.5)
+                painter.drawRoundedRect(r.left() + 2, r.center().y() - 9, 3, 18, 1.5, 1.5)
             elif hovered:
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(self.hover_bg))
-                painter.drawRoundedRect(r, 8, 8)
+                painter.drawRoundedRect(r, 10, 10)
             icon = index.data(Qt.DecorationRole)
             if isinstance(icon, QIcon) and not icon.isNull():
                 pm = icon.pixmap(20, 20)
-                x = r.left() + (r.width() - pm.width()) // 2
-                y = r.top() + (r.height() - pm.height()) // 2
-                painter.drawPixmap(x, y, pm)
+                lw = pm.width() / max(1.0, pm.devicePixelRatio())
+                lh = pm.height() / max(1.0, pm.devicePixelRatio())
+                x = r.left() + (r.width() - lw) / 2.0
+                y = r.top() + (r.height() - lh) / 2.0
+                painter.drawPixmap(QPointF(x, y), pm)
             painter.restore()
             return
 
@@ -102,22 +104,23 @@ class NavGroupDelegate(QStyledItemDelegate):
             painter.setPen(QColor(self.muted))
             painter.drawText(top_rect.adjusted(10, 6, -8, 0), Qt.AlignLeft | Qt.AlignVCenter, title)
 
-        r = option.rect.adjusted(2, band + 1, -2, -1)
+        r = option.rect.adjusted(3, band + 1, -3, -1)
         if selected:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(self.accent_soft))
-            painter.drawRoundedRect(r, 8, 8)
+            painter.drawRoundedRect(r, 10, 10)
             painter.setBrush(QColor(self.accent))
-            painter.drawRoundedRect(r.left() + 2, r.center().y() - 9, 3, 18, 1.5, 1.5)
+            painter.drawRoundedRect(r.left() + 3, r.center().y() - 9, 3, 18, 1.5, 1.5)
         elif hovered:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(self.hover_bg))
-            painter.drawRoundedRect(r, 8, 8)
+            painter.drawRoundedRect(r, 10, 10)
 
         icon = index.data(Qt.DecorationRole)
         if isinstance(icon, QIcon) and not icon.isNull():
             pm = icon.pixmap(18, 18)
-            painter.drawPixmap(r.left() + 12, r.center().y() - pm.height() // 2, pm)
+            lh = pm.height() / max(1.0, pm.devicePixelRatio())
+            painter.drawPixmap(QPointF(r.left() + 13, r.center().y() - lh / 2.0), pm)
 
         tfont = QFont(option.font)
         tfont.setWeight(QFont.DemiBold if selected else QFont.Normal)
@@ -181,12 +184,12 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
-        # ------------------------------------------------------------- 头部（52px 轻盈顶栏）
+        # ------------------------------------------------------------- 头部（56px 轻盈顶栏）
         header = QFrame()
         header.setObjectName("appHeader")
-        header.setFixedHeight(52)
+        header.setFixedHeight(56)
         hv = QHBoxLayout(header)
-        hv.setContentsMargins(12, 8, 16, 8)
+        hv.setContentsMargins(14, 10, 18, 10)
         hv.setSpacing(10)
         self.sidebar_toggle_btn = QPushButton('')
         self.sidebar_toggle_btn.setObjectName('sidebarToggleBtn')
@@ -204,7 +207,7 @@ class MainWindow(QMainWindow):
         hv.addStretch(1)
         self.header_search_btn = QPushButton('搜索全部工具、页面或命令…   Ctrl+K')
         self.header_search_btn.setObjectName('headerSearchBtn')
-        self.header_search_btn.setMinimumWidth(340)
+        self.header_search_btn.setMinimumWidth(360)
         self.header_search_btn.setCursor(Qt.PointingHandCursor)
         self.header_search_btn.setToolTip('打开全局命令面板 (Ctrl+K)')
         self.header_search_btn.clicked.connect(self.open_command_palette)
@@ -215,6 +218,7 @@ class MainWindow(QMainWindow):
         backup_button.setProperty('headerBtn', True)
         backup_button.setCursor(Qt.PointingHandCursor)
         backup_button.clicked.connect(self.manage_backups)
+        self.backup_button = backup_button
         hv.addWidget(backup_button)
         self.theme_toggle_btn = QPushButton('')
         self.theme_toggle_btn.setObjectName('themeToggleBtn')
@@ -234,37 +238,42 @@ class MainWindow(QMainWindow):
         rail.setFixedWidth(224)
         self._sidebar_rail = rail
         rv = QVBoxLayout(rail)
-        rv.setContentsMargins(6, 10, 4, 8)
-        rv.setSpacing(6)
+        rv.setContentsMargins(6, 12, 4, 8)
+        rv.setSpacing(8)
 
         self._pinned_box = QWidget()
         pv = QVBoxLayout(self._pinned_box)
         pv.setContentsMargins(2, 0, 2, 2)
-        pv.setSpacing(2)
-        self._pinned_header = QLabel('常用直达')
+        pv.setSpacing(6)
+        self._pinned_header = QLabel('快捷工坊')
         self._pinned_header.setProperty('role', 'navHeader')
         pv.addWidget(self._pinned_header)
+        dock_grid = QGridLayout()
+        dock_grid.setContentsMargins(2, 0, 2, 0)
+        dock_grid.setSpacing(6)
         self._pinned_defs = (
-            (0, '首页', 'home'),
             (22, 'AI 工作台', 'ai'),
             (18, '统一替换', 'unified'),
             (10, '格式转换', 'convert'),
+            (17, '流水线', 'pipeline'),
         )
         self._pinned_btns: dict[int, QPushButton] = {}
-        for p_idx, p_label, p_icon in self._pinned_defs:
+        for i, (p_idx, p_label, p_icon) in enumerate(self._pinned_defs):
             pb = QPushButton(p_label)
             pb.setObjectName(f'pinnedNav_{p_idx}')
-            pb.setProperty('pinnedNav', True)
+            pb.setProperty('quickDock', True)
             pb.setCheckable(True)
             pb.setCursor(Qt.PointingHandCursor)
             pb.setToolTip(p_label)
             pb.clicked.connect(lambda _=False, target=p_idx: self.goto_page(target))
-            pv.addWidget(pb)
+            dock_grid.addWidget(pb, i // 2, i % 2)
             self._pinned_btns[p_idx] = pb
+        pv.addLayout(dock_grid)
         rv.addWidget(self._pinned_box)
 
         sdiv = QFrame()
         sdiv.setObjectName('sidebarDivider')
+        self._sidebar_divider = sdiv
         rv.addWidget(sdiv)
 
         self.nav = QListWidget()
@@ -418,18 +427,13 @@ class MainWindow(QMainWindow):
         self._sidebar_collapsed = bool(collapsed)
         if hasattr(self, '_nav_delegate'):
             self._nav_delegate.collapsed = self._sidebar_collapsed
+        if hasattr(self, '_pinned_box'):
+            self._pinned_box.setVisible(not self._sidebar_collapsed)
+        if hasattr(self, '_sidebar_divider'):
+            self._sidebar_divider.setVisible(not self._sidebar_collapsed)
         if hasattr(self, '_sidebar_rail'):
-            self._sidebar_rail.setFixedWidth(64 if self._sidebar_collapsed else 224)
-        if hasattr(self, '_pinned_header'):
-            self._pinned_header.setVisible(not self._sidebar_collapsed)
-        for p_idx, p_label, _p_icon in getattr(self, '_pinned_defs', ()):
-            btn = self._pinned_btns.get(p_idx)
-            if btn is not None:
-                btn.setText('' if self._sidebar_collapsed else p_label)
-                btn.setProperty('collapsed', self._sidebar_collapsed)
-                from app.design import repolish
-                repolish(btn)
-        self.nav.setFixedWidth(64 if self._sidebar_collapsed else 216)
+            motion.animate_fixed_width(self._sidebar_rail, 64 if self._sidebar_collapsed else 224)
+        motion.animate_fixed_width(self.nav, 64 if self._sidebar_collapsed else 216)
         self.nav.setProperty('collapsed', self._sidebar_collapsed)
         from app.design import repolish
         repolish(self.nav)
@@ -456,7 +460,7 @@ class MainWindow(QMainWindow):
             btn = self._pinned_btns.get(p_idx)
             if btn is not None:
                 color = th.ACCENT_BRIGHT if cur == p_idx else th.MUTED
-                btn.setIcon(icons.get_icon(icon_name, 18, color))
+                btn.setIcon(icons.get_icon(icon_name, 15, color))
 
     def _refresh_header_icons(self):
         ink = self.theme.INK
@@ -467,6 +471,8 @@ class MainWindow(QMainWindow):
             self.logo_btn.setIcon(icons.get_icon('brand', 20, self.theme.ACCENT_BRIGHT))
         if hasattr(self, 'header_search_btn'):
             self.header_search_btn.setIcon(icons.get_icon('search', 15, muted))
+        if hasattr(self, 'backup_button'):
+            self.backup_button.setIcon(icons.get_icon('backup', 15, muted))
         if hasattr(self, 'theme_toggle_btn'):
             dark = self.theme.mode == 'dark'
             self.theme_toggle_btn.setIcon(
@@ -684,7 +690,7 @@ class MainWindow(QMainWindow):
             lambda: (dlg.accept(),
                      self.goto_page(self.page_index_by_title.get('帮助中心', 0))))
         brow.addWidget(helpb)
-        startb = QPushButton('开始使用 →')
+        startb = QPushButton('开始使用')
         startb.setProperty('accent', True)
         startb.setStyleSheet(
             f'background:{self.theme.ACCENT};color:white;padding:8px 26px;'
@@ -695,14 +701,17 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _on_nav_changed(self, idx: int):
-        """切换左侧导航: 切页 + 更新图标与常用高亮 + 按需刷新台账。"""
+        """切换左侧导航: 切页 + 柔和淡入 + 更新图标与常用高亮 + 按需刷新台账。"""
         from app.design import update_nav_icons
         self._sync_pinned_nav(idx)
         update_nav_icons(self)
+        prev_idx = self.stack.currentIndex()
         self.stack.setCurrentIndex(idx)
         if idx < 0 or idx >= len(self.pages):
             return
         page = self.pages[idx]
+        if prev_idx != idx and self.isVisible():
+            motion.fade_in(page, duration=155, start_opacity=0.45)
         if getattr(page, 'title', '') == '任务台账' and self.records_dirty:
             try:
                 page.refresh()
