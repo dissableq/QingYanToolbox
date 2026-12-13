@@ -2,7 +2,7 @@
 """青雁批量工具箱 v3 — 安装包制作驱动。
 
 流程:
-1) 用 PyInstaller 把 dist 产物打成 exe(见 QingYanToolboxV3.spec)
+1) 用 PyInstaller 把 dist 产物打成 exe(见 青雁批量工具箱.spec)
 2) 把该目录打成 payload.zip, base64 编码后内嵌进安装器
 3) 用 PyInstaller 把 installer_entry.py 打成单文件 安装包.exe
 

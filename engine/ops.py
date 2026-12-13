@@ -48,10 +48,6 @@ def default_trash_dir() -> str:
     return d
 
 
-def _now_stamp() -> str:
-    return datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-
-
 def _uniq_path(p: str) -> str:
     """输出文件名冲突时追加 (1)(2), 避免静默覆盖已有文件。"""
     if not os.path.exists(p):
@@ -443,19 +439,6 @@ CLEANUP_PATTERNS = (
     '\\s*[(（]\\d+[)）]\\s*$',
     '\\s*[-_ ]?\\d+\\s*$',
 )
-
-
-def _safe_new_name(dirpath: str, old: str, new: str) -> str:
-    """避免与现有文件冲突; 冲突时追加序号。"""
-    candidate = os.path.join(dirpath, new)
-    if old and os.path.abspath(candidate) == os.path.abspath(old):
-        return candidate
-    i = 1
-    base, ext = os.path.splitext(new)
-    while os.path.exists(candidate):
-        candidate = os.path.join(dirpath, f'{base}_{i}{ext}')
-        i += 1
-    return candidate
 
 
 def build_rename_plan(files: list, options: dict) -> list:
@@ -1328,67 +1311,6 @@ def process_fileops(path: str, options: dict) -> FileResult:
     return FileResult(path, 'fail', '未知文件操作 ' + str(op))
 
 
-# ------------------------------------------------------------ 文档转换
-def process_doc(path: str, options: dict) -> FileResult:
-    import docx
-
-    ext = os.path.splitext(path)[1].lower()
-    target = options.get('target', 'docx')
-    out_dir = options.get('out_dir')
-    base = os.path.splitext(os.path.basename(path))[0]
-    target_dir = out_dir or os.path.dirname(path)
-    os.makedirs(target_dir, exist_ok=True)
-
-    if target == 'docx':
-        out = os.path.join(target_dir, base + '.docx')
-        if ext == '.docx':
-            return FileResult(path, 'skipped', '已是 docx')
-        if ext in ('.txt', '.md', '.log'):
-            enc = options.get('encoding', 'utf-8')
-            with open(path, 'r', encoding=enc, errors='replace') as fh:
-                text = fh.read()
-            d = docx.Document()
-            for para in text.splitlines():
-                d.add_paragraph(para)
-            d.save(out)
-            return FileResult(path, 'ok', 'txt 转 docx', out)
-        if ext == '.csv':
-            with open(path, 'r', encoding='utf-8-sig', errors='replace', newline='') as fh:
-                rows = list(csv.reader(fh, delimiter='\t'))
-            d = docx.Document()
-            for row in rows:
-                d.add_paragraph('\t'.join(row))
-            d.save(out)
-            return FileResult(path, 'ok', 'csv 转 docx(文本表)', out)
-        if ext in ('.html', '.htm'):
-            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-                text = html_to_text(fh.read())
-            d = docx.Document()
-            for para in text.splitlines():
-                d.add_paragraph(para)
-            d.save(out)
-            return FileResult(path, 'ok', 'html 转 docx', out)
-        return FileResult(path, 'skipped', f'暂不支持 {ext} → docx')
-
-    if target == 'txt':
-        out = os.path.join(target_dir, base + '.txt')
-        if ext == '.docx':
-            d = docx.Document(path)
-            text = '\n'.join(p.text for p in d.paragraphs)
-            with open(out, 'w', encoding='utf-8', newline='') as fh:
-                fh.write(text)
-            return FileResult(path, 'ok', 'docx 转 txt', out)
-        if ext in ('.html', '.htm'):
-            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-                text = html_to_text(fh.read())
-            with open(out, 'w', encoding='utf-8', newline='') as fh:
-                fh.write(text)
-            return FileResult(path, 'ok', 'html 转 txt', out)
-        return FileResult(path, 'skipped', f'暂不支持 {ext} → txt')
-
-    return FileResult(path, 'fail', '未知目标格式 ' + str(target))
-
-
 # ------------------------------------------------------------ zip 处理
 def process_zip(path: str, options: dict) -> FileResult:
     ext = os.path.splitext(path)[1].lower()
@@ -1458,52 +1380,6 @@ def file_hasher(path: str, options: dict) -> FileResult:
     ok = len(rows) - fails
     detail = f'已计算 {ok} 个文件的 {alg.upper()}，{fails} 个失败'
     return FileResult(path, 'ok', detail, csv_path)
-
-
-def file_lister(path: str, options: dict) -> FileResult:
-    """A2 目录清单: 递归文件列表 → Excel/CSV/TXT。"""
-    fmt = options.get('fmt', 'xlsx')
-    out_dir = options.get('out_dir') or (os.path.dirname(path) if os.path.isfile(path) else path)
-    os.makedirs(out_dir, exist_ok=True)
-    root = path if os.path.isdir(path) else os.path.dirname(path)
-    rows = []
-    for dirpath, _dirs, files in walk_sources(root):
-        for fn in sorted(files):
-            fp = os.path.join(dirpath, fn)
-            try:
-                st = os.stat(fp)
-                size = st.st_size
-                mtime = time.strftime('%Y-%m-%d %H:%M:%S',
-                                      time.localtime(st.st_mtime))
-            except OSError:
-                size, mtime = 0, ''
-            ext = os.path.splitext(fn)[1].lstrip('.').upper() or '—'
-            rows.append((os.path.relpath(fp, root), fn, size, mtime, ext))
-    stamp = time.strftime('%Y%m%d_%H%M%S')
-    out_path = os.path.join(out_dir, '文件清单_' + stamp + '.' + fmt)
-    try:
-        if fmt == 'xlsx':
-            import openpyxl
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = '文件清单'
-            ws.append(('相对路径', '文件名', '大小(字节)', '修改时间', '类型'))
-            for row in rows:
-                ws.append(list(row))
-            wb.save(out_path)
-        elif fmt == 'csv':
-            with open(out_path, 'w', encoding='utf-8-sig', newline='') as fh:
-                w = csv.writer(fh)
-                w.writerow(('相对路径', '文件名', '大小(字节)', '修改时间', '类型'))
-                w.writerows(rows)
-        else:
-            with open(out_path, 'w', encoding='utf-8') as fh:
-                fh.write('相对路径\t文件名\t大小(字节)\t修改时间\t类型\n')
-                for r in rows:
-                    fh.write('\t'.join(str(x) for x in r) + '\n')
-    except Exception as e:
-        return FileResult(path, 'fail', '清单生成失败: ' + str(e))
-    return FileResult(path, 'ok', f'已列出 {len(rows)} 个文件 → {out_path}', out_path)
 
 
 def text_stats(path: str, options: dict) -> FileResult:

@@ -16,15 +16,6 @@ _MEDALLION_CACHE: dict = {}
 _DEFAULT_COLOR = '#141C1B'
 
 
-def set_default_color(color: str) -> None:
-    """主题切换时更新默认前景色并清空缓存。"""
-    global _DEFAULT_COLOR
-    if _DEFAULT_COLOR != color:
-        _DEFAULT_COLOR = color
-        _CACHE.clear()
-        _MEDALLION_CACHE.clear()
-
-
 def _pen(color: str, width: float = 1.75) -> QPen:
     pen = QPen(QColor(color))
     pen.setWidthF(width)

@@ -4,8 +4,8 @@ import json
 from PySide6.QtCore import QThread, Signal, QEvent, Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QCheckBox, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox,
-    QGroupBox, QFrame, QSplitter)
-from app import icons, motion
+    QFrame, QSplitter)
+from app import icons
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from engine import unified_replace as engine

@@ -19,8 +19,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QLabel, QLineEdit,
-                               QPushButton)
+from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel
 
 from app.pages.base import FunctionPage
 

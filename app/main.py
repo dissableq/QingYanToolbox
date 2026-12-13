@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton,
                                QStackedWidget, QStyle, QStyleFactory,
-                               QStyledItemDelegate, QStyleOptionViewItem,
+                               QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
 from app import icons, motion, win32_dwm

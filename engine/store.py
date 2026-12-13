@@ -475,18 +475,3 @@ class ParamStore:
     def set_max_workers(self, n: int) -> None:
         val = max(1, min(8, int(n)))
         self.save_ui({'max_workers': val})
-
-
-def is_first_run() -> bool:
-    """首次启动检测: flags/first_run.json 不存在即视为首次。"""
-    flags = os.path.join(data_dir(), 'flags')
-    marker = os.path.join(flags, 'first_run.json')
-    if os.path.exists(marker):
-        return False
-    os.makedirs(flags, exist_ok=True)
-    try:
-        with open(marker, 'w', encoding='utf-8') as fh:
-            json.dump({'first_seen': datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, fh)
-    except Exception:
-        pass
-    return True

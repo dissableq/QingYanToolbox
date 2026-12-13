@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QLabel,
-                               QLineEdit, QPushButton, QSpinBox)
+                               QPushButton, QSpinBox)
 
 from app.pages.base import FunctionPage
 

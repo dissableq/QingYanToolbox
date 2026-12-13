@@ -722,21 +722,6 @@ WD_HL_CSS = {
 }
 
 
-def _fmt_run(text: str, bold, italic, strike) -> str:
-    """Word run → HTML 片段(保留粗体/斜体/删除线, 先转义)。"""
-    from html import escape
-    t = escape(text or '')
-    if not t:
-        return ''
-    if strike:
-        t = f'<del>{t}</del>'
-    if bold:
-        t = f'<strong>{t}</strong>'
-    if italic:
-        t = f'<em>{t}</em>'
-    return t
-
-
 def _runs_md(runs, base_pt=None) -> str:
     """Word run 序列 → Markdown 行内文本。
 

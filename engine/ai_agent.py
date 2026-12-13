@@ -346,17 +346,6 @@ def _rewrite_files_with_ai(files: list, config: dict, instruction: str, out_dir:
     return results
 
 
-def _copy_for_safe_inplace_edit(src_files: list, out_dir: str, subdir: str = '_副本处理') -> list[str]:
-    base = os.path.join(out_dir, subdir)
-    os.makedirs(base, exist_ok=True)
-    copied = []
-    for p in src_files:
-        dst = _uniq_path(os.path.join(base, os.path.basename(p)))
-        shutil.copy2(p, dst)
-        copied.append(dst)
-    return copied
-
-
 def _collect_result_outputs(res_list: list) -> list[str]:
     out = []
     for r in res_list:

@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout,
                                QStyleOptionButton, QVBoxLayout, QWidget)
 
 from app import icons, motion, search_utils
-from app.design import repolish
 from app.home_registry import COMMON_ENTRIES
 from app.layouts import WrapRow
 from app.theme import _mix

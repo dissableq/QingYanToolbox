@@ -7,13 +7,13 @@ import re
 
 from PySide6.QtCore import QEvent, Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
-                               QGridLayout, QGroupBox, QHBoxLayout,
+                               QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from app import icons, motion
+from app import icons
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from app.preview_drawer import FilePreviewDrawer
