@@ -306,23 +306,19 @@ def pptx_compress(path: str, options: dict) -> FileResult:
         return FileResult(path, 'fail', '文件已损坏或不是有效的 pptx')
     so = os.path.getsize(path)      # 必须在覆盖前取
     out, undo = _out(path, options, '_c')
-    tmp_out = out + '.tmpzip'
-    try:
+
+    def _save(tmp_out: str) -> None:
         with zipfile.ZipFile(path) as zin, \
                 zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
                                 compresslevel=9) as zout:
             for item in zin.namelist():
                 zout.writestr(item, zin.read(item))
-        shutil.move(tmp_out, out)
+
+    try:
+        atomic_save(_save, out)
     except (zipfile.BadZipFile, OSError) as e:
         return FileResult(path, 'fail', '压缩失败: ' + str(e)[:100],
                           undo=_drop_bak(undo))
-    finally:
-        if os.path.exists(tmp_out):
-            try:
-                os.remove(tmp_out)
-            except OSError:
-                pass
     sn = os.path.getsize(out)
     pct = (so - sn) / so * 100 if so else 0
     return FileResult(path, 'ok',

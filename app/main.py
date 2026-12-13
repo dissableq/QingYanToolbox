@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.6.0'
+APP_VERSION = '5.7.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -912,24 +912,54 @@ def _acquire_single_instance():
 
 # ---------------------------------------------------------------- 日志/兜底
 def _setup_logging():
+    import logging
+    import logging.handlers
     from PySide6.QtCore import qInstallMessageHandler, QtMsgType
+
     log_dir = os.path.join(data_dir(), 'logs')
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, 'app.log')
 
-    def handler(msg_type, ctx, message):
-        level = {QtMsgType.QtDebugMsg: 'DEBUG',
-                 QtMsgType.QtInfoMsg: 'INFO',
-                 QtMsgType.QtWarningMsg: 'WARN',
-                 QtMsgType.QtCriticalMsg: 'ERROR',
-                 QtMsgType.QtFatalMsg: 'FATAL'}.get(msg_type, 'INFO')
+    root_log = logging.getLogger('qingyan')
+    root_log.setLevel(logging.INFO)
+    norm_target = os.path.normcase(os.path.abspath(log_path))
+    has_handler = False
+    for h in list(root_log.handlers):
+        if getattr(h, '_qy_file_handler', False):
+            if os.path.normcase(os.path.abspath(getattr(h, 'baseFilename', ''))) == norm_target:
+                has_handler = True
+            else:
+                root_log.removeHandler(h)
+                try:
+                    h.close()
+                except Exception:
+                    pass
+    if not has_handler:
         try:
-            with open(log_path, 'a', encoding='utf-8') as fh:
-                from datetime import datetime
-                ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                fh.write(f'[{ts}] [{level}] {message}\n')
-        except Exception:
+            fh = logging.handlers.RotatingFileHandler(
+                log_path,
+                maxBytes=2 * 1024 * 1024,
+                backupCount=3,
+                encoding='utf-8',
+                delay=True,
+            )
+            fh.setFormatter(logging.Formatter('[%(asctime)s] [%(levelname)s] %(name)s: %(message)s'))
+            fh._qy_file_handler = True
+            root_log.addHandler(fh)
+        except OSError:
             pass
+
+    qt_log = logging.getLogger('qingyan.qt')
+
+    def handler(msg_type, ctx, message):
+        lvl = {
+            QtMsgType.QtDebugMsg: logging.DEBUG,
+            QtMsgType.QtInfoMsg: logging.INFO,
+            QtMsgType.QtWarningMsg: logging.WARNING,
+            QtMsgType.QtCriticalMsg: logging.ERROR,
+            QtMsgType.QtFatalMsg: logging.CRITICAL,
+        }.get(msg_type, logging.INFO)
+        qt_log.log(lvl, '%s', message)
 
     qInstallMessageHandler(handler)
     return log_path

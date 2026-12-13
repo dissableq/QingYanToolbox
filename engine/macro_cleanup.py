@@ -4,7 +4,7 @@ import posixpath
 import zipfile
 from lxml import etree as ET
 from engine.core import FileResult
-from engine.safety import atomic_save
+from engine.safety import atomic_save, safe_xml_fromstring
 
 
 def remove_macros(path, options, family):
@@ -25,7 +25,7 @@ def remove_macros(path, options, family):
     }[family]
     for name, data in list(parts.items()):
         if name.endswith('.rels'):
-            tree = ET.fromstring(data)
+            tree = safe_xml_fromstring(data)
             base = name.split('/_rels/')[0] if '/_rels/' in name else ''
             for relation in list(tree):
                 target = relation.get('Target', '')
@@ -34,7 +34,7 @@ def remove_macros(path, options, family):
                     tree.remove(relation)
             parts[name] = ET.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
         elif name == '[Content_Types].xml':
-            tree = ET.fromstring(data)
+            tree = safe_xml_fromstring(data)
             for item in list(tree):
                 content_type = item.get('ContentType', '')
                 if item.get('PartName', '').lstrip('/') in removed or 'vbaproject' in content_type.lower():

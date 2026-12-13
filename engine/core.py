@@ -148,7 +148,7 @@ class BatchWorker(QThread):
                 _record(r, name)
 
         if workers <= 1:
-            if sys.platform == 'win32' and self.spec.kind == 'convert' and total >= 2:
+            if sys.platform == 'win32' and self.spec.kind in ('convert', 'print') and total >= 2:
                 from engine.convert_ops import ComOfficeSession
                 with ComOfficeSession():
                     _run_batch_seq()

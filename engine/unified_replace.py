@@ -7,7 +7,7 @@ import zipfile
 import uuid
 from lxml import etree as ET
 from engine.core import FileResult
-from engine.safety import atomic_save, backup_file, validate_filename, replace_text_nodes
+from engine.safety import atomic_save, backup_file, validate_filename, replace_text_nodes, safe_xml_fromstring
 from engine.store import data_dir, _atomic_write
 from engine import backups
 
@@ -64,7 +64,6 @@ def transformed(path, rules):
         return (bom+updated.encode(encoding,errors='strict') if updated!=body else None),hits
     if ext not in OFFICE_EXTS:return None,0
     changes={};count=0
-    parser=ET.XMLParser(resolve_entities=False,no_network=True)
     with zipfile.ZipFile(path) as z:
         if len(z.namelist())!=len(set(z.namelist())):raise ValueError('文档含重名内部部件，请先用 Office 另存修复')
         for info in z.infolist():
@@ -72,7 +71,7 @@ def transformed(path, rules):
             if not name.endswith('.xml'):continue
             family='word' if ext.startswith('.doc') else 'ppt' if ext.startswith('.ppt') else 'xl'
             if not name.startswith(family+'/'):continue
-            raw=z.read(info);tree=ET.fromstring(raw,parser);groups=[]
+            raw=z.read(info);tree=safe_xml_fromstring(raw);groups=[]
             if family in ('word','ppt'):
                 ns=W if family=='word' else A
                 paragraph_tag='{'+ns+'}p'

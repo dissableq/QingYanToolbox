@@ -7,25 +7,12 @@ import os
 
 from engine.core import FileResult
 from engine.ops_modules.common import _out
+from engine.safety import atomic_save, atomic_write_pdf, open_pdf_reader
 
 
 def _pdf_reader(path: str, options: dict):
-    """打开 PDF; 已加密时用 options['password'] 解锁。
-
-    pypdf 的 decrypt() 口令错误时不抛异常, 只返回 PasswordType.NOT_DECRYPTED,
-    必须显式判定, 否则 FileNotDecryptedError 会在访问 .pages 时逃逸。
-    """
-    from pypdf import PdfReader
-    reader = PdfReader(path)
-    if reader.is_encrypted:
-        try:
-            res = reader.decrypt(options.get('password') or '')
-        except Exception as e:
-            raise RuntimeError('PDF 解析失败: ' + str(e)) from e
-        # 只认 decrypt() 返回值: 口令正确时 is_encrypted 仍可能为 True
-        if not res:
-            raise RuntimeError('PDF 已加密且口令不对')
-    return reader
+    """打开 PDF; 已加密时用 options['password'] 解锁。"""
+    return open_pdf_reader(path, options.get('password') or '')
 
 
 def pdf_delete_blank_pages(path: str, options: dict) -> FileResult:
@@ -66,8 +53,7 @@ def pdf_delete_blank_pages(path: str, options: dict) -> FileResult:
         return FileResult(path, 'fail',
                           '所有页面均为空白, 已中止(会产生无效 PDF)')
     out, undo = _out(path, options, '_nob')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'删除空白页 {removed} 页', out, undo=undo)
 
 
@@ -107,8 +93,7 @@ def pdf_delete_pages(path: str, options: dict) -> FileResult:
         if i not in kill:
             w.add_page(pg)
     out, undo = _out(path, options, '_pages')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'删除 {len(kill)} 页', out, undo=undo)
 
 
@@ -164,8 +149,7 @@ def pdf_meta(path: str, options: dict) -> FileResult:
         w.add_metadata(meta)
         detail = '元数据已修改'
     out, undo = _out(path, options, '_meta')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', detail, out, undo=undo)
 
 
@@ -186,8 +170,7 @@ def pdf_compress(path: str, options: dict) -> FileResult:
         pass
     so = os.path.getsize(path)      # 必须在覆盖前取
     out, undo = _out(path, options, '_c')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     sn = os.path.getsize(out)
     pct = (so - sn) / so * 100 if so else 0
     return FileResult(path, 'ok',
@@ -213,8 +196,7 @@ def pdf_add_link(path: str, options: dict) -> FileResult:
         ann = Link(rect=(0, 0, float(box.width), float(box.height)), url=url)
         w.add_annotation(page_number=i, annotation=ann)
     out, undo = _out(path, options, '_link')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', '全页链接 ' + url, out, undo=undo)
 
 
@@ -246,8 +228,7 @@ def pdf_remove_links(path: str, options: dict) -> FileResult:
     if n == 0:
         return FileResult(path, 'skipped', '无链接注释')
     out, undo = _out(path, options, '_nolink')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'移除 {n} 个链接', out, undo=undo)
 
 
@@ -278,8 +259,7 @@ def pdf_crop(path: str, options: dict) -> FileResult:
         pg.cropbox = RectangleObject((x0, y0, x1, y1))
         w.add_page(pg)
     out, undo = _out(path, options, '_crop')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'四边裁剪 {l}/{t}/{r}/{b} pt', out, undo=undo)
 
 
@@ -307,8 +287,7 @@ def pdf_resize(path: str, options: dict) -> FileResult:
         pg.mediabox = RectangleObject((0, 0, tw, th))
         w.add_page(pg)
     out, undo = _out(path, options, '_' + target)
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', '统一为 ' + target, out, undo=undo)
 
 
@@ -322,13 +301,22 @@ def pdf_grayscale(path: str, options: dict) -> FileResult:
     out, undo = _out(path, options, '_gray')
     doc = fitz.open(path)
     ndoc = fitz.open()
-    for pg in doc:
-        pix = pg.get_pixmap(dpi=150, colorspace=fitz.csGRAY)
-        npg = ndoc.new_page(width=pg.rect.width, height=pg.rect.height)
-        npg.insert_image(npg.rect, pixmap=pix)
-    ndoc.save(out, garbage=3, deflate=True)
-    ndoc.close()
-    doc.close()
+    try:
+        for pg in doc:
+            pix = pg.get_pixmap(dpi=150, colorspace=fitz.csGRAY)
+            npg = ndoc.new_page(width=pg.rect.width, height=pg.rect.height)
+            npg.insert_image(npg.rect, pixmap=pix)
+        atomic_save(
+            lambda tmp: ndoc.save(tmp, garbage=3, deflate=True),
+            out,
+            close_handles=(doc, ndoc),
+        )
+    finally:
+        for handle in (ndoc, doc):
+            try:
+                handle.close()
+            except Exception:
+                pass
     return FileResult(path, 'ok', '已转灰度(150dpi 栅格化)', out, undo=undo)
 
 
@@ -358,8 +346,7 @@ def pdf_remove_header_footer(path: str, options: dict) -> FileResult:
                                       mb.right, mb.top - top))
         w.add_page(pg)
     out, undo = _out(path, options, '_hf')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'裁掉顶部{top:g}pt/底部{bottom:g}pt',
                       out, undo=undo)
 
@@ -405,6 +392,5 @@ def pdf_add_seal(path: str, options: dict) -> FileResult:
         pg.merge_page(overlay)
         w.add_page(pg)
     out, undo = _out(path, options, '_seal')
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f'骑缝章已加({total} 页)', out, undo=undo)

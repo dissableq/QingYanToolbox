@@ -9,13 +9,23 @@ import sys
 
 
 def parse_cli_args(argv: list[str] | None = None) -> dict:
-    """Parse CLI switches (--pipeline, --input, --out) and positional file/folder paths."""
+    """Parse CLI switches (--help, --version, --list-pipelines, --pipeline, --input, --out)."""
     parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('-h', '--help', action='store_true', dest='show_help')
+    parser.add_argument('-V', '--version', action='store_true', dest='show_version')
+    parser.add_argument('--list-pipelines', action='store_true', dest='list_pipelines')
     parser.add_argument('--pipeline', default='')
     parser.add_argument('--input', action='append', default=[])
     parser.add_argument('--out', default='')
     parser.add_argument('paths', nargs='*')
     ns, _unknown = parser.parse_known_args(list(argv or ()))
+
+    if ns.show_help:
+        return {'mode': 'help', 'pipeline': '', 'inputs': [], 'out_dir': '', 'paths': []}
+    if ns.show_version:
+        return {'mode': 'version', 'pipeline': '', 'inputs': [], 'out_dir': '', 'paths': []}
+    if ns.list_pipelines:
+        return {'mode': 'list_pipelines', 'pipeline': '', 'inputs': [], 'out_dir': '', 'paths': []}
 
     pipeline_name = str(ns.pipeline or '').strip()
     raw_inputs = [p for p in list(ns.input or []) if str(p).strip()]
@@ -37,6 +47,44 @@ def parse_cli_args(argv: list[str] | None = None) -> dict:
         'out_dir': str(ns.out or '').strip(),
         'paths': raw_inputs + raw_paths,
     }
+
+
+def run_info_command(parsed: dict) -> int:
+    """Handle --help, --version, and --list-pipelines commands cleanly on stdout."""
+    from app.main import APP_NAME, APP_VERSION
+
+    mode = (parsed or {}).get('mode')
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+    if mode == 'version':
+        print(f'{APP_NAME} v{APP_VERSION}')
+        return 0
+    if mode == 'list_pipelines':
+        from engine.store import ParamStore
+        pipes = ParamStore().load_pipelines()
+        items = [
+            {'name': name, 'steps': len(spec.get('steps') or []), 'time': spec.get('time', '')}
+            for name, spec in sorted(pipes.items())
+            if isinstance(spec, dict)
+        ]
+        print(json.dumps({'pipelines': items}, ensure_ascii=False))
+        return 0
+    if mode == 'help':
+        print(
+            f'{APP_NAME} v{APP_VERSION} — 命令行用法：\n'
+            '  青雁批量工具箱.exe [文件或文件夹...]                   启动界面并智能分诊传入文件\n'
+            '  青雁批量工具箱.exe --list-pipelines                  列出已保存的命名流水线方案\n'
+            '  青雁批量工具箱.exe --pipeline 方案名 --input 路径    无界面批量执行命名流水线\n'
+            '                     [--out 输出目录]\n'
+            '  青雁批量工具箱.exe --smoke                           运行打包环境组件自检\n'
+            '  青雁批量工具箱.exe --version / -V                    显示程序版本\n'
+            '  青雁批量工具箱.exe --help / -h                       显示本帮助说明'
+        )
+        return 0
+    return 2
 
 
 def run_headless_pipeline(pipeline_name: str, inputs: list[str],

@@ -444,23 +444,26 @@ check('Theme 语义色属性齐全', not missing, str(missing))
 
 # ============================================ 24. 首页操作名与页面 OPS 一致
 import ast
+import glob
 
 from app.home_registry import HOME_GROUPS
 
 
-def page_ops(fname, cls):
-    tree = ast.parse(open(fname, encoding='utf-8').read())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name == cls:
-            for b in node.body:
-                if isinstance(b, ast.Assign):
-                    for t in b.targets:
-                        if isinstance(t, ast.Name) and t.id == 'OPS':
-                            return ast.literal_eval(b.value)
+def page_ops(paths, cls):
+    files = [paths] if isinstance(paths, str) else list(paths)
+    for fname in files:
+        tree = ast.parse(open(fname, encoding='utf-8').read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == cls:
+                for b in node.body:
+                    if isinstance(b, ast.Assign):
+                        for t in b.targets:
+                            if isinstance(t, ast.Name) and t.id == 'OPS':
+                                return ast.literal_eval(b.value)
     return None
 
 
-FP = 'app/pages/feature_pages.py'
+FP = sorted(glob.glob('app/pages/features/*_page.py'))
 page_map = {'Word 工具': 'WordPage', 'Excel 工具': 'ExcelPage',
             'PPT 工具': 'PptPage', 'PDF 工具': 'PdfPage',
             '文本工具': 'TextPage', '图片工具': 'ImagePage',
@@ -472,7 +475,7 @@ for _g, feats in HOME_GROUPS:
         if not cls or not op:
             continue
         opsl = page_ops(FP, cls)
-        if opsl and op not in opsl:
+        if not opsl or op not in opsl:
             mismatch.append((fname, page, op))
 check('首页操作名均存在于页面 OPS', not mismatch, str(mismatch))
 

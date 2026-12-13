@@ -9,7 +9,8 @@ v3 增强: 移动/重命名/删除类操作在 FileResult.undo 携带撤销动�
 """
 from __future__ import annotations
 
-from engine.safety import validate_filename, backup_file
+from engine.safety import (validate_filename, backup_file, unique_output_path,
+                           is_zip_symlink, safe_extract_member_path)
 from engine.backups import walk_sources
 
 import codecs
@@ -49,14 +50,8 @@ def default_trash_dir() -> str:
 
 
 def _uniq_path(p: str) -> str:
-    """输出文件名冲突时追加 (1)(2), 避免静默覆盖已有文件。"""
-    if not os.path.exists(p):
-        return p
-    b, e = os.path.splitext(p)
-    k = 1
-    while os.path.exists(f'{b}({k}){e}'):
-        k += 1
-    return f'{b}({k}){e}'
+    """并发安全输出防覆盖路径生成。"""
+    return unique_output_path(p)
 
 
 # ---------------------------------------------------------------- 编码探测
@@ -143,6 +138,46 @@ def read_text_auto(fp: str) -> str:
             return fh.read()
     except Exception:
         return ''
+
+
+def read_text_head(fp: str, max_bytes: int = 262144,
+                   max_chars: int = 16000) -> tuple[str, bool]:
+    """按字节上限分段读取文本头部，返回 (文本, 是否截断)，避免大文件预览阻塞内存。"""
+    limit = max(1024, int(max_bytes))
+    try:
+        with open(fp, 'rb') as fh:
+            raw = fh.read(limit + 1)
+    except OSError:
+        return '', False
+    truncated = len(raw) > limit
+    if truncated:
+        raw = raw[:limit]
+    enc = None
+    try:
+        enc = detect_encoding(fp, sample_size=min(65536, limit))
+    except Exception:
+        enc = None
+    text = None
+    for candidate_enc in (enc, 'utf-8', 'gbk'):
+        if not candidate_enc:
+            continue
+        for trim in ((0, 1, 2, 3) if truncated else (0,)):
+            chunk = raw[:-trim] if trim else raw
+            if not chunk:
+                continue
+            try:
+                text = chunk.decode(candidate_enc, errors='strict')
+                break
+            except Exception:
+                continue
+        if text is not None:
+            break
+    if text is None:
+        text = raw.decode(enc or 'utf-8', errors='replace')
+    if len(text) > max_chars:
+        text = text[:max_chars]
+        truncated = True
+    return text, truncated
 
 
 # ------------------------------------------------------------ 全角/半角
@@ -1318,24 +1353,36 @@ def process_zip(path: str, options: dict) -> FileResult:
         return FileResult(path, 'skipped', '仅支持 zip(含 GBK 文件名修复)')
     out_dir = options.get('out_dir') or os.path.join(
         os.path.dirname(path), os.path.splitext(os.path.basename(path))[0])
-    os.makedirs(out_dir, exist_ok=True)
+    out_root = os.path.abspath(out_dir)
+    os.makedirs(out_root, exist_ok=True)
     n = 0
-    with zipfile.ZipFile(path) as zf:
-        for info in zf.infolist():
-            name = info.filename
-            try:
-                fixed = name.encode('cp437').decode('gbk')
-            except Exception:
-                fixed = name
-            target = os.path.join(out_dir, fixed)
-            if info.is_dir():
-                os.makedirs(target, exist_ok=True)
-                continue
-            os.makedirs(os.path.dirname(target) or out_dir, exist_ok=True)
-            with zf.open(info) as src, open(target, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
-            n += 1
-    return FileResult(path, 'ok', f'解压 {n} 个文件', out_dir)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            plan = []
+            for info in zf.infolist():
+                if is_zip_symlink(info):
+                    raise ValueError('压缩包不支持包含符号链接: ' + str(info.filename))
+                name = info.filename
+                try:
+                    fixed = name.encode('cp437').decode('gbk')
+                except Exception:
+                    fixed = name
+                stripped = fixed.rstrip('/\\')
+                if stripped in ('', '.'):
+                    continue
+                target = safe_extract_member_path(out_root, stripped)
+                plan.append((info, target))
+            for info, target in plan:
+                if info.is_dir():
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(target) or out_root, exist_ok=True)
+                with zf.open(info) as src, open(target, 'wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                n += 1
+    except (ValueError, zipfile.BadZipFile, OSError) as exc:
+        return FileResult(path, 'fail', '解压拒绝或失败: ' + str(exc))
+    return FileResult(path, 'ok', f'解压 {n} 个文件', out_root)
 
 
 # ------------------------------------------------------------ A1-A5 高频

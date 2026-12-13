@@ -209,6 +209,12 @@ class FilePreviewDrawer(QFrame):
 
         try:
             if ext in _IMG_EXTS:
+                if os.path.getsize(clean) > 40 * 1024 * 1024:
+                    self.meta_lbl.setText('图片较大' + (f' · {sz}' if sz else ''))
+                    self.meta_lbl.show()
+                    self.empty_lbl.setText('图片文件超过 40 MB，请点击右上角「打开文件」使用系统看图工具查看')
+                    self.stack.setCurrentIndex(0)
+                    return 'unsupported'
                 pm = QPixmap(clean)
                 if pm.isNull():
                     from PIL import Image
@@ -323,8 +329,8 @@ class FilePreviewDrawer(QFrame):
                 return 'xlsx'
 
             if ext in ('.csv', '.tsv'):
-                from engine.ops import read_text_auto
-                raw = read_text_auto(clean)
+                from engine.ops import read_text_head
+                raw, truncated = read_text_head(clean, max_bytes=262144, max_chars=24000)
                 delim = '\t' if ext == '.tsv' else ','
                 reader = csv.reader(io.StringIO(raw), delimiter=delim)
                 rows = []
@@ -333,16 +339,17 @@ class FilePreviewDrawer(QFrame):
                         break
                     rows.append([str(c) for c in row[:12]])
                 self._fill_table(rows)
-                self.meta_lbl.setText(f'{ext.lstrip(".").upper()}' + (f' · {sz}' if sz else ''))
+                trunc_tag = '（已截取前 25 行）' if truncated else ''
+                self.meta_lbl.setText(f'{ext.lstrip(".").upper()}' + (f' · {sz}' if sz else '') + trunc_tag)
                 self.meta_lbl.show()
                 self.stack.setCurrentIndex(3)
                 return 'csv'
 
             if ext in _TXT_EXTS:
-                from engine.ops import read_text_auto
-                txt = read_text_auto(clean)
-                if len(txt) > 12000:
-                    txt = txt[:12000] + '\n...(仅展示前 12000 字)'
+                from engine.ops import read_text_head
+                txt, truncated = read_text_head(clean, max_bytes=262144, max_chars=12000)
+                if truncated:
+                    txt = txt + '\n...(文件较大，仅展示前 12000 字)'
                 self.meta_lbl.setText(f'{ext.lstrip(".").upper()}' + (f' · {sz}' if sz else ''))
                 self.meta_lbl.show()
                 self.text_edit.setPlainText(txt or '（文件为空）')

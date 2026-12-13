@@ -32,6 +32,13 @@ from app.layouts import WrapRow
 from app.preview_drawer import FilePreviewDrawer
 
 
+def make_combo(items):
+    """创建并填充下拉框。"""
+    c = QComboBox()
+    c.addItems(list(items))
+    return c
+
+
 class FunctionPage(QWidget):
     """功能页基类。子类定义: title/kind/desc/OPS/OP_FIELDS/REQUIRED_FIELDS,
     并实现 build_options(form) / collect_options() / processor()。"""

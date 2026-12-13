@@ -19,15 +19,9 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel
+from PySide6.QtWidgets import QFileDialog, QLabel
 
-from app.pages.base import FunctionPage
-
-
-def _combo(items):
-    c = QComboBox()
-    c.addItems(list(items))
-    return c
+from app.pages.base import FunctionPage, make_combo as _combo
 
 
 # 转换方向: 显示名 → (机内键, 白话说明, 源类型提示)

@@ -1498,6 +1498,275 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
             self.assertTrue(big5_enc)
             p_big5.read_bytes().decode(big5_enc)
 
+    def test_v57_hardening_perf_modular(self):
+        import glob
+        import logging
+        import logging.handlers
+        import stat
+        import subprocess
+        import threading
+        import xml.etree.ElementTree as ET
+        import zipfile
+        from PySide6.QtCore import qInstallMessageHandler
+        from pypdf import PdfWriter
+
+        import app.main as app_main
+        import installer_entry as ie
+        from app import shell_integration
+        from app.pages import base as page_base, feature_pages, features as feat_pkg
+        from app.preview_drawer import FilePreviewDrawer
+        from engine import convert_modules, convert_ops, office_ops, print_ops, safety
+        from engine.core import BatchWorker, FileResult, TaskSpec
+
+        # 1. Zip Slip & symlink pre-validation in safety + ops.process_zip
+        uz_dir = self.root / 'zip_sec'
+        uz_dir.mkdir()
+        evil_zip = uz_dir / 'evil.zip'
+        with zipfile.ZipFile(evil_zip, 'w') as zf:
+            zf.writestr('ok.txt', 'hello')
+            zf.writestr('../evil.txt', 'pwn')
+        evil_out = uz_dir / 'out_evil'
+        r_evil = ops.process_zip(str(evil_zip), {'out_dir': str(evil_out)})
+        self.assertEqual(r_evil.status, 'fail')
+        self.assertFalse((self.root / 'evil.txt').exists())
+        self.assertFalse((evil_out / 'ok.txt').exists())
+
+        sym_zip = uz_dir / 'sym.zip'
+        with zipfile.ZipFile(sym_zip, 'w') as zf:
+            zf.writestr('good.txt', 'data')
+            zi = zipfile.ZipInfo('link.txt')
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            self.assertTrue(safety.is_zip_symlink(zi))
+            zf.writestr(zi, '../target.txt')
+        sym_out = uz_dir / 'out_sym'
+        r_sym = ops.process_zip(str(sym_zip), {'out_dir': str(sym_out)})
+        self.assertEqual(r_sym.status, 'fail')
+        self.assertFalse((sym_out / 'good.txt').exists())
+        for bad_member in ('../escape', '/abs/path.txt', 'C:/drive/x.txt'):
+            with self.assertRaises(ValueError):
+                safety.safe_extract_member_path(str(uz_dir), bad_member)
+
+        # 2. Atomic PDF write preserves original on error + in-place encrypt/decrypt closes handle
+        pdf_dir = self.root / 'atomic_pdf'
+        pdf_dir.mkdir()
+        in_pdf = pdf_dir / 'sample.pdf'
+        w_init = PdfWriter()
+        w_init.add_blank_page(width=200, height=200)
+        with open(in_pdf, 'wb') as fh:
+            w_init.write(fh)
+        orig_bytes = in_pdf.read_bytes()
+
+        class _BoomWriter:
+            def write(self, fh):
+                fh.write(b'%PDF-broken')
+                raise RuntimeError('simulated write failure')
+
+        reader = safety.open_pdf_reader(str(in_pdf))
+        with self.assertRaises(RuntimeError):
+            safety.atomic_write_pdf(_BoomWriter(), str(in_pdf), reader=reader)
+        self.assertEqual(in_pdf.read_bytes(), orig_bytes)
+        self.assertFalse(any(p.name.startswith('.qingyan_') for p in pdf_dir.iterdir()))
+
+        r_enc = office_ops.pdf_ops(str(in_pdf), {'pdf_op': 'encrypt', 'password': 'pw'})
+        self.assertEqual(r_enc.status, 'ok', r_enc.detail)
+        r_dec = office_ops.pdf_ops(str(in_pdf), {'pdf_op': 'decrypt', 'password': 'pw'})
+        self.assertEqual(r_dec.status, 'ok', r_dec.detail)
+
+        # 3. XXE-safe XML parsing
+        xxe_payload = b'<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///C:/nonexistent">]><root>&xxe;</root>'
+        with self.assertRaises((ValueError, ET.ParseError)):
+            safety.safe_xml_fromstring(xxe_payload)
+        self.assertEqual(safety.safe_xml_fromstring(b'<root><item>ok</item></root>').findtext('item'), 'ok')
+
+        # 4. AI Base URL allowlist
+        self.assertEqual(
+            ai_ops._validate_ai_base_url('https://api.example.com/v1/'),
+            'https://api.example.com/v1',
+        )
+        for bad_url in ('', 'file:///etc/passwd', 'ftp://example.com/v1', 'http:///no-host'):
+            with self.assertRaises(ValueError):
+                ai_ops._validate_ai_base_url(bad_url)
+        with self.assertRaises(ValueError):
+            ai_ops.chat_completion({'base_url': 'file:///tmp/x', 'model': 'm'}, [{'role': 'user', 'content': 'hi'}])
+
+        # 5. Concurrent unique_output_path deduplication
+        uniq_dir = self.root / 'uniq_conc'
+        uniq_dir.mkdir()
+        target_dup = uniq_dir / 'dup.txt'
+        target_dup.write_text('seed', encoding='utf-8')
+        barrier = threading.Barrier(16)
+        uniq_results = []
+        uniq_lock = threading.Lock()
+
+        def _worker():
+            barrier.wait()
+            out_p = safety.unique_output_path(str(target_dup))
+            with uniq_lock:
+                uniq_results.append(out_p)
+
+        threads = [threading.Thread(target=_worker) for _ in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertEqual(len(uniq_results), 16)
+        self.assertEqual(len(set(uniq_results)), 16)
+
+        # 6. Bounded read_text_head + FilePreviewDrawer guards
+        prev_dir = self.root / 'preview_guard'
+        prev_dir.mkdir()
+        big_txt = prev_dir / 'large.txt'
+        big_txt.write_text('青雁预览测' * 110000, encoding='utf-8')
+        head, trunc = ops.read_text_head(str(big_txt), max_bytes=4096, max_chars=500)
+        self.assertTrue(trunc)
+        self.assertLessEqual(len(head), 500)
+
+        drawer = FilePreviewDrawer()
+        try:
+            self.assertEqual(drawer.preview_file(str(big_txt)), 'text')
+            self.assertIn('...(文件较大，仅展示前 12000 字)', drawer.text_edit.toPlainText())
+
+            big_png = prev_dir / 'huge.png'
+            Image.new('RGB', (4, 4), (10, 20, 30)).save(big_png)
+            orig_getsize = os.path.getsize
+
+            def _fake_getsize(p):
+                if os.path.abspath(p) == os.path.abspath(big_png):
+                    return 45 * 1024 * 1024
+                return orig_getsize(p)
+
+            with patch('os.path.getsize', side_effect=_fake_getsize):
+                self.assertEqual(drawer.preview_file(str(big_png)), 'unsupported')
+            self.assertIn('40 MB', drawer.empty_lbl.text())
+        finally:
+            drawer.deleteLater()
+
+        # 7. print_ops._office_to_pdf delegation + BatchWorker print COM session reuse
+        p_work = self.root / 'print_del'
+        p_work.mkdir()
+        seen_calls = []
+
+        def _fake_office_to_pdf(src, dst):
+            seen_calls.append((src, dst))
+            Path(dst).write_bytes(b'%PDF-1.4\n')
+
+        with patch.object(convert_ops, '_office_to_pdf', side_effect=_fake_office_to_pdf):
+            out_conv = print_ops._office_to_pdf(str(p_work / 'a.docx'), str(p_work))
+        self.assertEqual(len(seen_calls), 1)
+        self.assertTrue(out_conv.endswith('conv.pdf'))
+
+        p1, p2 = p_work / 'p1.txt', p_work / 'p2.txt'
+        p1.write_text('one', encoding='utf-8')
+        p2.write_text('two', encoding='utf-8')
+        sessions = []
+
+        def _stub_print(path, _opt):
+            sessions.append(convert_ops.active_com_session())
+            return FileResult(path, 'ok', 'printed', path)
+
+        worker = BatchWorker(
+            TaskSpec('print', '批量打印', [str(p1), str(p2)], {}),
+            _stub_print,
+            str(self.root / 'print_rec'),
+        )
+        worker.run()
+        self.assertEqual(len(sessions), 2)
+        if sys.platform == 'win32':
+            self.assertIsNotNone(sessions[0])
+            self.assertIs(sessions[0], sessions[1])
+        self.assertIsNone(convert_ops.active_com_session())
+
+        # 8. Idempotent RotatingFileHandler in app.main._setup_logging
+        root_log = logging.getLogger('qingyan')
+        orig_handlers = list(root_log.handlers)
+        orig_level = root_log.level
+        try:
+            with patch.dict(os.environ, APPDATA=str(self.root / 'log_a')):
+                p_a = app_main._setup_logging()
+                app_main._setup_logging()
+            qy_hs = [h for h in root_log.handlers if getattr(h, '_qy_file_handler', False)]
+            self.assertEqual(len(qy_hs), 1)
+            self.assertIsInstance(qy_hs[0], logging.handlers.RotatingFileHandler)
+            self.assertEqual(qy_hs[0].maxBytes, 2 * 1024 * 1024)
+            self.assertEqual(qy_hs[0].backupCount, 3)
+            self.assertEqual(os.path.normcase(os.path.abspath(qy_hs[0].baseFilename)), os.path.normcase(os.path.abspath(p_a)))
+
+            first_handler = qy_hs[0]
+            with patch.dict(os.environ, APPDATA=str(self.root / 'log_b')):
+                p_b = app_main._setup_logging()
+            qy_hs2 = [h for h in root_log.handlers if getattr(h, '_qy_file_handler', False)]
+            self.assertEqual(len(qy_hs2), 1)
+            self.assertIsNot(qy_hs2[0], first_handler)
+            self.assertEqual(os.path.normcase(os.path.abspath(qy_hs2[0].baseFilename)), os.path.normcase(os.path.abspath(p_b)))
+        finally:
+            for h in list(root_log.handlers):
+                if h not in orig_handlers and getattr(h, '_qy_file_handler', False):
+                    root_log.removeHandler(h)
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+            root_log.handlers[:] = orig_handlers
+            root_log.setLevel(orig_level)
+            qInstallMessageHandler(None)
+
+        # 9. CLI info commands (--help / --version / --list-pipelines)
+        proj_root = Path(__file__).resolve().parent
+        cli_env = os.environ.copy()
+        cli_env.update(
+            APPDATA=str(self.root / 'cli_app'),
+            LOCALAPPDATA=str(self.root / 'cli_local'),
+            PYTHONUTF8='1',
+            PYTHONDONTWRITEBYTECODE='1',
+        )
+        r_help = subprocess.run(
+            [sys.executable, '-B', 'main.py', '--help'],
+            cwd=str(proj_root), env=cli_env, capture_output=True, text=True, encoding='utf-8', timeout=20,
+        )
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+        self.assertIn('--pipeline', r_help.stdout)
+        self.assertIn('--list-pipelines', r_help.stdout)
+
+        r_ver = subprocess.run(
+            [sys.executable, '-B', 'main.py', '--version'],
+            cwd=str(proj_root), env=cli_env, capture_output=True, text=True, encoding='utf-8', timeout=20,
+        )
+        self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
+        self.assertIn(app_main.APP_VERSION, r_ver.stdout)
+
+        r_lp = subprocess.run(
+            [sys.executable, '-B', 'main.py', '--list-pipelines'],
+            cwd=str(proj_root), env=cli_env, capture_output=True, text=True, encoding='utf-8', timeout=20,
+        )
+        self.assertEqual(r_lp.returncode, 0, r_lp.stderr)
+
+        # 10. Shell parity + modular facades + zero dingbat/emoji + sandbox convert_ops import
+        self.assertEqual(shell_integration.MENU_LABEL, ie._CONTEXT_MENU_LABEL)
+        self.assertEqual(shell_integration.ALL_KEYS, ie._CONTEXT_MENU_KEYS)
+
+        self.assertIs(feature_pages._combo, page_base.make_combo)
+        for cls_name in feat_pkg.__all__:
+            self.assertIs(getattr(feature_pages, cls_name), getattr(feat_pkg, cls_name))
+
+        for sym in ('CONVERTERS', 'convert_file', 'supported_exts', 'ComOfficeSession',
+                    '_office_to_pdf', '_NoOfficeError', '_runs_md', 'IMG_EXTS', 'OFFICE_EXTS'):
+            self.assertIs(getattr(convert_ops, sym), getattr(convert_modules, sym))
+
+        forbidden_dingbats = set('✔✘⚠✕▾①②③●○')
+        for fpath in glob.glob(str(proj_root / 'app' / 'pages' / 'features' / '*.py')):
+            txt = Path(fpath).read_text(encoding='utf-8')
+            bad_chars = [ch for ch in txt if ch in forbidden_dingbats or ord(ch) > 0xFFFF]
+            self.assertFalse(bad_chars, f'Forbidden symbol/emoji in {fpath}: {bad_chars[:5]}')
+
+        sb_out = self.root / 'v57_sb_out'
+        sb_res = ai_sandbox.run_sandbox_script(
+            "import engine.convert_ops\nsave_text('sb_check.txt', 'yes' if 'pdf2word' in engine.convert_ops.CONVERTERS else 'no')\n",
+            [],
+            str(sb_out),
+        )
+        self.assertTrue(sb_res['ok'], sb_res.get('error'))
+        self.assertEqual(Path(sb_res['created_files'][0]).read_text(encoding='utf-8'), 'yes')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

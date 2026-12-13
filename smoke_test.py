@@ -188,6 +188,51 @@ def main():
         backups.cleanup({r['id'] for r in backups.existing() if r['path'].startswith(d+os.sep)})
     except Exception as exc:chk('统一任务与备份',False,str(exc))
 
+    # ---- v5.7 新增运行期核心检查: charset-normalizer / DPAPI / RapidOCR / AI 沙箱
+    try:
+        import charset_normalizer
+        from engine.ops import detect_encoding
+        enc_p = os.path.join(d, 'big5.txt')
+        with open(enc_p, 'wb') as fh:
+            fh.write(('繁體中文測試內容，供檢查字符編碼偵測能力。' * 4).encode('big5'))
+        det = detect_encoding(enc_p)
+        chk('charset-normalizer 编码探测可用', bool(charset_normalizer.__version__) and bool(det), det)
+    except Exception as exc:
+        chk('charset-normalizer 编码探测', False, str(exc))
+
+    try:
+        from engine.crypto import is_protected, protect_secret, unprotect_secret
+        enc = protect_secret('qy-smoke-secret')
+        chk('DPAPI 凭据加密与解密可用',
+            (not sys.platform == 'win32' or is_protected(enc))
+            and unprotect_secret(enc) == 'qy-smoke-secret')
+    except Exception as exc:
+        chk('DPAPI 凭据加密', False, str(exc))
+
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+        from engine import ocr_ops
+        chk('RapidOCR 与离线 OCR 引擎就绪', hasattr(ocr_ops, 'ocr_file_to_searchable_pdf'))
+    except Exception as exc:
+        chk('RapidOCR 组件', False, str(exc))
+
+    try:
+        from engine import ai_sandbox
+        out_sb = os.path.join(d, 'sb_out')
+        os.makedirs(out_sb, exist_ok=True)
+        res_ok = ai_sandbox.run_sandbox_script(
+            'with open(OUT_DIR + "/ok.txt", "w", encoding="utf-8") as fh: fh.write("ok")',
+            [], out_sb, timeout_sec=15,
+        )
+        chk('AI 沙箱子进程隔离执行正常', res_ok.get('ok') and os.path.isfile(os.path.join(out_sb, 'ok.txt')))
+        try:
+            ai_sandbox.validate_script_ast('eval("1")')
+            chk('AI 沙箱 AST 拦截高危调用', False, 'eval 未被拦截')
+        except ValueError:
+            chk('AI 沙箱 AST 拦截高危调用', True)
+    except Exception as exc:
+        chk('AI 沙箱机制', False, str(exc))
+
     if os.environ.get('QINGYAN_SMOKE_GUI'):
         try:
             from PySide6.QtWidgets import QApplication

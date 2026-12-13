@@ -9,14 +9,14 @@ import zipfile
 
 from engine.core import FileResult
 from engine.ops_modules.common import _out, _uniq_out
-from engine.safety import atomic_save
+from engine.safety import atomic_save, safe_xml_fromstring
 
 
 def _word_xml_ops(path: str, transform, tag: str, options: dict,
                   settings_hook=None) -> FileResult:
     """解包 docx → 对 document.xml 应用 transform(字符串级) → 重打包。
 
-    就地修改时先写临时文件再覆盖, 避免读写同一 zip 冲突。
+    就地修改时通过 atomic_save 写入临时文件后再原子替换。
     settings_hook: 可选, 对 word/settings.xml 做同样处理(背景可见性等
     需要动 settings 的操作用)。
     """
@@ -30,19 +30,20 @@ def _word_xml_ops(path: str, transform, tag: str, options: dict,
     if settings_hook is not None and settings is not None:
         settings = settings_hook(settings)
     out, undo = _out(path, options, tag)
-    tmp_out = out + '.tmpzip'
-    with zipfile.ZipFile(path) as zin, \
-            zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
-                            compresslevel=6) as zout:
-        for item in zin.namelist():
-            if item == 'word/document.xml':
-                zout.writestr(item, doc.encode('utf-8'))
-            elif item == 'word/settings.xml' and settings is not None:
-                zout.writestr(item, settings.encode('utf-8'))
-            else:
-                zout.writestr(item, zin.read(item))
-    if os.path.abspath(tmp_out) != os.path.abspath(out):
-        shutil.move(tmp_out, out)
+
+    def _save(tmp_out: str) -> None:
+        with zipfile.ZipFile(path) as zin, \
+                zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
+                                compresslevel=6) as zout:
+            for item in zin.namelist():
+                if item == 'word/document.xml':
+                    zout.writestr(item, doc.encode('utf-8'))
+                elif item == 'word/settings.xml' and settings is not None:
+                    zout.writestr(item, settings.encode('utf-8'))
+                else:
+                    zout.writestr(item, zin.read(item))
+
+    atomic_save(_save, out)
     return FileResult(path, 'ok', f'处理 {n} 处', out, undo=undo)
 
 
@@ -104,7 +105,7 @@ def docx_accept_revisions(path: str, options: dict) -> FileResult:
     def t(doc):
         import lxml.etree as ET
         W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
-        root = ET.fromstring(doc.encode('utf-8'))
+        root = safe_xml_fromstring(doc)
         ins_list = list(root.iter(f'{W}ins', f'{W}moveTo'))
         del_list = list(root.iter(f'{W}del', f'{W}moveFrom'))
         n = len(ins_list) + len(del_list)
@@ -154,39 +155,35 @@ def docx_remove_macros(path: str, options: dict) -> FileResult:
 
 
 def docx_remove_watermark(path: str, options: dict) -> FileResult:
-    tmp_out = path + '.nowm.tmpzip'
-    removed = 0
-    try:
+    updates = {}
+    with zipfile.ZipFile(path) as zin:
+        for item in zin.namelist():
+            if not re.match(r'word/header\d*\.xml', item):
+                continue
+            xml = zin.read(item).decode('utf-8', errors='replace')
+            before = xml
+            xml = re.sub(r'<v:shape\b[^>]*type="#_x0000_t136"[^>]*>.*?</v:shape>',
+                         '', xml, flags=re.S)
+            xml = re.sub(r'<v:shape\b[^>]*>[^<]*<v:textbox[^>]*>.*?'
+                         r'PowerPlusWaterMark.*?</v:shape>', '', xml, flags=re.S)
+            xml = re.sub(r'<w:pict\b[^>]*>(?:(?!</w:pict>).)*?'
+                         r'(?:PowerPlusWaterMark|_x0000_t136)'
+                         r'(?:(?!</w:pict>).)*?</w:pict>', '', xml, flags=re.S)
+            if xml != before:
+                updates[item] = xml.encode('utf-8')
+    if not updates:
+        return FileResult(path, 'skipped', '未在页眉发现水印形状')
+    out, undo = _out(path, options, '_nowm')
+
+    def _save(tmp_out: str) -> None:
         with zipfile.ZipFile(path) as zin, \
                 zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
                                 compresslevel=6) as zout:
             for item in zin.namelist():
-                data = zin.read(item)
-                if re.match(r'word/header\d*\.xml', item):
-                    xml = data.decode('utf-8', errors='replace')
-                    before = xml
-                    xml = re.sub(r'<v:shape\b[^>]*type="#_x0000_t136"[^>]*>.*?</v:shape>',
-                                 '', xml, flags=re.S)
-                    xml = re.sub(r'<v:shape\b[^>]*>[^<]*<v:textbox[^>]*>.*?'
-                                 r'PowerPlusWaterMark.*?</v:shape>', '', xml, flags=re.S)
-                    xml = re.sub(r'<w:pict\b[^>]*>(?:(?!</w:pict>).)*?'
-                                 r'(?:PowerPlusWaterMark|_x0000_t136)'
-                                 r'(?:(?!</w:pict>).)*?</w:pict>', '', xml, flags=re.S)
-                    if xml != before:
-                        removed += 1
-                    data = xml.encode('utf-8')
-                zout.writestr(item, data)
-        if removed == 0:
-            return FileResult(path, 'skipped', '未在页眉发现水印形状')
-        out, undo = _out(path, options, '_nowm')
-        shutil.move(tmp_out, out)
-    finally:
-        if os.path.exists(tmp_out):
-            try:
-                os.remove(tmp_out)
-            except OSError:
-                pass
-    return FileResult(path, 'ok', f'清理 {removed} 个页眉水印', out, undo=undo)
+                zout.writestr(item, updates.get(item, zin.read(item)))
+
+    atomic_save(_save, out)
+    return FileResult(path, 'ok', f'清理 {len(updates)} 个页眉水印', out, undo=undo)
 
 
 def docx_remove_header_footer(path: str, options: dict) -> FileResult:
@@ -204,23 +201,24 @@ def docx_remove_header_footer(path: str, options: dict) -> FileResult:
     if not has_content:
         return FileResult(path, 'skipped', '未发现页眉页脚内容')
     out, undo = _out(path, options, '_hf')
-    tmp_out = out + '.tmpzip'
     HDR = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/'
            b'wordprocessingml/2006/main"/>')
     FTR = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            b'<w:ftr xmlns:w="http://schemas.openxmlformats.org/'
            b'wordprocessingml/2006/main"/>')
-    with zipfile.ZipFile(path) as zin, \
-            zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
-                            compresslevel=6) as zout:
-        for item in zin.namelist():
-            data = zin.read(item)
-            if re.match(r'word/(header|footer)\d*\.xml', item):
-                data = HDR if 'header' in item else FTR
-            zout.writestr(item, data)
-    if os.path.abspath(tmp_out) != os.path.abspath(out):
-        shutil.move(tmp_out, out)
+
+    def _save(tmp_out: str) -> None:
+        with zipfile.ZipFile(path) as zin, \
+                zipfile.ZipFile(tmp_out, 'w', zipfile.ZIP_DEFLATED,
+                                compresslevel=6) as zout:
+            for item in zin.namelist():
+                data = zin.read(item)
+                if re.match(r'word/(header|footer)\d*\.xml', item):
+                    data = HDR if 'header' in item else FTR
+                zout.writestr(item, data)
+
+    atomic_save(_save, out)
     return FileResult(path, 'ok', '页眉页脚已清空', out, undo=undo)
 
 

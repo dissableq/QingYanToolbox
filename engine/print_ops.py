@@ -229,85 +229,20 @@ def _pdf_to_images(pdf_path: str, dpi: int = 150) -> list:
 
 # -------------------------------------------------------------- Office
 def _office_to_pdf(path: str, workdir: str) -> str:
-    """用本机 Office(或 WPS) COM 把文档静默转成 PDF, 返回 PDF 路径。
-
-    只做格式转换(ExportAsFixedFormat), 不调用 PrintOut — 打印由统一的
-    GDI 流程送到用户选择的打印机, 全程不弹窗、不出纸。
-    """
-    import pythoncom
+    """复用 convert_ops 的 COM 导出逻辑（支持批内 ComOfficeSession 复用）。"""
+    from engine import convert_ops
 
     ext = os.path.splitext(path)[1].lower()
-    if ext in ('.doc', '.docx', '.wps'):
-        progs = [('Word.Application', 'word'), ('KWPS.Application', 'word')]
-    elif ext in ('.xls', '.xlsx', '.et'):
-        progs = [('Excel.Application', 'excel'), ('KET.Application', 'excel')]
-    else:
-        progs = [('PowerPoint.Application', 'ppt'),
-                 ('KWPP.Application', 'ppt')]
-
-    abspath = os.path.abspath(path)
     pdf_path = os.path.join(workdir, 'conv.pdf')
-    import time
-    pythoncom.CoInitialize()
-    last_err = None
-    for prog, kind in progs:
-        app = None
-        # PowerPoint 单实例: 上一实例 Quit 后服务器可能仍在退出,
-        # 此时 DispatchEx 会误报「无效的类字符串」— 短重试
-        for attempt in range(3):
-            try:
-                import win32com.client
-                app = win32com.client.DispatchEx(prog)
-                break
-            except Exception as e:
-                last_err = e
-                app = None
-                if attempt < 2:
-                    time.sleep(0.4)
-        if app is None:
-            continue
-        try:
-            try:
-                # PowerPoint 无 Visible 属性(设置会抛 com_error), 跳过
-                if kind != 'ppt':
-                    app.Visible = False
-            except Exception:
-                pass
-            try:
-                app.DisplayAlerts = 0
-            except Exception:
-                pass
-            if kind == 'word':
-                doc = app.Documents.Open(abspath, ReadOnly=True)
-                doc.ExportAsFixedFormat(pdf_path, 17)   # wdExportFormatPDF
-                doc.Close(False)
-            elif kind == 'excel':
-                wb = app.Workbooks.Open(abspath, ReadOnly=True)
-                wb.ExportAsFixedFormat(0, pdf_path)     # xlTypePDF
-                wb.Close(False)
-            else:
-                pres = app.Presentations.Open(abspath, True, False, False)
-                # PowerPoint 的 ExportAsFixedFormat 在 pywin32 早期绑定下
-                # 参数转换失败, 改用等价的 SaveAs(Path, ppSaveAsPDF=32)
-                pres.SaveAs(pdf_path, 32)
-                pres.Close()
-            if os.path.exists(pdf_path):
-                return pdf_path
-            last_err = RuntimeError('转换未产出文件')
-        except SystemError as e:
-            last_err = e
-        except Exception as e:
-            last_err = e
-        finally:
-            try:
-                app.Quit()
-            except Exception:
-                pass
-            app = None
-    if last_err is not None and '0x80040154' in str(last_err):
-        raise _NoOfficeError('本机未安装 Office/WPS, 无法直接打印 ' +
-                             ext + ' 文档')
-    raise _NoOfficeError('Office/WPS 转换失败: ' + str(last_err))
+    try:
+        convert_ops._office_to_pdf(path, pdf_path)
+    except convert_ops._NoOfficeError as exc:
+        if '0x80040154' in str(exc):
+            raise _NoOfficeError('本机未安装 Office/WPS, 无法直接打印 ' + ext + ' 文档') from exc
+        raise _NoOfficeError('Office/WPS 转换失败: ' + str(exc)) from exc
+    if not os.path.exists(pdf_path):
+        raise _NoOfficeError('Office/WPS 转换失败: 转换未产出文件')
+    return pdf_path
 
 
 # ---------------------------------------------------------------- 路由

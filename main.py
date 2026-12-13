@@ -30,9 +30,11 @@ def _smoke() -> int:
 if __name__ == '__main__':
     if '--smoke' in sys.argv:
         sys.exit(_smoke())
-    from app.cli import parse_cli_args, run_headless_pipeline
+    from app.cli import parse_cli_args, run_headless_pipeline, run_info_command
 
     parsed = parse_cli_args(sys.argv[1:])
+    if parsed['mode'] in ('help', 'version', 'list_pipelines'):
+        sys.exit(run_info_command(parsed))
     if parsed['mode'] == 'pipeline':
         sys.exit(run_headless_pipeline(
             parsed['pipeline'], parsed['inputs'], out_dir=parsed['out_dir'],

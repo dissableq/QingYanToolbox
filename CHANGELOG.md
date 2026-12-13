@@ -1,5 +1,15 @@
 # 更新记录
 
+## 5.7.0 — 2026-12-13
+
+- **全面安全加固、原子写盘、性能协同、诊断观测与模块拆分**：
+  - **共享安全原语（`engine/safety.py`）**：新增并发安全路径防撞 `unique_output_path()`（线程锁 + 30 秒路径预留表）、压缩包符号链接检测 `is_zip_symlink()`、路径穿越校验 `safe_extract_member_path()`、禁用实体与 `DOCTYPE/DTD` 声明的安全 XML 解析 `safe_xml_fromstring()`、统一 PDF 解密打开与口令校验 `open_pdf_reader()`，以及支持写入前关闭占用句柄的 `atomic_save(..., close_handles=())` 与 `atomic_write_pdf()`。
+  - **归档/XML/PDF/AI 全链路加固（`engine/ops.py`、`engine/office_ops.py`、`engine/ops_modules/`、`engine/comment_cleanup.py`、`engine/macro_cleanup.py`、`engine/unified_replace.py`、`engine/ai_ops.py`）**：`process_zip()` 解压前整包预检并拒绝 `..`/盘符/符号链接条目；Word/Excel/PPT/PDF 各处理器共 20 余处写盘全面切换原子替换（`pdf_ops` 拆分仅在最后分块关闭 `reader` 句柄，消除 Windows 原地修改 `[WinError 32]`）；XML 处理器统一切换 `safe_xml_fromstring()`；`ai_ops` 新增 `_validate_ai_base_url()`，严格限定 `http://` / `https://` 与有效主机名。
+  - **流式预览限流与打印 COM 复用（`app/preview_drawer.py`、`engine/print_ops.py`、`engine/core.py`）**：新增有界流式读头 `ops.read_text_head()` 并接入大文本/CSV 预览（图片预览超过 40 MB 自动拦截提示外链打开）；`print_ops._office_to_pdf()` 复用 `convert_ops` 实现并支持 `BatchWorker` 批量打印期间复用同一 Office COM 会话实例。
+  - **滚动日志、扩展冒烟与 CLI 自省（`app/main.py`、`smoke_test.py`、`app/cli.py`、`main.py`）**：`_setup_logging()` 升级为按 `APPDATA` 目录去重管理的 2 MB × 3 滚动文件日志并转发 Qt 日志至 `qingyan.qt`；`smoke_test.py` 新增离线 `charset-normalizer`、DPAPI、`rapidocr_onnxruntime` 与 AI 沙箱专项自检（共 24 项）；CLI 新增 `-h/--help`、`-V/--version` 与 `--list-pipelines`。
+  - **大型模块与共享控件拆分（`app/pages/base.py`、`app/pages/features/`、`engine/convert_modules/`）**：抽取共享 `make_combo()` 消除重复定义；将 2,004 行的 `app/pages/feature_pages.py` 拆分为 `app/pages/features/` 下 9 个独立功能页模块（保留兼容导出门面与 `test_regress.py` 严格非空 AST 校验）；将 1,859 行的 `engine/convert_ops.py` 拆分为 `engine/convert_modules/` 无环分层子包并保留全部 52 个兼容导出符号。
+  - **回归验证**：在 `test_v40.py` 新增 `test_v57_hardening_perf_modular` 覆盖上述 10 项安全、并发、预览、打印、日志、CLI 与模块化验证。
+
 ## 5.6.0 — 2026-12-13
 
 - **P3 架构收口、性能协同与发行统一优化**：

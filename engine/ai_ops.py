@@ -8,6 +8,7 @@ import re
 import shutil
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from engine.core import FileResult
@@ -28,14 +29,23 @@ AI_PRESETS = (
 IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
 
 
+def _validate_ai_base_url(raw_url: str) -> str:
+    """校验 AI 接口 Base URL：仅允许带有效主机名的 http:// 或 https:// 协议。"""
+    base_url = (raw_url or '').strip().rstrip('/')
+    if not base_url:
+        raise ValueError('请先填写 AI 接口地址 (Base URL)')
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+        raise ValueError('AI 接口地址仅支持 http:// 或 https:// 协议，且需包含有效主机名')
+    return base_url
+
+
 def chat_completion(config: dict, messages: list, temperature: float = 0.2,
                     timeout: int = 60, max_retries: int = 2) -> str:
     """Call an OpenAI-compatible /chat/completions endpoint via stdlib urllib with backoff retry."""
-    base_url = (config.get('base_url') or '').strip().rstrip('/')
+    base_url = _validate_ai_base_url(config.get('base_url') or '')
     model = (config.get('model') or '').strip()
     api_key = (config.get('api_key') or '').strip()
-    if not base_url:
-        raise ValueError('请先填写 AI 接口地址 (Base URL)')
     if not model:
         raise ValueError('请先填写模型名称 (Model)')
 
@@ -120,11 +130,9 @@ def chat_completion_stream(config: dict, messages: list, temperature: float = 0.
                            timeout: int = 90, max_retries: int = 2,
                            on_chunk=None, cancel=None) -> str:
     """Call an OpenAI-compatible SSE stream endpoint with backoff retry & non-stream fallback."""
-    base_url = (config.get('base_url') or '').strip().rstrip('/')
+    base_url = _validate_ai_base_url(config.get('base_url') or '')
     model = (config.get('model') or '').strip()
     api_key = (config.get('api_key') or '').strip()
-    if not base_url:
-        raise ValueError('请先填写 AI 接口地址 (Base URL)')
     if not model:
         raise ValueError('请先填写模型名称 (Model)')
 

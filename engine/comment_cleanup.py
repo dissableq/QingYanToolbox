@@ -3,7 +3,7 @@ import posixpath
 import zipfile
 from lxml import etree as ET
 from engine.core import FileResult
-from engine.safety import atomic_save
+from engine.safety import atomic_save, safe_xml_fromstring
 
 
 def remove_comments(path, options):
@@ -17,7 +17,7 @@ def remove_comments(path, options):
     for name in removed:del parts[name]
     for name, data in list(parts.items()):
         if name.endswith('.rels'):
-            tree = ET.fromstring(data)
+            tree = safe_xml_fromstring(data)
             base = name.split('/_rels/')[0] if '/_rels/' in name else ''
             for relation in list(tree):
                 target = relation.get('Target', '')
@@ -25,12 +25,12 @@ def remove_comments(path, options):
                 if relation.get('TargetMode') != 'External' and target in removed:tree.remove(relation)
             parts[name] = ET.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
         elif name == '[Content_Types].xml':
-            tree = ET.fromstring(data)
+            tree = safe_xml_fromstring(data)
             for item in list(tree):
                 if item.get('PartName', '').lstrip('/') in removed:tree.remove(item)
             parts[name] = ET.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
         elif name.startswith('word/') and name.endswith('.xml'):
-            tree = ET.fromstring(data)
+            tree = safe_xml_fromstring(data)
             for element in list(tree.iter(w+'commentRangeStart',w+'commentRangeEnd',w+'commentReference')):
                 parent = element.getparent()
                 if parent is not None:parent.remove(element);changed += 1

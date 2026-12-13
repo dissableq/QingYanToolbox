@@ -9,16 +9,10 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QLabel,
                                QPushButton, QSpinBox)
 
-from app.pages.base import FunctionPage
-
-
-def _combo(items):
-    c = QComboBox()
-    c.addItems(list(items))
-    return c
+from app.pages.base import FunctionPage, make_combo as _combo
 
 
 class PrintPage(FunctionPage):
@@ -39,7 +33,7 @@ class PrintPage(FunctionPage):
 
     def build_options(self, form):
         self._field(form, 'op', '操作', _combo(self.OPS))
-        self._field(form, 'printer', '打印机', QComboBox())
+        self._field(form, 'printer', '打印机', _combo(()))
         rb = QPushButton('刷新打印机列表')
         self._field(form, 'refresh_btn', '', rb)
         rb.clicked.connect(self._reload_printers)

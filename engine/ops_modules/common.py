@@ -6,7 +6,7 @@ import os
 import time
 import zipfile
 
-from engine.safety import backup_file
+from engine.safety import backup_file, unique_output_path
 
 
 def _replace(tmp: str, dst: str, attempts: int = 6) -> None:
@@ -29,14 +29,8 @@ def _replace(tmp: str, dst: str, attempts: int = 6) -> None:
 
 
 def _uniq_out(p: str) -> str:
-    """输出文件名冲突时追加 (1)(2), 避免静默覆盖已有文件。"""
-    if not os.path.exists(p):
-        return p
-    b, e = os.path.splitext(p)
-    k = 1
-    while os.path.exists(f'{b}({k}){e}'):
-        k += 1
-    return f'{b}({k}){e}'
+    """并发安全输出防覆盖路径生成。"""
+    return unique_output_path(p)
 
 
 def _bak(path: str) -> str:

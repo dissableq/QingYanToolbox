@@ -11,7 +11,9 @@ v3 增强:
 """
 from __future__ import annotations
 
-from engine.safety import backup_file, atomic_save, replace_text_nodes, update_row_references
+from engine.safety import (atomic_save, atomic_write_pdf, backup_file,
+                           open_pdf_reader, replace_text_nodes,
+                           unique_output_path, update_row_references)
 
 import os
 import re
@@ -23,14 +25,8 @@ from engine.core import FileResult
 
 # ------------------------------------------------------------------ 工具
 def _uniq_path(p: str) -> str:
-    """输出文件名冲突时追加 (1)(2), 避免静默覆盖已有文件。"""
-    if not os.path.exists(p):
-        return p
-    b, e = os.path.splitext(p)
-    k = 1
-    while os.path.exists(f'{b}({k}){e}'):
-        k += 1
-    return f'{b}({k}){e}'
+    """并发安全输出防覆盖路径生成。"""
+    return unique_output_path(p)
 
 
 _DOCM_CT = b'application/vnd.ms-word.document.macroEnabled.main+xml'
@@ -334,20 +330,14 @@ def docx_header_footer(path: str, options: dict) -> FileResult:
 
 def _repack_zip(src: str, dst: str) -> None:
     """把 OOXML 包重新打包为最高压缩率(zip 层面的真实压缩)。"""
-    tmp = dst + '.tmpzip'
-    try:
+    def _save(tmp: str) -> None:
         with zipfile.ZipFile(src) as zin, \
                 zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED,
                                 compresslevel=9) as zout:
             for item in zin.namelist():
                 zout.writestr(item, zin.read(item))
-        shutil.move(tmp, dst)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+
+    atomic_save(_save, dst)
 
 
 def _size_detail(so: int, sn: int) -> str:
@@ -761,25 +751,8 @@ def pptx_delete_pages(path: str, options: dict) -> FileResult:
 
 # ====================================================================== PDF
 def _pdf_reader(path: str, options: dict):
-    """打开 PDF; 已加密时用 options['password'] 解锁。
-
-    pypdf 的 decrypt() 口令错误时 **不抛异常**, 只返回 PasswordType.NOT_DECRYPTED,
-    且 is_encrypted 仍为 True。若不显式判定, 异常会推迟到访问 .pages 时以
-    FileNotDecryptedError 逃逸(该异常不是 RuntimeError 子类, 调用方 catch 不到)。
-    """
-    from pypdf import PdfReader
-    reader = PdfReader(path)
-    if reader.is_encrypted:
-        pwd = options.get('password') or ''
-        try:
-            res = reader.decrypt(pwd)
-        except Exception as e:
-            raise RuntimeError('PDF 解析失败: ' + str(e)) from e
-        # 只认 decrypt() 的返回值: 口令正确时 is_encrypted 仍可能为 True
-        # (owner password 场景), 拿它做判定会把正确口令误报成"口令不对"。
-        if not res:
-            raise RuntimeError('PDF 已加密且口令不对')
-    return reader
+    """打开 PDF; 已加密时用 options['password'] 解锁。"""
+    return open_pdf_reader(path, options.get('password') or '')
 
 
 def _pdf_was_encrypted(path: str) -> bool:
@@ -828,8 +801,7 @@ def pdf_ops(path: str, options: dict) -> FileResult:
             w.add_page(reader.pages[i])
         out = _uniq_path(os.path.abspath(
             os.path.join(out_dir, f'{base}_p{a}-{b}{ext}')))
-        with open(out, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out, reader=reader)
         return FileResult(path, 'ok', f'提取第 {a}-{b} 页', out)
 
     if op == 'split':
@@ -847,8 +819,8 @@ def pdf_ops(path: str, options: dict) -> FileResult:
                 w.add_page(reader.pages[i])
             out = _uniq_path(os.path.abspath(os.path.join(
                 out_dir, f'{base}_part{j // chunk + 1:03d}{ext}')))
-            with open(out, 'wb') as fh:
-                w.write(fh)
+            is_last = (j + chunk >= total)
+            atomic_write_pdf(w, out, reader=reader if is_last else None)
             outs.append(out)
             j += chunk
         return FileResult(path, 'ok', f'拆为 {len(outs)} 个文件',
@@ -868,8 +840,7 @@ def pdf_ops(path: str, options: dict) -> FileResult:
             w.add_page(pg)
         out = _uniq_path(os.path.abspath(
             os.path.join(out_dir, base + '_rotated.pdf')))
-        with open(out, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out, reader=reader)
         return FileResult(path, 'ok', f'旋转 {angle} 度', out)
 
     if op == 'encrypt':
@@ -883,8 +854,7 @@ def pdf_ops(path: str, options: dict) -> FileResult:
         for pg in reader.pages:
             w.add_page(pg)
         w.encrypt(pwd)
-        with open(out, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out, reader=reader)
         return FileResult(path, 'ok', '已加密', out, undo=undo)
 
     if op == 'decrypt':
@@ -895,8 +865,7 @@ def pdf_ops(path: str, options: dict) -> FileResult:
         w = PdfWriter()
         for pg in reader.pages:
             w.add_page(pg)
-        with open(out, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out, reader=reader)
         return FileResult(path, 'ok', '已解密', out, undo=undo)
 
     if op == 'insert_blank':
@@ -925,8 +894,7 @@ def pdf_ops(path: str, options: dict) -> FileResult:
             w.add_page(blank)
         out = _uniq_path(os.path.abspath(
             os.path.join(out_dir, base + '_blank.pdf')))
-        with open(out, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out, reader=reader)
         return FileResult(path, 'ok', f'第{pos}页前插入空白页', out)
 
     return FileResult(path, 'fail', '未知 PDF 操作 ' + str(op))
@@ -956,8 +924,7 @@ def pdf_merge_files(paths: list, out_path: str, password: str = '') -> int:
                     pass
         if total == 0:
             raise RuntimeError('没有可合并的页面')
-        with open(out_path, 'wb') as fh:
-            w.write(fh)
+        atomic_write_pdf(w, out_path)
     finally:
         try:
             w.close()
@@ -1010,8 +977,7 @@ def pdf_header_footer(path: str, options: dict) -> FileResult:
     # 必须防覆盖: 同批选了 合同.pdf 和 合同_hf.pdf 时, 直接写会把后者
     # (恰好是另一个待处理源文件)覆盖掉
     out = _uniq_path(out)
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', '页眉页脚已添加', out)
 
 
@@ -1145,8 +1111,7 @@ def pdf_watermark(path: str, options: dict) -> FileResult:
     # 必须防覆盖: 目录里已有同名 _wm.pdf(可能是别的资料)会被静默覆盖;
     # 同批选 合同.pdf + 合同_wm.pdf 时更会把第二个源文件覆盖掉
     out = _uniq_path(out)
-    with open(out, 'wb') as fh:
-        w.write(fh)
+    atomic_write_pdf(w, out, reader=reader)
     return FileResult(path, 'ok', f"水印'{text}'", out)
 
 
