@@ -754,6 +754,283 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         self.assertFalse(left or err)
         self.assertTrue(ren_f.is_file())
 
+    def test_v54_p1_security_and_performance(self):
+        import io
+        import time
+        import urllib.error
+        from PySide6.QtWidgets import QMessageBox
+        from engine import crypto
+        from engine.core import BatchWorker, FileResult, TaskSpec
+        from engine.store import load_recent, load_records_index
+
+        # 1) Windows DPAPI encryption + legacy plaintext auto-migration
+        enc = crypto.protect_secret('sk-dpapi-test-key')
+        if sys.platform == 'win32':
+            self.assertTrue(crypto.is_protected(enc))
+            self.assertNotIn('sk-dpapi-test-key', enc)
+            self.assertEqual(crypto.unprotect_secret(enc), 'sk-dpapi-test-key')
+
+        store = ParamStore()
+        store.save_ai_config({
+            'preset': 'DeepSeek',
+            'base_url': 'https://api.deepseek.com/v1',
+            'model': 'deepseek-chat',
+            'api_key': 'sk-dpapi-test-key',
+            'session_only_key': False,
+        })
+        raw_params = Path(store.path).read_text(encoding='utf-8')
+        if sys.platform == 'win32':
+            self.assertNotIn('sk-dpapi-test-key', raw_params)
+            self.assertIn('dpapi:', raw_params)
+        self.assertEqual(store.load_ai_config().get('api_key'), 'sk-dpapi-test-key')
+
+        # Simulate legacy plaintext key on disk and confirm automatic migration
+        all_data = json.loads(raw_params)
+        all_data['ai_config']['api_key'] = 'sk-legacy-plain-999'
+        Path(store.path).write_text(json.dumps(all_data, ensure_ascii=False), encoding='utf-8')
+        migrated_cfg = store.load_ai_config()
+        self.assertEqual(migrated_cfg.get('api_key'), 'sk-legacy-plain-999')
+        if sys.platform == 'win32':
+            migrated_raw = Path(store.path).read_text(encoding='utf-8')
+            self.assertNotIn('sk-legacy-plain-999', migrated_raw)
+            self.assertIn('dpapi:', migrated_raw)
+
+        # 2) Subprocess AI sandbox: timeout, cancel, read allowlist & IPC ai_ask
+        sb_dir = self.root / 'sb_p1'
+        sb_dir.mkdir()
+        in_file = self.root / 'allowed_input.txt'
+        in_file.write_text('hello sandbox', encoding='utf-8')
+        outside_secret = self.root / 'secret_outside.txt'
+        outside_secret.write_text('TOP_SECRET_VALUE', encoding='utf-8')
+        outside_pdf = self.root / 'secret_outside.pdf'
+        doc_sec = pymupdf.open()
+        doc_sec.new_page().insert_text((40, 40), 'PDF SECRET')
+        doc_sec.save(outside_pdf)
+        doc_sec.close()
+
+        t_start = time.monotonic()
+        r_to = ai_sandbox.run_sandbox_script(
+            'while True:\n    pass\n', [str(in_file)], str(sb_dir), timeout_sec=1.2,
+        )
+        self.assertFalse(r_to['ok'])
+        self.assertIn('超时', r_to['error'])
+        self.assertLess(time.monotonic() - t_start, 8.0)
+
+        cancel_ticks = [0]
+
+        def cancel_after_three():
+            cancel_ticks[0] += 1
+            return cancel_ticks[0] >= 3
+
+        r_cancel = ai_sandbox.run_sandbox_script(
+            'while True:\n    pass\n', [str(in_file)], str(sb_dir),
+            cancel=cancel_after_three, timeout_sec=15.0,
+        )
+        self.assertFalse(r_cancel['ok'])
+        self.assertIn('取消', r_cancel['error'])
+
+        for blocked_read in (
+            f'txt = open({repr(str(outside_secret))}, "r", encoding="utf-8").read()\nsave_text("leak.txt", txt)',
+            f'txt = read_text({repr(str(outside_secret))})\nsave_text("leak2.txt", txt)',
+            f'txt = open({repr(str(store.path))}, "r", encoding="utf-8").read()\nsave_text("leak3.txt", txt)',
+            f'd = pymupdf.open({repr(str(outside_pdf))})\nsave_text("leak4.txt", d[0].get_text())',
+        ):
+            r_blk = ai_sandbox.run_sandbox_script(blocked_read, [str(in_file)], str(sb_dir))
+            self.assertFalse(r_blk['ok'], f'Blocked read unexpectedly succeeded: {blocked_read}')
+            self.assertFalse(r_blk['created_files'])
+
+        r_ipc = ai_sandbox.run_sandbox_script(
+            'txt = read_text(INPUT_FILES[0])\nans = ai_ask("ask:" + txt)\nsave_text("ipc_out.txt", ans)\n',
+            [str(in_file)],
+            str(sb_dir),
+            ai_ask_fn=lambda p: f'pong[{p}]',
+        )
+        self.assertTrue(r_ipc['ok'], r_ipc['error'])
+        self.assertEqual(len(r_ipc['created_files']), 1)
+        self.assertIn('pong[ask:hello sandbox]', Path(r_ipc['created_files'][0]).read_text(encoding='utf-8'))
+
+        # 3) AI request exponential backoff retry (retry 503/429, fail fast on 401)
+        calls = []
+
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+
+            def read(self):
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def flaky_urlopen(req, timeout=60):
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, io.BytesIO(b'busy'))
+            if len(calls) == 2:
+                raise urllib.error.HTTPError(req.full_url, 429, 'Too Many Requests', {}, io.BytesIO(b'rate'))
+            return _FakeResp(json.dumps({'choices': [{'message': {'content': 'OK_AFTER_RETRY'}}]}).encode('utf-8'))
+
+        with patch('engine.ai_ops.urllib.request.urlopen', side_effect=flaky_urlopen), \
+             patch('engine.ai_ops.time.sleep') as mock_sleep:
+            reply = ai_ops.chat_completion(
+                {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+                [{'role': 'user', 'content': 'hi'}],
+            )
+            self.assertEqual(reply, 'OK_AFTER_RETRY')
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(mock_sleep.call_count, 2)
+
+        auth_calls = []
+
+        def unauth_urlopen(req, timeout=60):
+            auth_calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 401, 'Unauthorized', {}, io.BytesIO(b'bad key'))
+
+        with patch('engine.ai_ops.urllib.request.urlopen', side_effect=unauth_urlopen), \
+             patch('engine.ai_ops.time.sleep') as mock_sleep2:
+            with self.assertRaises(RuntimeError) as ctx:
+                ai_ops.chat_completion(
+                    {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+                    [{'role': 'user', 'content': 'hi'}],
+                )
+            self.assertIn('401', str(ctx.exception))
+            self.assertEqual(len(auth_calls), 1)
+            self.assertEqual(mock_sleep2.call_count, 0)
+
+        # 4) Deferred page loading, records_index.json outside records/, multi-task undo & parallel BatchWorker
+        win = MainWindow()
+        win.show()
+        APP.processEvents()
+        try:
+            rec_page = win.pages[win.page_index_by_title['任务台账']]
+            trash_page = win.pages[win.page_index_by_title['回收站']]
+            settings_page = win.pages[win.page_index_by_title['全局设置']]
+            self.assertFalse(rec_page._loaded)
+            self.assertFalse(trash_page._loaded)
+            self.assertFalse(settings_page._presets_loaded)
+
+            # Settings workers_combo persistence
+            self.assertTrue(hasattr(settings_page, 'workers_combo'))
+            win.goto_page(win.page_index_by_title['全局设置'])
+            APP.processEvents()
+            self.assertTrue(settings_page._presets_loaded)
+            idx_8 = settings_page.workers_combo.findData(8)
+            self.assertGreaterEqual(idx_8, 0)
+            settings_page.workers_combo.setCurrentIndex(idx_8)
+            APP.processEvents()
+            self.assertEqual(ParamStore().get_max_workers(), 8)
+            idx_4 = settings_page.workers_combo.findData(4)
+            settings_page.workers_combo.setCurrentIndex(idx_4)
+            APP.processEvents()
+            self.assertEqual(ParamStore().get_max_workers(), 4)
+
+            # Task A then Task B, undo Task A selectively from RecordsPage
+            f_a = self.root / 'task_a.txt'
+            f_a_dst = self.root / 'task_a_renamed.txt'
+            f_b = self.root / 'task_b.txt'
+            f_b_dst = self.root / 'task_b_renamed.txt'
+            f_a.write_text('alpha', encoding='utf-8')
+            f_b.write_text('beta', encoding='utf-8')
+
+            def _move_proc(dst_path):
+                def _fn(src, _opts):
+                    os.rename(src, dst_path)
+                    act = {'src': src, 'dst': dst_path, 'kind': 'move'}
+                    return FileResult(src, 'ok', 'moved', dst_path, undo=[act])
+                return _fn
+
+            w_a = BatchWorker(
+                TaskSpec('rename', '任务A重命名', [str(f_a)], {'op_name': '测试A'}),
+                _move_proc(str(f_a_dst)), win.RECORDS_DIR, win.UNDO_MANIFEST, max_workers=4,
+            )
+            self.assertEqual(w_a._effective_workers(4), 1)
+            w_a.start()
+            self.assertTrue(w_a.wait(5000))
+            time.sleep(0.02)
+            w_b = BatchWorker(
+                TaskSpec('rename', '任务B重命名', [str(f_b)], {'op_name': '测试B'}),
+                _move_proc(str(f_b_dst)), win.RECORDS_DIR, win.UNDO_MANIFEST, max_workers=4,
+            )
+            w_b.start()
+            self.assertTrue(w_b.wait(5000))
+
+            self.assertTrue(f_a_dst.is_file() and f_b_dst.is_file())
+            self.assertTrue(all(fn != 'records_index.json' for fn in os.listdir(win.RECORDS_DIR)))
+            self.assertTrue((Path(win.APP_DATA_DIR) / 'records_index.json').is_file())
+            self.assertEqual(len(load_records_index(win.RECORDS_DIR)), 2)
+            self.assertTrue(load_recent(win.RECORDS_DIR, 5))
+
+            win.goto_page(win.page_index_by_title['任务台账'])
+            APP.processEvents()
+            self.assertTrue(rec_page._loaded)
+            self.assertEqual(rec_page.table.columnCount(), 7)
+            self.assertEqual(rec_page.table.rowCount(), 2)
+
+            row_a = -1
+            row_b = -1
+            for r_i in range(rec_page.table.rowCount()):
+                title_txt = rec_page.table.item(r_i, 2).text()
+                if '任务A' in title_txt:
+                    row_a = r_i
+                elif '任务B' in title_txt:
+                    row_b = r_i
+            self.assertGreaterEqual(row_a, 0)
+            self.assertGreaterEqual(row_b, 0)
+            self.assertEqual(rec_page.table.item(row_a, 6).text(), '1 项')
+            self.assertEqual(rec_page.table.item(row_b, 6).text(), '1 项')
+
+            rec_page.table.selectRow(row_a)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes), \
+                 patch.object(QMessageBox, 'information'):
+                rec_page.undo_selected()
+            APP.processEvents()
+            self.assertTrue(f_a.is_file())
+            self.assertFalse(f_a_dst.exists())
+            self.assertTrue(f_b_dst.is_file())
+            for r_i in range(rec_page.table.rowCount()):
+                title_txt = rec_page.table.item(r_i, 2).text()
+                if '任务A' in title_txt:
+                    self.assertEqual(rec_page.table.item(r_i, 6).text(), '—')
+                elif '任务B' in title_txt:
+                    self.assertEqual(rec_page.table.item(r_i, 6).text(), '1 项')
+
+            # Parallel BatchWorker check across 6 files
+            par_dir = self.root / 'parallel_docs'
+            par_dir.mkdir()
+            par_files = []
+            for k in range(6):
+                fp = par_dir / f'doc_{k}.txt'
+                fp.write_text(f'line_{k}', encoding='utf-8')
+                par_files.append(str(fp))
+            seen_threads = set()
+            par_worker = BatchWorker(
+                TaskSpec('text', '并发文本处理', par_files, {'op_name': '查找替换'}),
+                lambda p, _o: (seen_threads.add(__import__('threading').get_ident()), FileResult(p, 'ok', 'done'))[1],
+                win.RECORDS_DIR,
+                win.UNDO_MANIFEST,
+                max_workers=4,
+            )
+            self.assertEqual(par_worker._effective_workers(len(par_files)), 4)
+            par_worker.start()
+            self.assertTrue(par_worker.wait(5000))
+            self.assertEqual(len(par_worker.results), 6)
+            self.assertTrue(all(r.status == 'ok' for r in par_worker.results))
+            self.assertEqual(
+                BatchWorker(TaskSpec('convert', '格式转换', par_files, {'op_name': 'Word 转 PDF'}),
+                            lambda p, _o: FileResult(p), win.RECORDS_DIR, max_workers=4)._effective_workers(6),
+                1,
+            )
+            self.assertEqual(
+                BatchWorker(TaskSpec('pdf', 'PDF 工具', par_files, {'op_name': '每N页拆分合并'}),
+                            lambda p, _o: FileResult(p), win.RECORDS_DIR, max_workers=4)._effective_workers(6),
+                1,
+            )
+        finally:
+            win.close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

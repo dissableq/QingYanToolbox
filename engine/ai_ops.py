@@ -29,8 +29,8 @@ IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'}
 
 
 def chat_completion(config: dict, messages: list, temperature: float = 0.2,
-                    timeout: int = 60) -> str:
-    """Call an OpenAI-compatible /chat/completions endpoint via stdlib urllib."""
+                    timeout: int = 60, max_retries: int = 2) -> str:
+    """Call an OpenAI-compatible /chat/completions endpoint via stdlib urllib with backoff retry."""
     base_url = (config.get('base_url') or '').strip().rstrip('/')
     model = (config.get('model') or '').strip()
     api_key = (config.get('api_key') or '').strip()
@@ -48,23 +48,38 @@ def chat_completion(config: dict, messages: list, temperature: float = 0.2,
     headers = {'Content-Type': 'application/json'}
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
-    req = urllib.request.Request(url, data=body, headers=headers, method='POST')
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode('utf-8', errors='replace')
-    except urllib.error.HTTPError as exc:
-        detail = ''
+
+    retries = max(0, int(max_retries))
+    retryable_http = (429, 502, 503, 504)
+    raw = ''
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method='POST')
         try:
-            detail = exc.read().decode('utf-8', errors='replace')[:240]
-        except Exception:
-            pass
-        if exc.code == 401:
-            raise RuntimeError('API Key 鉴权失败 (HTTP 401)') from exc
-        raise RuntimeError(f'模型接口返回 HTTP {exc.code}: {detail or exc.reason}') from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f'无法连接模型接口 ({base_url}): {exc.reason}') from exc
-    except TimeoutError as exc:
-        raise RuntimeError(f'模型请求超时 ({timeout}s)') from exc
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode('utf-8', errors='replace')
+            break
+        except urllib.error.HTTPError as exc:
+            detail = ''
+            try:
+                detail = exc.read().decode('utf-8', errors='replace')[:240]
+            except Exception:
+                pass
+            if exc.code == 401:
+                raise RuntimeError('API Key 鉴权失败 (HTTP 401)') from exc
+            if exc.code in retryable_http and attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'模型接口返回 HTTP {exc.code}: {detail or exc.reason}') from exc
+        except urllib.error.URLError as exc:
+            if attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'无法连接模型接口 ({base_url}): {exc.reason}') from exc
+        except TimeoutError as exc:
+            if attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'模型请求超时 ({timeout}s)') from exc
 
     try:
         payload = json.loads(raw)

@@ -14,14 +14,20 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import QThread, Signal
-from engine.store import _atomic_write
+from engine.store import _atomic_write, update_records_index
 from engine.backups import is_backup_path, walk_sources, remap
 from uuid import uuid4
+
+PARALLEL_SAFE_KINDS = frozenset({'image', 'pdf', 'text', 'word', 'excel', 'ppt'})
+_SEQUENTIAL_OP_KEYWORDS = (
+    '合并', '汇总', '统计', '重命名', '删除', '移动', '整理', '打印', 'ocr', '扫描',
+)
 
 
 @dataclass
@@ -61,18 +67,48 @@ class BatchWorker(QThread):
     cancelled = Signal()
 
     def __init__(self, spec: TaskSpec, processor: Callable[[str, dict], FileResult],
-                 records_dir: str, undo_manifest_path: Optional[str] = None):
+                 records_dir: str, undo_manifest_path: Optional[str] = None,
+                 max_workers: int = 1):
         super().__init__()
         self.spec = spec
         self.processor = processor
         self.records_dir = records_dir
         self.undo_manifest_path = undo_manifest_path
+        self.max_workers = max(1, min(8, int(max_workers or 1)))
         self._cancel = False
         self.results: List[FileResult] = []
         self.undo_actions: List[dict] = []
 
     def cancel(self):
         self._cancel = True
+
+    def _effective_workers(self, total: int) -> int:
+        if self.max_workers <= 1 or total < 3 or self.spec.preview_only:
+            return 1
+        if self.spec.kind not in PARALLEL_SAFE_KINDS:
+            return 1
+        op_low = str(self.spec.options.get('op_name') or '').lower()
+        if any(kw in op_low for kw in _SEQUENTIAL_OP_KEYWORDS):
+            return 1
+        return min(self.max_workers, 8, total)
+
+    def _run_one(self, f: str) -> tuple[FileResult, str]:
+        name = os.path.basename(f)
+        t1 = time.time()
+        try:
+            r = self.processor(f, dict(self.spec.options))
+            for action in getattr(r, 'undo', []):
+                if action.get('kind', 'move') == 'move':
+                    remap(action['src'], action['dst'])
+            if not isinstance(r, FileResult):
+                r = FileResult(path=str(f), status='ok', detail=str(r))
+        except Exception as e:  # 单文件异常不影响后续
+            r = FileResult(path=str(f), status='fail',
+                           detail=type(e).__name__ + ': ' + str(e))
+        if not r.path:
+            r.path = str(f)
+        r.duration_sec = round(time.time() - t1, 2)
+        return r, name
 
     # ------------------------------------------------------------------ run
     def run(self):
@@ -82,28 +118,10 @@ class BatchWorker(QThread):
         done = ok = fail = skipped = 0
         now = datetime.now()
         task_id = now.strftime('%Y%m%d_%H%M%S_') + uuid4().hex[:10]
+        workers = self._effective_workers(total)
 
-        for f in files:
-            if self._cancel:
-                break
-            name = os.path.basename(f)
-            t1 = time.time()
-            # 先发一次进度: 大文件(几百页 PDF)处理时长的分钟级里,
-            # 界面能显示正在处理谁, 而不是一直停在上一个文件的进度上
-            self.progress.emit(done, total, name, time.time() - t0)
-            try:
-                r = self.processor(f, dict(self.spec.options))
-                for action in getattr(r, 'undo', []):
-                    if action.get('kind', 'move') == 'move':
-                        remap(action['src'], action['dst'])
-                if not isinstance(r, FileResult):
-                    r = FileResult(path=str(f), status='ok', detail=str(r))
-            except Exception as e:  # 单文件异常不影响后续
-                r = FileResult(path=str(f), status='fail',
-                               detail=type(e).__name__ + ': ' + str(e))
-            if not r.path:
-                r.path = str(f)
-            r.duration_sec = round(time.time() - t1, 2)
+        def _record(r: FileResult, name: str):
+            nonlocal done, ok, fail, skipped
             if r.undo:
                 self.undo_actions.extend(r.undo)
             self.results.append(r)
@@ -116,6 +134,61 @@ class BatchWorker(QThread):
             done += 1
             self.file_done.emit(r)
             self.progress.emit(done, total, name, time.time() - t0)
+
+        if workers <= 1:
+            for f in files:
+                if self._cancel:
+                    break
+                name = os.path.basename(f)
+                # 先发一次进度: 大文件(几百页 PDF)处理时长的分钟级里,
+                # 界面能显示正在处理谁, 而不是一直停在上一个文件的进度上
+                self.progress.emit(done, total, name, time.time() - t0)
+                r, name = self._run_one(f)
+                _record(r, name)
+        else:
+            if files:
+                self.progress.emit(0, total, os.path.basename(files[0]), 0.0)
+            it = iter(files)
+            pending = {}
+            max_in_flight = workers * 2
+
+            def _submit_next(pool):
+                while len(pending) < max_in_flight and not self._cancel:
+                    try:
+                        fpath = next(it)
+                    except StopIteration:
+                        break
+
+                    def _job(target=fpath):
+                        if self._cancel:
+                            return None
+                        return self._run_one(target)
+
+                    fut = pool.submit(_job)
+                    pending[fut] = os.path.basename(fpath)
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                _submit_next(pool)
+                while pending:
+                    if self._cancel:
+                        for pf in list(pending):
+                            pf.cancel()
+                    done_futs, _ = wait(
+                        pending, timeout=0.05, return_when=FIRST_COMPLETED,
+                    )
+                    if not done_futs:
+                        continue
+                    for df in done_futs:
+                        pending.pop(df, None)
+                        if df.cancelled():
+                            continue
+                        pair = df.result()
+                        if pair is None:
+                            continue
+                        r, name = pair
+                        _record(r, name)
+                    if not self._cancel:
+                        _submit_next(pool)
 
         duration = time.time() - t0
         self._write_record(task_id, ok, fail, skipped, duration)
@@ -146,6 +219,7 @@ class BatchWorker(QThread):
                 'skipped': skip,
                 'duration_sec': round(duration, 2),
                 'preview_only': self.spec.preview_only,
+                'undo_actions': _jsonable(list(self.undo_actions)),
                 'files': [
                     {'path': r.path, 'status': r.status,
                      'detail': (r.detail or ''),
@@ -153,8 +227,10 @@ class BatchWorker(QThread):
                     for r in self.results
                 ],
             }
-            path = os.path.join(self.records_dir, task_id + '.json')
+            fname = task_id + '.json'
+            path = os.path.join(self.records_dir, fname)
             _atomic_write(path, rec)
+            update_records_index(self.records_dir, fname, rec)
         except Exception:
             pass
 

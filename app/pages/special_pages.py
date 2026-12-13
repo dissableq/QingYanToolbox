@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog,
 from app import icons, motion
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
-from engine.store import ParamStore
+from engine.store import (ParamStore, _atomic_write, load_records_index,
+                          update_records_index)
 
 
 def _to_int(v, default: int = 0) -> int:
@@ -580,11 +581,11 @@ class RecordsPage(QWidget):
             lambda _=None: self._filter_timer.start())
         v.addWidget(self.filter_edit)
 
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ('台账编号', '时间', '功能', '总数', '成功/失败/跳过', '耗时(秒)'))
+            ('台账编号', '时间', '功能', '总数', '成功/失败/跳过', '耗时(秒)', '可撤销'))
         hdr = self.table.horizontalHeader()
-        for col in (0, 1, 3, 4, 5):
+        for col in (0, 1, 3, 4, 5, 6):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
@@ -595,22 +596,23 @@ class RecordsPage(QWidget):
         v.addWidget(self.table, 1)
 
         brow = WrapRow()
-        self._rec_btns = {}
+        self._rec_btns = []
         for text, icon_nm, cb in (('刷新', 'refresh', self.refresh),
                                   ('查看明细', 'search', self.show_detail),
                                   ('导出选中任务 CSV', None, self.export_csv),
+                                  ('撤销选中任务', 'undo', self.undo_selected),
                                   ('撤销上次操作', 'undo', self.undo_last),
                                   ('导出全部台账 Excel', None, self.export_all_excel)):
             b = QPushButton(text)
             b.setCursor(Qt.PointingHandCursor)
             if icon_nm:
                 b.setIcon(icons.get_icon(icon_nm, 14, self.main.theme.INK))
-                self._rec_btns[icon_nm] = b
+                self._rec_btns.append((icon_nm, b))
             b.clicked.connect(cb)
             brow.addWidget(b)
         brow.addStretch(1)
         v.addLayout(brow)
-        self.refresh()
+        self._loaded = False
 
     def refresh_theme_icons(self):
         th = self.main.theme
@@ -619,39 +621,22 @@ class RecordsPage(QWidget):
             motion.apply_soft_shadow(card, dark=dark, blur=14, y_offset=2)
         if hasattr(self, '_filter_act'):
             self._filter_act.setIcon(icons.get_icon('search', 14, th.MUTED))
-        for icon_nm, btn in getattr(self, '_rec_btns', {}).items():
+        for icon_nm, btn in getattr(self, '_rec_btns', ()):
             btn.setIcon(icons.get_icon(icon_nm, 14, th.INK))
 
     def refresh(self):
+        self._loaded = True
         self.table.setRowCount(0)
         kw = (self.filter_edit.text().strip().lower()
               if hasattr(self, 'filter_edit') else '')
         from datetime import datetime, timedelta
         week_ago = (datetime.now() - timedelta(days=7)).strftime(
             '%Y-%m-%d %H:%M:%S')
-        recs = []
-        if os.path.isdir(self.main.RECORDS_DIR):
-            for fn in sorted(os.listdir(self.main.RECORDS_DIR), reverse=True):
-                if not fn.endswith('.json'):
-                    continue
-                try:
-                    with open(os.path.join(self.main.RECORDS_DIR, fn),
-                              encoding='utf-8') as fh:
-                        r = json.load(fh)
-                except Exception:
-                    continue
-                if not isinstance(r, dict):
-                    continue
-                recs.append(r)
+        recs = load_records_index(self.main.RECORDS_DIR)
         st_tasks = st_files = st_ok = st_fail = st_recent = 0
         for r in recs:
             blob = (str(r.get('title', '')) + ' ' + str(r.get('task_id', ''))).lower()
-            files = r.get('files')
-            if not isinstance(files, list):
-                files = []
-            file_blob = ' '.join(str(fr.get('path', ''))
-                                 for fr in files
-                                 if isinstance(fr, dict)).lower()
+            file_blob = str(r.get('file_blob') or '')
             if kw and kw not in blob and kw not in file_blob:
                 continue
             st_tasks += 1
@@ -660,13 +645,16 @@ class RecordsPage(QWidget):
             st_fail += _to_int(r.get('fail'))
             if str(r.get('time', '')) >= week_ago:
                 st_recent += 1
+            undo_n = _to_int(r.get('undo_count'))
+            undo_txt = f'{undo_n} 项' if undo_n > 0 else '—'
             row = self.table.rowCount()
             self.table.insertRow(row)
             vals = (str(r.get('task_id', '')), str(r.get('time', '')),
                     str(r.get('title', '')), str(r.get('total', '')),
                     f"{r.get('ok', 0)} / {r.get('fail', 0)} / "
                     f"{r.get('skipped', 0)}",
-                    str(r.get('duration_sec', '')))
+                    str(r.get('duration_sec', '')),
+                    undo_txt)
             for j, v in enumerate(vals):
                 self.table.setItem(row, j, QTableWidgetItem(v))
         self._stat_cards['tasks'].setText(str(st_tasks))
@@ -677,9 +665,16 @@ class RecordsPage(QWidget):
 
     def _current_record(self):
         row = self.table.currentRow()
+        if row < 0 and self.table.selectionModel():
+            sel = self.table.selectionModel().selectedRows()
+            if sel:
+                row = sel[0].row()
         if row < 0:
             return None
-        task_id = self.table.item(row, 0).text()
+        item = self.table.item(row, 0)
+        if item is None:
+            return None
+        task_id = item.text()
         path = os.path.join(self.main.RECORDS_DIR, task_id + '.json')
         if not os.path.exists(path):
             return None
@@ -806,6 +801,70 @@ class RecordsPage(QWidget):
         wb.save(out)
         self.main.show_status('已导出全部台账 Excel: ' + out)
 
+    def _sync_record_undo(self, task_id: str, remaining: list,
+                          fails: list, sync_manifest: bool = True):
+        if task_id and getattr(self.main, 'RECORDS_DIR', ''):
+            rec_path = os.path.join(self.main.RECORDS_DIR, task_id + '.json')
+            if os.path.isfile(rec_path):
+                try:
+                    with open(rec_path, encoding='utf-8') as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict):
+                        rec['undo_actions'] = list(remaining)
+                        _atomic_write(rec_path, rec)
+                        update_records_index(self.main.RECORDS_DIR, task_id + '.json', rec)
+                except OSError as exc:
+                    fails.append('台账撤销记录更新失败：' + str(exc))
+        if sync_manifest and os.path.isfile(self.main.UNDO_MANIFEST):
+            try:
+                with open(self.main.UNDO_MANIFEST, encoding='utf-8') as fh:
+                    m = json.load(fh)
+                if isinstance(m, dict) and str(m.get('task_id') or '') == task_id:
+                    _atomic_write(self.main.UNDO_MANIFEST, {**m, 'actions': list(remaining)})
+            except OSError as exc:
+                fails.append('最近撤销清单更新失败：' + str(exc))
+
+    def undo_selected(self):
+        """撤销台账表中选中任务的文件改动（多步任务回退）。"""
+        r = self._current_record()
+        if not r:
+            QMessageBox.information(self, self.main.APP_NAME, '请先选择一条台账')
+            return
+        if getattr(self.main, '_task_running', False):
+            self.main.show_status('请等待当前任务完成后再撤销')
+            return
+        task_id = str(r.get('task_id') or '')
+        actions = list(r.get('undo_actions') or []) if isinstance(r.get('undo_actions'), list) else []
+        if not actions and task_id and os.path.isfile(self.main.UNDO_MANIFEST):
+            try:
+                with open(self.main.UNDO_MANIFEST, encoding='utf-8') as fh:
+                    m = json.load(fh)
+                if isinstance(m, dict) and str(m.get('task_id') or '') == task_id:
+                    actions = list(m.get('actions') or [])
+            except Exception:
+                pass
+        if not actions:
+            QMessageBox.information(self, self.main.APP_NAME, '该任务没有可撤销的文件改动')
+            return
+        ret = QMessageBox.question(
+            self, self.main.APP_NAME,
+            f'将撤销任务 {task_id} 的 {len(actions)} 项文件改动。\n'
+            '若原文件在任务完成后被手动修改过，该修改会被覆盖。\n继续吗？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+        from engine.undo import undo_actions
+        completed, remaining, fails = undo_actions(actions)
+        self._sync_record_undo(task_id, remaining, fails, sync_manifest=True)
+        msg = f'已撤销 {len(completed)} 项'
+        if fails:
+            msg += f'；剩余 {len(remaining)} 项已保留，可重试。' + fails[0]
+        self.main.show_status(msg)
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast(msg, tone='ok' if not fails else 'warn')
+        QMessageBox.information(self, self.main.APP_NAME, msg)
+        self.refresh()
+
     def undo_last(self):
         """撤销上次操作: 交换 undo 清单中的 src/dst。"""
         if not os.path.exists(self.main.UNDO_MANIFEST):
@@ -832,16 +891,18 @@ class RecordsPage(QWidget):
         if ret != QMessageBox.Yes:
             return
         from engine.undo import undo_actions
-        from engine.store import _atomic_write
         completed, remaining, fails = undo_actions(actions)
         try:
             _atomic_write(self.main.UNDO_MANIFEST, {**m, 'actions': remaining})
         except OSError as exc:
             fails.append('撤销记录保存失败：' + str(exc))
+        self._sync_record_undo(str(m.get('task_id') or ''), remaining, fails, sync_manifest=False)
         msg = f'已撤销 {len(completed)} 项'
         if fails:
             msg += f'；剩余 {len(remaining)} 项已保留，可重试。' + fails[0]
         self.main.show_status(msg)
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast(msg, tone='ok' if not fails else 'warn')
         QMessageBox.information(self, self.main.APP_NAME, msg)
         self.refresh()
 
@@ -888,7 +949,7 @@ class TrashPage(QWidget):
             brow.addWidget(b)
         brow.addStretch(1)
         v.addLayout(brow)
-        self.refresh()
+        self._loaded = False
 
     def refresh_theme_icons(self):
         th = self.main.theme
@@ -896,6 +957,7 @@ class TrashPage(QWidget):
             btn.setIcon(icons.get_icon(icon_nm, 14, th.INK))
 
     def refresh(self):
+        self._loaded = True
         self.table.setRowCount(0)
         data = self.manifest.load()
         stale = []
@@ -1429,6 +1491,31 @@ class SettingsPage(QWidget):
                                                              else 2))
         form.addRow('字号', self.font_combo)
         self.font_combo.currentIndexChanged.connect(self._change_theme)
+
+        self.workers_combo = QComboBox()
+        self.workers_combo.setMaximumWidth(280)
+        self.workers_combo.setToolTip(
+            '图片、PDF、文本及 Office 独立文件批处理自动并发提速；'
+            'Office 格式转换、打印、重命名、合并与 OCR 自动保持单线程以确保稳定。')
+        cur_w = ParamStore().get_max_workers()
+        w_opts = [
+            (1, '1 线程（单线程保守）'),
+            (2, '2 线程'),
+            (4, '4 线程（推荐）'),
+            (6, '6 线程'),
+            (8, '8 线程'),
+        ]
+        if all(n != cur_w for n, _lbl in w_opts):
+            w_opts.append((cur_w, f'{cur_w} 线程（当前）'))
+            w_opts.sort(key=lambda it: it[0])
+        for n, lbl in w_opts:
+            self.workers_combo.addItem(lbl, n)
+        w_idx = self.workers_combo.findData(cur_w)
+        if w_idx >= 0:
+            self.workers_combo.setCurrentIndex(w_idx)
+        self.workers_combo.currentIndexChanged.connect(self._save_workers)
+        form.addRow('批处理并发', self.workers_combo)
+
         appear_v.addLayout(form)
         v.addWidget(appear_box)
         self._style_swatches()
@@ -1502,7 +1589,7 @@ class SettingsPage(QWidget):
         pb.addStretch(1)
         g2v.addLayout(pb)
         v.addWidget(gb2, 1)
-        self.refresh_presets()
+        self._presets_loaded = False
 
     def _pick_accent(self, idx: int):
         if idx != self.accent_combo.currentIndex():
@@ -1565,7 +1652,21 @@ class SettingsPage(QWidget):
         except Exception:
             pass
 
+    def _save_workers(self, _=None):
+        n = self.workers_combo.currentData()
+        if n is None:
+            return
+        try:
+            ParamStore().set_max_workers(int(n))
+            msg = f'批处理并发已设为 {int(n)} 线程'
+            self.main.show_status(msg)
+            if hasattr(self.main, 'show_toast'):
+                self.main.show_toast(msg, tone='info')
+        except Exception:
+            pass
+
     def refresh_presets(self):
+        self._presets_loaded = True
         presets = ParamStore().load_presets()
         self.preset_table.setRowCount(0)
         for name, p in sorted(presets.items()):

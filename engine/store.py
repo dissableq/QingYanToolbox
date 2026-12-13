@@ -13,9 +13,13 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from datetime import datetime
 
+from engine.crypto import is_protected, protect_secret, unprotect_secret
+
 APP_DIR_NAME = 'QingYanBatchToolbox'
+_INDEX_LOCK = threading.RLock()
 
 
 def data_dir() -> str:
@@ -94,41 +98,158 @@ class Favorites:
                    for x in self.load())
 
 
-def load_recent(records_dir: str, limit: int = 12) -> list:
-    """从任务台账聚合「最近使用」: [(页面标题, 操作名, 最近时间, 次数)]。
+def _records_index_path(records_dir: str) -> str:
+    norm = os.path.abspath(records_dir)
+    return os.path.join(os.path.dirname(norm), os.path.basename(norm) + '_index.json')
 
-    台账 options 里存有 op_name; 无操作名的专用页(模板/合并等)按 title 返回。
-    """
-    if not os.path.isdir(records_dir):
+
+def _summarize_record(rec: dict) -> dict:
+    opts = rec.get('options')
+    op = str(opts.get('op_name') or '') if isinstance(opts, dict) else ''
+    files = rec.get('files')
+    if not isinstance(files, list):
+        files = []
+    file_blob = ' '.join(
+        str(fr.get('path', '')) for fr in files if isinstance(fr, dict)
+    ).lower()[:8000]
+    undo_raw = rec.get('undo_actions')
+    undo_count = len(undo_raw) if isinstance(undo_raw, list) else 0
+    return {
+        'task_id': str(rec.get('task_id', '')),
+        'time': str(rec.get('time', '')),
+        'title': str(rec.get('title', '')),
+        'op': op,
+        'total': rec.get('total', ''),
+        'ok': rec.get('ok', 0),
+        'fail': rec.get('fail', 0),
+        'skipped': rec.get('skipped', 0),
+        'duration_sec': rec.get('duration_sec', ''),
+        'undo_count': undo_count,
+        'file_blob': file_blob,
+    }
+
+
+def load_records_index(records_dir: str) -> list:
+    """Load cached summary rows for all valid task JSONs in records_dir."""
+    if not records_dir or not os.path.isdir(records_dir):
         return []
-    agg: dict = {}
-    try:
-        for fn in os.listdir(records_dir):
-            if not fn.endswith('.json'):
+    idx_path = _records_index_path(records_dir)
+    with _INDEX_LOCK:
+        cache: dict = {}
+        try:
+            with open(idx_path, encoding='utf-8') as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                cache = raw
+        except Exception:
+            cache = {}
+
+        dirty = False
+        current: dict[str, tuple[int, int]] = {}
+        try:
+            with os.scandir(records_dir) as it:
+                for entry in it:
+                    if not entry.name.endswith('.json'):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        st = entry.stat()
+                        current[entry.name] = (st.st_mtime_ns, st.st_size)
+                    except OSError:
+                        continue
+        except OSError:
+            return []
+
+        stale = [fn for fn in cache if fn not in current]
+        for fn in stale:
+            cache.pop(fn, None)
+            dirty = True
+
+        for fn, (mtime_ns, size) in current.items():
+            prev = cache.get(fn)
+            if (isinstance(prev, dict)
+                    and prev.get('mtime_ns') == mtime_ns
+                    and prev.get('size') == size
+                    and ('summary' in prev)):
                 continue
+            summary = None
             try:
                 with open(os.path.join(records_dir, fn), encoding='utf-8') as fh:
                     rec = json.load(fh)
+                if isinstance(rec, dict):
+                    summary = _summarize_record(rec)
             except Exception:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            title = rec.get('title') or ''
-            op = ''
-            opts = rec.get('options')
-            if isinstance(opts, dict):
-                op = opts.get('op_name') or ''
-            key = title + '\x00' + op
-            t = rec.get('time') or ''
-            cur = agg.get(key)
-            if cur is None:
-                agg[key] = [title, op, t, 1]
-            else:
-                cur[3] += 1
-                if t > cur[2]:
-                    cur[2] = t
-    except Exception:
+                summary = None
+            cache[fn] = {'mtime_ns': mtime_ns, 'size': size, 'summary': summary}
+            dirty = True
+
+        if dirty:
+            try:
+                _atomic_write(idx_path, cache)
+            except Exception:
+                pass
+
+        out = []
+        for fn in sorted(current, reverse=True):
+            entry = cache.get(fn)
+            if isinstance(entry, dict) and isinstance(entry.get('summary'), dict):
+                out.append(entry['summary'])
+        return out
+
+
+def update_records_index(records_dir: str, filename: str, rec: dict) -> None:
+    """Incrementally update a single record summary in records_index.json."""
+    if not records_dir or not filename or not isinstance(rec, dict):
+        return
+    rec_path = os.path.join(records_dir, filename)
+    idx_path = _records_index_path(records_dir)
+    with _INDEX_LOCK:
+        try:
+            st = os.stat(rec_path)
+            mtime_ns, size = st.st_mtime_ns, st.st_size
+        except OSError:
+            return
+        cache: dict = {}
+        try:
+            with open(idx_path, encoding='utf-8') as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                cache = raw
+        except Exception:
+            cache = {}
+        cache[filename] = {
+            'mtime_ns': mtime_ns,
+            'size': size,
+            'summary': _summarize_record(rec),
+        }
+        try:
+            _atomic_write(idx_path, cache)
+        except Exception:
+            pass
+
+
+def load_recent(records_dir: str, limit: int = 12) -> list:
+    """从任务台账聚合「最近使用」: [(页面标题, 操作名, 最近时间, 次数)]。
+
+    优先读取 records_index.json 汇总缓存，避免启动时全量重读数百份台账 JSON。
+    """
+    recs = load_records_index(records_dir)
+    if not recs:
         return []
+    agg: dict = {}
+    for rec in recs:
+        title = rec.get('title') or ''
+        op = rec.get('op') or ''
+        key = title + '\x00' + op
+        t = rec.get('time') or ''
+        cur = agg.get(key)
+        if cur is None:
+            agg[key] = [title, op, t, 1]
+        else:
+            cur[3] += 1
+            if t > cur[2]:
+                cur[2] = t
     rows = sorted(agg.values(), key=lambda r: r[2], reverse=True)[:limit]
     return [(r[0], r[1], r[2], r[3]) for r in rows]
 
@@ -305,16 +426,55 @@ class ParamStore:
 
     # ------------------------------------------------------- v4: ai config
     def load_ai_config(self) -> dict:
-        cfg = self._load_all().get('ai_config')
-        return dict(cfg) if isinstance(cfg, dict) else {}
+        data = self._load_all()
+        cfg = data.get('ai_config')
+        if not isinstance(cfg, dict):
+            return {}
+        out = dict(cfg)
+        raw_key = str(out.get('api_key') or '')
+        if raw_key:
+            if is_protected(raw_key):
+                out['api_key'] = unprotect_secret(raw_key)
+            else:
+                out['api_key'] = raw_key
+                if not out.get('session_only_key'):
+                    try:
+                        enc = protect_secret(raw_key)
+                        if is_protected(enc):
+                            data['ai_config']['api_key'] = enc
+                            self._save_all(data)
+                    except Exception:
+                        pass
+        return out
 
     def save_ai_config(self, cfg: dict) -> None:
         data = self._load_all()
         stored = dict(cfg or {})
         if stored.get('session_only_key'):
             stored['api_key'] = ''
+        elif stored.get('api_key'):
+            stored['api_key'] = protect_secret(str(stored['api_key']))
         data['ai_config'] = stored
         self._save_all(data)
+
+    # ------------------------------------------------------- v5.4: workers
+    @staticmethod
+    def default_max_workers() -> int:
+        return min(4, max(1, os.cpu_count() or 2))
+
+    def get_max_workers(self) -> int:
+        raw = self.load_ui().get('max_workers')
+        if raw is None:
+            return self.default_max_workers()
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            return self.default_max_workers()
+        return max(1, min(8, n))
+
+    def set_max_workers(self, n: int) -> None:
+        val = max(1, min(8, int(n)))
+        self.save_ui({'max_workers': val})
 
 
 def is_first_run() -> bool:

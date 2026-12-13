@@ -52,6 +52,7 @@ class FunctionPage(QWidget):
         super().__init__()
         self.main = parent_main
         self.worker = None
+        self._last_task_id = ''
         self._widgets: dict = {}
         self._field_rows: dict = {}
         self._noparam_hint = None
@@ -1162,9 +1163,17 @@ class FunctionPage(QWidget):
         self._summary_counts = {'ok': 0, 'fail': 0, 'skipped': 0}
         self._update_summary()
         self._update_result_empty()
+        max_workers = 1
+        store = getattr(self.main, 'store', None)
+        if store is not None and hasattr(store, 'get_max_workers'):
+            try:
+                max_workers = store.get_max_workers()
+            except Exception:
+                max_workers = 1
         self.worker = BatchWorker(spec, self._guarded(proc),
                                   self.main.RECORDS_DIR,
-                                  self.main.UNDO_MANIFEST)
+                                  self.main.UNDO_MANIFEST,
+                                  max_workers=max_workers)
         self.worker.progress.connect(self.main.on_progress)
         self.worker.file_done.connect(self.on_file_done)
         self.worker.finished_all.connect(self.on_finished)
@@ -1232,6 +1241,7 @@ class FunctionPage(QWidget):
         self.preview_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.main.set_running(False)
+        self._last_task_id = task_id or ''
         ok = sum(1 for r in results if r.status == 'ok')
         fail = sum(1 for r in results if r.status == 'fail')
         skip = sum(1 for r in results if r.status == 'skipped')
@@ -1330,7 +1340,7 @@ class FunctionPage(QWidget):
     def _banner_undo(self):
         """撤销本次任务: move 类换回位置, restore 类用备份覆盖回原文件。"""
         from engine.undo import undo_actions
-        from engine.store import _atomic_write
+        from engine.store import _atomic_write, update_records_index
         import json
         if getattr(self.main, '_task_running', False):
             self.main.show_status('请等待当前任务完成后再撤销')
@@ -1346,6 +1356,20 @@ class FunctionPage(QWidget):
             _atomic_write(self.main.UNDO_MANIFEST, {**manifest, 'actions': actions})
         except (OSError, ValueError) as exc:
             errors.append('撤销记录保存失败：' + str(exc))
+        last_tid = getattr(self, '_last_task_id', '')
+        if last_tid and getattr(self.main, 'RECORDS_DIR', ''):
+            rec_path = os.path.join(self.main.RECORDS_DIR, last_tid + '.json')
+            if os.path.isfile(rec_path):
+                try:
+                    with open(rec_path, encoding='utf-8') as fh:
+                        rec = json.load(fh)
+                    if isinstance(rec, dict):
+                        rec['undo_actions'] = list(remaining)
+                        _atomic_write(rec_path, rec)
+                        update_records_index(self.main.RECORDS_DIR, last_tid + '.json', rec)
+                        self.main.records_dirty = True
+                except Exception:
+                    pass
         self._banner_undo_actions = remaining
         self.banner_undo_btn.setVisible(bool(remaining))
         msg = f'已撤销 {len(completed)} 项'
@@ -1353,6 +1377,8 @@ class FunctionPage(QWidget):
             msg += f'；剩余 {len(remaining)} 项已保留，可重试。' + errors[0]
         self.banner_label.setText(msg)
         self.main.show_status(msg)
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast(msg, tone='ok' if not errors else 'warn')
 
     # ---------------------------------------------------------- 右键菜单
     def _result_menu(self, pos):

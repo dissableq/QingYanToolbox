@@ -1,5 +1,16 @@
 # 更新记录
 
+## 5.4.0 — 2026-12-13
+
+- **P1 安全与性能全面加固**：
+  - **Windows DPAPI 凭据加密与平滑迁移（`engine/crypto.py`、`engine/store.py`）**：持久化保存 AI API Key 时通过当前用户 Windows DPAPI（`CryptProtectData`/`CryptUnprotectData` + `CRYPTPROTECT_UI_FORBIDDEN`）以 `dpapi:...` 密文形态写入 `params.json`；加载旧版明文 Key 时自动无缝迁移加密，勾选「仅本次会话保存 Key」仍保持零落盘。
+  - **AI 沙箱子进程隔离、超时强杀与读路径白名单（`main.py`、`engine/ai_sandbox.py`）**：复杂 Python 沙箱脚本改为在独立无窗子进程（`--_qy-sandbox-worker`）中执行，死循环或卡死脚本触发可配置超时或取消信号时可即时终止子进程；在 `_sandbox_audit_hook` 与 `_SafePyMuPDF` 中新增严格读路径白名单，除 `INPUT_FILES`、`OUT_DIR` 及运行库必需目录外，明确拦截读取 `%APPDATA%\QingYanBatchToolbox`（如 `params.json`）及外部敏感文件，并通过 stdin/stdout JSON IPC 保持 `ai_ask` 回调兼容。
+  - **AI 请求指数退避重试（`engine/ai_ops.py`）**：`chat_completion()` 对 HTTP `429/502/503/504`、超时与瞬时网络异常自动执行指数退避重试（最多 2 次），对 `HTTP 401` 鉴权错误立即失败不无谓重试。
+  - **台账索引缓存与首屏延迟加载（`engine/store.py`、`app/pages/special_pages.py`、`app/main.py`）**：在台账目录外维护轻量 `records_index.json` 汇总索引避免重复全量解析数百个 JSON，`load_recent()` 与「任务台账」直接复用索引；将「任务台账」「回收站」与「全局设置」方案表的首次全表填充延后至首次访问时执行，保持全页面实例兼容同时降低冷启动耗时。
+  - **多步任务持久化撤销栈（`engine/core.py`、`app/pages/base.py`、`app/pages/special_pages.py`）**：每次批处理都将 `undo_actions` 同步持久化至各自台账记录 JSON；「任务台账」新增第 7 列「可撤销」与「撤销选中任务」按钮，可跨多次任务选择任意尚存撤销记录的任务单独回退并同步更新台账与 `last_undo.json`。
+  - **受控并发批处理引擎（`engine/core.py`、`app/pages/base.py`、`app/pages/special_pages.py`）**：「全局设置」新增「批处理并发」选择器（1 / 2 / 4 / 6 / 8 线程，支持持久化）；`BatchWorker` 对图片/PDF/文本及 Office 独立单文件批处理启用受控线程池提速，同时自动将 Office 格式转换、打印、重命名、清理合并与 OCR 强制保持单线程以确保稳定。
+  - **扩展验证**：在 `test_v40.py` 新增 `test_v54_p1_security_and_performance`，覆盖 DPAPI 加解密与明文迁移、沙箱死循环超时/取消/防越界读、`chat_completion` 重试策略、索引缓存与延后加载、多任务跨步撤销与并发工作池，并完成原生截图审阅。
+
 ## 5.3.0 — 2026-12-13
 
 - **P0 交互质感与桌面体验全面提升**：

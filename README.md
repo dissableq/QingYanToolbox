@@ -1,8 +1,8 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.3.0**，提供 23 个页面和 194 个操作入口。
+面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.4.0**，提供 23 个页面和 194 个操作入口。
 
-采用全面细化的「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑整套桌面界面与安装向导（全部 23 个页面统一 `38×38` `2× HiDPI` 双色调页头徽章与深浅/强调色实时重绘、Windows 原生深色标题栏、右下角柔和 Toast 悬浮提示、首页文件全局拖放智能分诊、离线拼音首字母/空格多词/同义词检索引擎、温润大圆角卡片与 `QVariantAnimation` 过渡动效），集中处理 Word、Excel、PowerPoint、PDF、图片和文本，内置轻量离线 RapidOCR 识别（扫描 PDF/图片转 TXT/Word）与可选 OpenAI 兼容 AI 需求直出工作台（支持本地 Ollama / LM Studio 或自备 API Key，启动默认零联网）。
+采用全面细化的「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑整套桌面界面与安装向导，并在 **v5.4.0** 完成安全与性能底座全面加固（Windows DPAPI 加密保存 API Key、AI 沙箱独立子进程超时强杀与读路径白名单、`records_index.json` 索引缓存与首屏延后加载、多步任务独立撤销与「批处理并发」受控多线程加速），结合 Windows 原生深色标题栏、右下角 Toast 悬浮提示、首页文件全局拖放智能分诊、离线拼音/同义词检索、轻量离线 RapidOCR 识别（扫描 PDF/图片转 TXT/Word）与可选 OpenAI 兼容 AI 需求直出工作台（支持本地 Ollama / LM Studio 或自备 API Key，启动默认零联网）。
 
 ## 下载与运行
 
@@ -37,7 +37,7 @@
 
 Office 保真转换需要本机安装 Office/WPS。PDF 转 PPT 以页面图片为主；图片与扫描 PDF 的文字识别已内置本地离线 RapidOCR 引擎，无需联网。复杂文档和真实打印设备请使用对应样例验证。
 
-AI 智能工作台默认零联网，仅在用户主动点击「测试连接」或执行 AI 任务时向配置的接口（支持纯本地 Ollama / LM Studio 或自带 API Key）发送请求，支持「仅本次会话保存 Key」选项。
+AI 智能工作台默认零联网，仅在用户主动点击「测试连接」或执行 AI 任务时向配置的接口（支持纯本地 Ollama / LM Studio 或自带 API Key，瞬时限流/超时支持指数退避重试）发送请求；默认勾选「仅本次会话保存 Key」，取消勾选长期保存时使用当前用户 Windows DPAPI 加密落盘；沙箱脚本在独立子进程中受读/写路径白名单与超时保护执行。
 
 ## 从源码运行
 

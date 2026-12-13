@@ -10,6 +10,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+if __name__ == '__main__' and len(sys.argv) >= 3 and sys.argv[1] == '--_qy-sandbox-worker':
+    from engine.ai_sandbox import _run_worker_cli
+    sys.exit(_run_worker_cli(sys.argv[2]))
+
 from app.main import main  # noqa: E402
 
 

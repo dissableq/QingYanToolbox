@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.3.0'
+APP_VERSION = '5.4.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -569,14 +569,17 @@ class MainWindow(QMainWindow):
         if 0 <= idx < self.nav.count():
             self.nav.setCurrentRow(idx)
             title = self.nav.item(idx).text()
+            page = self.pages[idx]
             if title == '任务台账':
-                page = self.pages[idx]
                 if hasattr(page, 'refresh'):
                     page.refresh()
+                self.records_dirty = False
             elif title == '回收站':
-                page = self.pages[idx]
                 if hasattr(page, 'refresh'):
                     page.refresh()
+            elif title == '全局设置':
+                if not getattr(page, '_presets_loaded', True) and hasattr(page, 'refresh_presets'):
+                    page.refresh_presets()
 
     def goto_feature(self, target_page, op_name):
         idx = self.page_index_by_title.get(target_page)
@@ -768,10 +771,21 @@ class MainWindow(QMainWindow):
         page = self.pages[idx]
         if prev_idx != idx and self.isVisible():
             motion.fade_in(page, duration=155, start_opacity=0.45)
-        if getattr(page, 'title', '') == '任务台账' and self.records_dirty:
+        title = getattr(page, 'title', '')
+        if title == '任务台账' and (self.records_dirty or not getattr(page, '_loaded', True)):
             try:
                 page.refresh()
                 self.records_dirty = False
+            except Exception:
+                pass
+        elif title == '回收站' and not getattr(page, '_loaded', True):
+            try:
+                page.refresh()
+            except Exception:
+                pass
+        elif title == '全局设置' and not getattr(page, '_presets_loaded', True):
+            try:
+                page.refresh_presets()
             except Exception:
                 pass
         elif hasattr(page, 'refresh_recent') and self.records_dirty:
