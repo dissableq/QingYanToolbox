@@ -934,6 +934,8 @@ class FunctionPage(QWidget):
                 continue
         self.apply_op_fields()
         self.main.show_status('参数已重置')
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast('已重置当前操作参数', tone='info')
 
     def _save_preset_dialog(self):
         combo = self._op_widget()
@@ -945,6 +947,8 @@ class FunctionPage(QWidget):
             ParamStore().save_preset(name.strip(), self.title, op,
                                      self.capture_state(include_files=False))
             self.main.show_status('参数方案已保存: ' + name.strip())
+            if hasattr(self.main, 'show_toast'):
+                self.main.show_toast('已保存方案：' + name.strip(), tone='ok')
 
     def _load_preset_dialog(self):
         presets = {k: v for k, v in ParamStore().load_presets().items()
@@ -1283,6 +1287,9 @@ class FunctionPage(QWidget):
         self.result_banner.show()
         motion.fade_in(self.result_banner, duration=170, start_opacity=0.25)
         self._update_result_empty()
+        if hasattr(self.main, 'show_toast') and (ok or fail or skip):
+            tone = 'fail' if (ok == 0 and fail > 0) else ('warn' if fail > 0 else 'ok')
+            self.main.show_toast(self.banner_label.text(), tone=tone, duration=3000)
 
     def refresh_theme_icons(self):
         th = self.main.theme

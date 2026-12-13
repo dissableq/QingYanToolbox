@@ -89,32 +89,42 @@ def update_nav_icons(main) -> None:
 
 def apply_design(main):
     th = main.theme
+    mutated = []
     for page in main.pages:
         for name, widget in vars(page).items():
             if name != 'main' and isinstance(widget, QWidget) and not widget.objectName():
                 widget.setObjectName(type(page).__name__ + '_' + name)
     for widget in main.findChildren(QWidget):
         css = widget.styleSheet()
+        changed = False
         if not widget.property('design_prepared'):
             if isinstance(widget, QLabel) and not widget.property('role'):
                 size = re.search(r'font-size:\s*(\d+)px', css)
                 if size and int(size[1]) >= 19:
                     widget.setProperty('role', 'title')
+                    changed = True
                 elif ('font-weight:600' in css or 'font-weight:700' in css):
                     widget.setProperty('role', 'section')
+                    changed = True
                 elif 'color:' in css:
                     widget.setProperty('role', 'muted')
+                    changed = True
             if isinstance(widget, QPushButton) and 'color:white' in css:
                 widget.setProperty('accent', True)
+                changed = True
             if (type(widget) is QFrame and 'background:' in css
                     and not widget.objectName()
                     and not widget.property('surfaceCard')
                     and not widget.property('dropZone')
                     and not widget.property('subtleCard')):
                 widget.setProperty('surfaceCard', True)
+                changed = True
             widget.setProperty('design_prepared', True)
         if css and not widget.property('keepStyle'):
             widget.setStyleSheet('')
+            changed = True
+        if changed:
+            mutated.append(widget)
 
     ver_short = '.'.join(str(main.APP_VERSION).split('.')[:2])
     main.logo_btn.setText(f'青雁  v{ver_short}')
@@ -130,11 +140,19 @@ def apply_design(main):
     if hasattr(main, '_refresh_header_icons'):
         main._refresh_header_icons()
     app = QApplication.instance()
+    cur_sig = (th.mode, th.accent, th.font_scale)
     if app is not None:
-        app.setStyleSheet(stylesheet(th))
+        if getattr(app, '_qy_theme_sig', None) != cur_sig or not app.styleSheet():
+            app.setStyleSheet(stylesheet(th))
+            app._qy_theme_sig = cur_sig
+        else:
+            for w in mutated:
+                repolish(w)
+            repolish(main.logo_btn)
+            repolish(main.nav)
     dark = th.mode == 'dark'
     for page in main.pages:
-        if hasattr(page, '_entries'):
+        if hasattr(page, '_entries') and getattr(page, '_card_theme_sig', None) != cur_sig:
             from app.home_workspace import refresh_home
             refresh_home(page)
         if hasattr(page, '_update_summary'):
@@ -155,6 +173,13 @@ def apply_design(main):
             page.refresh_theme_icons()
     for hdr in main.findChildren(PageHeader):
         hdr.refresh_theme(th)
+    if hasattr(main, '_toast') and main._toast is not None:
+        main._toast.refresh_theme(th)
+    try:
+        from app.win32_dwm import sync_all_windows
+        sync_all_windows(dark)
+    except Exception:
+        pass
 
 
 def stylesheet(th):
@@ -178,7 +203,16 @@ def stylesheet(th):
     assets = (Path(__file__).parent / 'assets').as_posix()
     return f'''
 QWidget {{font-family:"Microsoft YaHei UI";font-size:{px(13)}px;color:{ink};}}
-QMainWindow, QDialog {{background:{bg};}}
+QMainWindow, QDialog, QMessageBox, QInputDialog {{background:{bg};color:{ink};}}
+QMessageBox QLabel, QInputDialog QLabel {{color:{ink};}}
+QFrame#toastPill {{
+  background:{surface};border:1px solid {border2};border-left:3px solid {accent};
+  border-radius:12px;
+}}
+QFrame#toastPill[tone="ok"] {{border-left-color:{okc};}}
+QFrame#toastPill[tone="warn"] {{border-left-color:{warnc};}}
+QFrame#toastPill[tone="fail"] {{border-left-color:{failc};}}
+QLabel[role="toastText"] {{color:{ink};font-size:{px(12)}px;font-weight:600;background:transparent;}}
 QWidget#workspace {{background:{bg};}}
 
 QFrame#appHeader {{background:{surface};border-bottom:1px solid {border};}}
@@ -268,6 +302,12 @@ QLabel[role="emptyHint"] {{
 
 QFrame#homeHeroCard {{
   background:{surface};border:1px solid {border};border-radius:20px;
+}}
+QFrame#homeHeroCard[dragActive="true"] {{
+  background:{soft};border:2px dashed {accent};border-radius:20px;
+}}
+QFrame[triageBar="true"] {{
+  background:{soft};border:1px solid {accent};border-radius:14px;
 }}
 QFrame[surfaceCard="true"], QFrame[card="true"], QGroupBox {{
   background:{surface};border:1px solid {border};border-radius:16px;

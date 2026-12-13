@@ -20,12 +20,13 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
-from app import icons, motion
+from app import icons, motion, win32_dwm
 from app.theme import Theme
+from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.2.0'
+APP_VERSION = '5.3.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -366,7 +367,20 @@ class MainWindow(QMainWindow):
         v.addWidget(bottom)
 
         self._setup_shortcuts()
+        app_inst = QApplication.instance()
+        if (app_inst is not None and sys.platform == 'win32'
+                and os.environ.get('QT_QPA_PLATFORM', '').lower() != 'offscreen'):
+            flt = getattr(app_inst, '_qy_chrome_filter', None)
+            if flt is None:
+                flt = win32_dwm.WindowChromeFilter(self)
+                app_inst._qy_chrome_filter = flt
+                app_inst.installEventFilter(flt)
+            else:
+                flt._main = self
+            self._chrome_filter = flt
+        self._toast = ToastHost(self)
         self._apply_theme_hooks()
+        win32_dwm.apply_window_chrome(self, self.theme.mode == 'dark')
 
         # 恢复窗口状态
         try:
@@ -420,7 +434,9 @@ class MainWindow(QMainWindow):
     def toggle_theme_mode(self):
         new_mode = 'light' if self.theme.mode == 'dark' else 'dark'
         self.apply_theme(new_mode, self.theme.accent, self.theme.font_scale)
-        self.show_status('已切换为深色主题' if new_mode == 'dark' else '已切换为浅色主题')
+        msg = '已切换为深色主题' if new_mode == 'dark' else '已切换为浅色主题'
+        self.show_status(msg)
+        self.show_toast(msg, tone='info')
 
     def toggle_sidebar(self, collapsed=None):
         if collapsed is None:
@@ -620,6 +636,39 @@ class MainWindow(QMainWindow):
                 w.cancel()
                 self.show_status('正在取消…')
 
+    def show_toast(self, text: str, tone: str = 'info', duration: int = 2400):
+        if hasattr(self, '_toast') and self._toast is not None:
+            self._toast.show_message(text, tone=tone, duration_ms=duration, theme=self.theme)
+
+    def goto_with_files(self, target_page: str, op_name, paths: list):
+        clean = [p for p in (paths or []) if os.path.exists(p)]
+        if op_name:
+            self.goto_feature(target_page, op_name)
+        else:
+            idx = self.page_index_by_title.get(target_page)
+            if idx is None:
+                self.show_status('未找到页面: ' + str(target_page))
+                return
+            self.goto_page(idx)
+        idx = self.page_index_by_title.get(target_page)
+        if idx is None or not clean:
+            return
+        page = self.pages[idx]
+        if hasattr(page, 'file_edit'):
+            val = clean[0] if (len(clean) == 1 and os.path.isdir(clean[0])) else '||'.join(clean)
+            page.file_edit.setText(val)
+        elif hasattr(page, 'root_edit'):
+            dirs = [p for p in clean if os.path.isdir(p)]
+            folder = dirs[0] if dirs else os.path.dirname(os.path.abspath(clean[0]))
+            page.root_edit.setText(folder)
+        elif hasattr(page, 'listw'):
+            files = [p for p in clean if os.path.isfile(p)]
+            if files:
+                page.listw.clear()
+                for f in files:
+                    page.listw.addItem(f)
+        self.show_toast(f'已带入 {len(clean)} 项到「{target_page}」', tone='ok')
+
     def show_status(self, text):
         self.status_label.setText(text)
 
@@ -795,6 +844,11 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_toast') and self._toast is not None and self._toast.isVisible():
+            self._toast.reposition()
 
 
 # ---------------------------------------------------------------- 单实例

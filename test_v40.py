@@ -502,6 +502,96 @@ class V40FeatureTests(unittest.TestCase):
         finally:
             win.close()
 
+    def test_v53_p0_ux_triage_search_toast_dwm(self):
+        from app import search_utils, win32_dwm
+        from app.command_palette import CommandPaletteDialog
+        from app.design import stylesheet
+        from app.home_workspace import clear_triage, show_triage, suggest_triage_actions
+
+        # 1) Pinyin initials, multi-token, and synonym scoring
+        self.assertGreater(search_utils.score_match('tm', '敏感信息脱敏', 'Word 工具'), 0)
+        self.assertGreater(search_utils.score_match('hb', '合并与拆分', '功能页面'), 0)
+        self.assertGreater(search_utils.score_match('cmm', '重命名', '重命名工具'), 0)
+        self.assertGreater(search_utils.score_match('pdf 水印', '添加水印', 'PDF 工具'), 0)
+        self.assertGreater(search_utils.score_match('变小', '按目标体积(KB)压缩', '图片工具'), 0)
+        self.assertEqual(search_utils.score_match('totally_missing_xyz', '添加水印', 'PDF 工具'), 0)
+
+        # Zero raw Dingbats or non-BMP emojis in P0 modules too
+        raw_dingbats = set('✔✘⚠✕▾①②③●○')
+        for p in [*Path('app').rglob('*.py'), Path('installer_entry.py')]:
+            for ln, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+                hit = [ch for ch in line if ch in raw_dingbats or ord(ch) > 0xFFFF]
+                self.assertFalse(hit, f'{p}:{ln} contains disallowed char {hit}')
+
+        # Prepare real sample paths for triage
+        tdir = self.root / 'triage'
+        sub = tdir / 'folder_a'
+        sub.mkdir(parents=True)
+        pdf_p = tdir / 'scan.pdf'
+        img_p = tdir / 'pic.png'
+        doc_p = tdir / 'note.docx'
+        xls_p = tdir / 'data.xlsx'
+        for p, data in ((pdf_p, b'%PDF'), (img_p, b'PNG'), (doc_p, b'PK'), (xls_p, b'PK')):
+            p.write_bytes(data)
+
+        _, pdf_acts = suggest_triage_actions([str(pdf_p)])
+        self.assertEqual(pdf_acts[0][1], '格式转换')
+        _, img_acts = suggest_triage_actions([str(img_p)])
+        self.assertEqual(img_acts[0][1], '格式转换')
+        _, doc_acts = suggest_triage_actions([str(doc_p)])
+        self.assertEqual(doc_acts[0][1], 'Word 工具')
+        _, xls_acts = suggest_triage_actions([str(xls_p)])
+        self.assertEqual(xls_acts[0][1], 'Excel 工具')
+        _, dir_acts = suggest_triage_actions([str(sub)])
+        self.assertEqual(dir_acts[0][1], '统一替换')
+
+        win = MainWindow()
+        win.show()
+        APP.processEvents()
+        try:
+            # 2) DWM safe offscreen behavior + QSS rules
+            self.assertFalse(win32_dwm.apply_window_chrome(win, True))
+            qss = stylesheet(win.theme)
+            for needle in ('QMessageBox', 'QInputDialog', 'QFrame#toastPill', 'QFrame[triageBar="true"]'):
+                self.assertIn(needle, qss)
+
+            # 3) Floating Toast notification works cleanly in offscreen mode
+            win.show_toast('已保存方案：测试', tone='ok')
+            self.assertEqual(win._toast.text(), '已保存方案：测试')
+            self.assertTrue(win._toast.isVisible())
+
+            # 4) CommandPalette Pinyin & multi-token filtering
+            pal = CommandPaletteDialog(win)
+            pal.search_edit.setText('tm')
+            APP.processEvents()
+            self.assertGreater(pal.listw.count(), 0)
+            pal.close()
+
+            # 5) HomePage search + triage flow + goto_with_files
+            home = win.pages[0]
+            home.search_edit.setText('pdf 水印')
+            APP.processEvents()
+            self.assertGreater(len(home.tool_area.cards), 0)
+            home.search_edit.clear()
+            APP.processEvents()
+
+            show_triage(home, [str(pdf_p)])
+            self.assertTrue(home.triage_bar.isVisible())
+            win.goto_with_files('PDF 工具', None, [str(pdf_p)])
+            APP.processEvents()
+            self.assertEqual(win.nav.currentRow(), win.page_index_by_title['PDF 工具'])
+            self.assertIn('scan.pdf', win.pages[win.page_index_by_title['PDF 工具']].file_edit.text())
+
+            win.goto_with_files('统一替换', None, [str(sub)])
+            self.assertIn('folder_a', win.pages[win.page_index_by_title['统一替换']].root_edit.text())
+
+            win.goto_with_files('合并与拆分', None, [str(pdf_p), str(doc_p)])
+            self.assertEqual(win.pages[win.page_index_by_title['合并与拆分']].listw.count(), 2)
+            clear_triage(home)
+            self.assertFalse(home.triage_bar.isVisible())
+        finally:
+            win.close()
+
     def test_v41_ai_builders_sandbox_security_and_agent_execution(self):
         out = self.root / 'agent_out'
         out.mkdir()

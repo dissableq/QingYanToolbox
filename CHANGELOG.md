@@ -1,5 +1,14 @@
 # 更新记录
 
+## 5.3.0 — 2026-12-13
+
+- **P0 交互质感与桌面体验全面提升**：
+  - **首页全局文件拖放智能分诊（`app/home_workspace.py`、`app/pages/special_pages.py`、`app/main.py`）**：支持直接将 PDF / 图片 / Word / Excel / PPT / 文本文件或文件夹拖入首页，Hero 卡片即时呈现青黛虚线拖放高亮并展开「智能推荐入口条」（例如识别 PDF 自动推荐离线 OCR 转 Word、拆分加密或交给 AI），点击即可通过 `MainWindow.goto_with_files()` 自动定位页面并直接带入文件。
+  - **离线拼音首字母 + 空格多词 + 同义词智能检索（`app/search_utils.py`、`app/command_palette.py`、`app/home_workspace.py`）**：零外部依赖基于 GB2312 首字母表与常用多音字映射实现离线检索增强——在 `Ctrl+K` 命令面板与首页筛选框中输入 `tm`（脱敏）、`hb`（合并）、`cmm`（重命名）、`pdf sy`（PDF 水印）或同义词 `变小`（压缩），均按相关度与近期使用频次智能置顶排序。
+  - **非阻塞悬浮 Toast 提示与自适应布局（`app/toast.py`、`app/pages/base.py`）**：新增右下角胶囊式悬浮 `ToastHost`（支持 `info/ok/warn/fail` 四种语义状态图标与淡入渐隐，不抢焦点、不遮挡点击），覆盖主题切换、收藏、方案保存/重置、文件带入与任务完成反馈；首页 Hero 卡片随窗口宽度自动在 `1×4` 与 `2×2` 间自适应切换。
+  - **Windows 原生暗色标题栏与弹窗主题化（`app/win32_dwm.py`、`app/design.py`）**：新增 DWM API 辅助模块并在全局安装 `WindowChromeFilter`，切换深色模式后主窗口、命令面板、备份弹窗及 `QMessageBox` / `QInputDialog` 同步启用 Windows 原生暗色标题栏与圆角窗框。
+  - **扩展验证**：在 `test_v40.py` 新增 `test_v53_p0_ux_triage_search_toast_dwm`，完成 4 张原生截图审阅与全量 17 组验证。
+
 ## 5.2.0 — 2026-12-12
 
 - **全站 23 页深度精细化、深浅色与强调色动态重绘、特殊页卡片升级及安装器动效完善**：

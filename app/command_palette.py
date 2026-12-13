@@ -6,7 +6,8 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QVBoxLayout)
 
-from app import icons, motion
+from app import icons, motion, search_utils
+from engine.store import load_recent
 
 
 class CommandPaletteDialog(QDialog):
@@ -30,7 +31,8 @@ class CommandPaletteDialog(QDialog):
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName('paletteSearch')
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setPlaceholderText('搜索全部工具、页面或快捷动作（如：脱敏、OCR、AI、深色）…')
+        self.search_edit.setPlaceholderText(
+            '支持关键词、拼音首字母、空格多词与同义词（如：pdf 水印、tm、ocr、深色）…')
         self.search_edit.installEventFilter(self)
         self.search_edit.textChanged.connect(self._refresh)
         layout.addWidget(self.search_edit)
@@ -43,6 +45,12 @@ class CommandPaletteDialog(QDialog):
         self.listw.itemDoubleClicked.connect(self._activate)
         layout.addWidget(self.listw, 1)
 
+        self._recent_freq = {}
+        try:
+            for p, o, _t, cnt in load_recent(main.RECORDS_DIR, 24):
+                self._recent_freq[(p, o)] = cnt
+        except Exception:
+            pass
         self._items = self._collect_entries()
         self._refresh()
         self.search_edit.setFocus()
@@ -78,18 +86,22 @@ class CommandPaletteDialog(QDialog):
         q = self.search_edit.text().strip().casefold()
         self.listw.clear()
         ink = self.main.theme.INK
-        shown = 0
-        for kind, title, cat, hint, cb in self._items:
-            if q and q not in f'{title} {cat} {hint}'.casefold():
+        matches = []
+        for idx, (kind, title, cat, hint, cb) in enumerate(self._items):
+            sc = search_utils.score_match(q, title, cat, hint) if q else 1
+            if sc <= 0:
                 continue
+            freq = self._recent_freq.get((cat if kind == 'op' else title, title if kind == 'op' else ''), 0)
+            boost = min(20, freq * 2) if kind != 'action' else 5
+            matches.append((sc + boost, -idx, kind, title, cat, hint, cb))
+        if q:
+            matches.sort(reverse=True)
+        for _score, _neg, kind, title, cat, hint, cb in matches[:80]:
             icon_name = icons.NAV_ICONS.get(title if kind == 'page' else cat, 'command')
             text = f'{title}    [{cat}]' + (f'  —  {hint}' if hint and hint != cat else '')
             it = QListWidgetItem(icons.get_icon(icon_name, 18, ink), text)
             it.setData(Qt.UserRole, cb)
             self.listw.addItem(it)
-            shown += 1
-            if shown >= 80:
-                break
         if self.listw.count() > 0:
             self.listw.setCurrentRow(0)
 

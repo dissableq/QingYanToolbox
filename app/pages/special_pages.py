@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog,
                                QWidget)
 
 from app import icons, motion
-from app.design import PageHeader
+from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from engine.store import ParamStore
 
@@ -66,8 +66,39 @@ class HomePage(QWidget):
     def __init__(self, parent_main):
         super().__init__()
         self.main = parent_main
+        self.setAcceptDrops(True)
         from app.home_workspace import build_home
         build_home(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        from app.home_workspace import layout_hero_cards
+        layout_hero_cards(self)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            if hasattr(self, 'hero_card'):
+                self.hero_card.setProperty('dragActive', True)
+                repolish(self.hero_card)
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event):
+        if hasattr(self, 'hero_card'):
+            self.hero_card.setProperty('dragActive', False)
+            repolish(self.hero_card)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        if hasattr(self, 'hero_card'):
+            self.hero_card.setProperty('dragActive', False)
+            repolish(self.hero_card)
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if os.path.exists(u.toLocalFile())]
+        if paths:
+            from app.home_workspace import show_triage
+            show_triage(self, paths)
+            if hasattr(self.main, 'show_toast'):
+                self.main.show_toast(f'已识别拖入的 {len(paths)} 项，请选择下方推荐操作', tone='info')
+            event.acceptProposedAction()
 
     def _rebuild_recent(self):
         from app.home_workspace import refresh_recent
