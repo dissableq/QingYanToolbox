@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.5.0'
+APP_VERSION = '5.6.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):

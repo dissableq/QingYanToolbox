@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -135,7 +136,7 @@ class BatchWorker(QThread):
             self.file_done.emit(r)
             self.progress.emit(done, total, name, time.time() - t0)
 
-        if workers <= 1:
+        def _run_batch_seq():
             for f in files:
                 if self._cancel:
                     break
@@ -145,6 +146,14 @@ class BatchWorker(QThread):
                 self.progress.emit(done, total, name, time.time() - t0)
                 r, name = self._run_one(f)
                 _record(r, name)
+
+        if workers <= 1:
+            if sys.platform == 'win32' and self.spec.kind == 'convert' and total >= 2:
+                from engine.convert_ops import ComOfficeSession
+                with ComOfficeSession():
+                    _run_batch_seq()
+            else:
+                _run_batch_seq()
         else:
             if files:
                 self.progress.emit(0, total, os.path.basename(files[0]), 0.0)

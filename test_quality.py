@@ -223,12 +223,12 @@ class QualityTests(unittest.TestCase):
     def payload(self, name='payload.zip', valid=True):
         p=self.root/name
         with zipfile.ZipFile(p,'w') as z:
-            z.writestr('青雁批量工具箱v3.exe' if valid else 'missing.txt', b'new program')
+            z.writestr('青雁批量工具箱.exe' if valid else 'missing.txt', b'new program')
             z.writestr('_internal/data.txt', b'resource')
         return str(p)
 
     def test_cancelled_upgrade_preserves_old_install(self):
-        target=self.root/'installed'; target.mkdir(); old=target/'青雁批量工具箱v3.exe'; old.write_bytes(b'old')
+        target=self.root/'installed'; target.mkdir(); old=target/'青雁批量工具箱.exe'; old.write_bytes(b'old')
         with patch.object(installer,'create_shortcuts'):
             rc=installer.do_install(self.payload(),str(target),{'exe':old.name},should_cancel=lambda:True)
         self.assertEqual(rc,-1); self.assertEqual(old.read_bytes(),b'old')
@@ -236,7 +236,7 @@ class QualityTests(unittest.TestCase):
     def test_invalid_payload_does_not_modify_existing_install(self):
         target=self.root/'installed'; target.mkdir(); keep=target/'keep.txt'; keep.write_text('keep')
         with patch.object(installer,'create_shortcuts'):
-            rc=installer.do_install(self.payload(valid=False),str(target),{'exe':'青雁批量工具箱v3.exe'})
+            rc=installer.do_install(self.payload(valid=False),str(target),{'exe':'青雁批量工具箱.exe'})
         self.assertNotEqual(rc,0); self.assertEqual(sorted(x.name for x in target.iterdir()),['keep.txt'])
 
     def test_install_zip_rejects_path_traversal(self):
@@ -246,7 +246,7 @@ class QualityTests(unittest.TestCase):
 
     def test_failed_commit_restores_all_old_program_bytes(self):
         target=self.root/'installed'; target.mkdir()
-        exe=target/'青雁批量工具箱v3.exe'; exe.write_bytes(b'old exe')
+        exe=target/'青雁批量工具箱.exe'; exe.write_bytes(b'old exe')
         old=target/'_internal';old.mkdir();(old/'data.txt').write_bytes(b'old data')
         original_replace=os.replace
         def fail_once(src,dst):
@@ -260,7 +260,7 @@ class QualityTests(unittest.TestCase):
 
     def test_upgrade_removes_only_obsolete_owned_files(self):
         target=self.root/'installed'
-        meta={'exe':'青雁批量工具箱v3.exe','shortcuts':False}
+        meta={'exe':'青雁批量工具箱.exe','shortcuts':False}
         self.assertEqual(installer.do_install(self.payload(),str(target),meta),0)
         keep=target/'personal.txt';keep.write_text('keep')
         new=self.root/'next.zip'
@@ -278,10 +278,52 @@ class QualityTests(unittest.TestCase):
     def test_uninstall_keeps_non_application_files(self):
         target=self.root/'installed'
         with patch.object(installer,'create_shortcuts'),patch.object(installer,'remove_shortcuts'):
-            self.assertEqual(installer.do_install(self.payload(),str(target),{'exe':'青雁批量工具箱v3.exe'}),0)
+            self.assertEqual(installer.do_install(self.payload(),str(target),{'exe':'青雁批量工具箱.exe'}),0)
             keep=target/'my-notes.txt'; keep.write_text('keep')
             installer.uninstall(str(target))
         self.assertEqual(keep.read_text(),'keep')
+
+    def test_upgrade_from_legacy_v3_migrates_exe_and_manifest(self):
+        import json
+        target=self.root/'legacy_v3'
+        target.mkdir()
+        (target/'青雁批量工具箱v3.exe').write_bytes(b'old v3 exe')
+        (target/'_internal').mkdir()
+        (target/'_internal'/'old.txt').write_bytes(b'obsolete')
+        keep=target/'personal.txt'; keep.write_text('keep me')
+        (target/installer.MANIFEST).write_text(
+            json.dumps({'app':'青雁批量工具箱v3','version':'5.5.0',
+                        'files':['青雁批量工具箱v3.exe','_internal/old.txt']},ensure_ascii=False),
+            encoding='utf-8')
+        meta={'exe':'青雁批量工具箱.exe','shortcuts':False}
+        rc=installer.do_install(self.payload(),str(target),meta)
+        self.assertEqual(rc,0)
+        self.assertTrue((target/'青雁批量工具箱.exe').is_file())
+        self.assertFalse((target/'青雁批量工具箱v3.exe').exists())
+        self.assertFalse((target/'_internal'/'old.txt').exists())
+        self.assertEqual(keep.read_text(),'keep me')
+        new_manifest=json.loads((target/installer.MANIFEST).read_text(encoding='utf-8'))
+        self.assertEqual(new_manifest['app'],'青雁批量工具箱')
+        with patch.object(installer,'remove_shortcuts'):
+            installer.uninstall(str(target))
+        self.assertEqual(keep.read_text(),'keep me')
+        self.assertFalse((target/'青雁批量工具箱.exe').exists())
+
+    def test_failed_legacy_v3_upgrade_rolls_back_v3_exe(self):
+        target=self.root/'legacy_v3_rollback'
+        target.mkdir()
+        legacy_exe=target/'青雁批量工具箱v3.exe'
+        legacy_exe.write_bytes(b'legacy v3 bytes')
+        original_replace=os.replace
+        def fail_on_data(src,dst):
+            if '.qingyan-stage-' in str(src) and str(dst).endswith('data.txt'):
+                raise PermissionError('simulated lock')
+            return original_replace(src,dst)
+        with patch.object(installer.os,'replace',side_effect=fail_on_data):
+            rc=installer.do_install(self.payload(),str(target),{'exe':'青雁批量工具箱.exe','shortcuts':False})
+        self.assertEqual(rc,1)
+        self.assertEqual(legacy_exe.read_bytes(),b'legacy v3 bytes')
+        self.assertFalse((target/'青雁批量工具箱.exe').exists())
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

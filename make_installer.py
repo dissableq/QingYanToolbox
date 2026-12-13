@@ -9,7 +9,7 @@
 之所以自制安装器: Inno Setup 的 ISCC.exe 需从 GitHub 下载, 本机网络不可达。
 
 用法:
-    python make_installer.py --dist dist_new2/青雁批量工具箱v3
+    python make_installer.py --dist dist/青雁批量工具箱
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ import sys
 import zipfile
 
 APP_NAME = '青雁批量工具箱'
-APP_DIR = '青雁批量工具箱v3'
-VERSION = '5.5.0'
+APP_DIR = '青雁批量工具箱'
+VERSION = '5.6.0'
 
 
 def _run(cmd, **kw):
@@ -92,7 +92,7 @@ def main() -> int:
         if len(stale) > 8:
             print(f'    ...等 {len(stale) - 8} 个')
         print('    pyinstaller --noconfirm --clean --distpath dist '
-              '--workpath build/pyi 青雁批量工具箱v3.spec')
+              '--workpath build/pyi 青雁批量工具箱.spec')
         return 1
 
     os.makedirs(args.out, exist_ok=True)

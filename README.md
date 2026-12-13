@@ -1,15 +1,15 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.5.0**，提供 23 个页面和 196 个操作入口。
+面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.6.0**，提供 23 个页面和 196 个操作入口。
 
-采用「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑桌面界面与安装向导，并在安全性能底座（Windows DPAPI 加密保存 API Key、AI 沙箱独立子进程超时强杀与读路径白名单、`records_index.json` 索引缓存与首屏延后加载、多步任务独立撤销、批处理并发线程池）与办公深水区能力（**离线 OCR 双层可搜索 PDF**、**结果即时预览抽屉**、**AI SSE 流式输出与多轮微调**、**仅当前用户 HKCU 资源管理器右键菜单与 `--pipeline` 命令行自动化**）全面升级，支持本地 Ollama / LM Studio 或自备 API Key（默认零联网）。
+采用「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑桌面界面与安装向导，并在安全性能底座（Windows DPAPI 加密保存 API Key、AI 沙箱独立子进程超时强杀与读路径白名单、`records_index.json` 索引缓存与首屏延后加载、多步任务独立撤销、批处理并发线程池）、办公深水区能力（**离线 OCR 双层可搜索 PDF**、**结果即时预览抽屉**、**AI SSE 流式输出与多轮微调**、**仅当前用户 HKCU 资源管理器右键菜单与 `--pipeline` 命令行自动化**）以及工程化架构（**统一主程序 `青雁批量工具箱.exe` 与旧版自动升级迁移**、**Office COM 批处理实例复用**、页面/处理器模块化与 `charset-normalizer` 单一编码检测依赖）全面升级，支持本地 Ollama / LM Studio 或自备 API Key（默认零联网）。
 
 ## 下载与运行
 
 在 [Releases 下载最新版](https://github.com/dissableq/QingYanToolbox/releases/latest)：
 
 - `QingYanToolbox-版本号-setup.exe`：Windows 安装包。
-- `QingYanToolbox-版本号-windows-x64.zip`：免安装版，完整解压后运行“青雁批量工具箱v3.exe”，保留 `_internal` 目录。
+- `QingYanToolbox-版本号-windows-x64.zip`：免安装版，完整解压后运行“青雁批量工具箱.exe”，保留 `_internal` 目录。
 - `QingYanToolbox-版本号-source.zip`：对应版本的源码。
 - `SHA256SUMS.txt`：上述文件的 SHA-256 校验值。
 
@@ -63,7 +63,7 @@ python scripts/release.py build
 
 完整测试共 17 组，需要 Windows、本机 Office 和“Microsoft Print to PDF”。GitHub Actions 运行不依赖 Office 与打印机的 14 组测试；转换、真实设备和完整界面流程仍需本机验证。打包脚本会校验版本、构建程序与安装包、运行打包自检，并生成源码包和校验值。
 
-构建使用正式的中文 `青雁批量工具箱v3.spec`。它限制构建时的 DLL 搜索路径，避免混入其他软件的运行库。
+构建使用正式的中文 `青雁批量工具箱.spec`。它限制构建时的 DLL 搜索路径，避免混入其他软件的运行库。
 
 ## 参与与许可
 

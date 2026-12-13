@@ -428,11 +428,11 @@ class V40FeatureTests(unittest.TestCase):
         # Installer Splash + Wizard across Setup -> Progress -> Finish
         zip_p = self.root / 'payload.zip'
         with zipfile.ZipFile(zip_p, 'w') as zf:
-            zf.writestr('青雁批量工具箱v3.exe', b'exe')
+            zf.writestr('青雁批量工具箱.exe', b'exe')
             zf.writestr('_internal/ok.txt', b'1')
         splash = ie._show_splash(APP)
         self.assertIsNotNone(splash)
-        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱v3.exe', 'version': ie.VERSION}, splash=splash)
+        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱.exe', 'version': ie.VERSION}, splash=splash)
         try:
             self.assertEqual(wiz.stack.currentIndex(), 0)
             self.assertTrue(wiz.cb_shortcut.isChecked())
@@ -1245,8 +1245,8 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
 
         zip_p = self.root / 'p2_payload.zip'
         with zipfile.ZipFile(zip_p, 'w') as zf:
-            zf.writestr('青雁批量工具箱v3.exe', b'exe')
-        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱v3.exe', 'version': ie.VERSION})
+            zf.writestr('青雁批量工具箱.exe', b'exe')
+        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱.exe', 'version': ie.VERSION})
         try:
             self.assertFalse(wiz.cb_context_menu.isChecked())
         finally:
@@ -1321,6 +1321,182 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
                         self.assertFalse(hit, f'{p}:{ln} contains disallowed char {hit}')
             finally:
                 win.close()
+
+    def test_v56_p3_modular_com_migration_deps(self):
+        import types
+        import installer_entry as ie
+        from app.pages import special_pages as sp
+        from engine import advanced_ops as ao
+        from engine import convert_ops, ops
+        from engine.core import BatchWorker, TaskSpec
+
+        # 1. Modularization facades preserve 100% of exports and compact file sizes
+        expected_sp = (
+            '_to_int', '_rec_files', '_section_header', 'page_index',
+            'HomePage', 'FileDropList', 'MergePage', 'ToolsPage',
+            'RecordsPage', 'TrashPage', 'PipelinePage', 'SettingsPage',
+            'HelpPage', 'AboutPage', 'OfficeTemplatesPage',
+        )
+        for name in expected_sp:
+            self.assertTrue(hasattr(sp, name), f'special_pages missing {name}')
+
+        expected_ao = (
+            '_replace', '_uniq_out', '_bak', '_out', '_drop_bak', '_zip_ok',
+            '_word_xml_ops', 'docx_remove_comments', 'docx_remove_links',
+            'docx_remove_fields', 'docx_accept_revisions', 'docx_remove_macros',
+            'docx_remove_watermark', 'docx_remove_header_footer',
+            'docx_set_background', 'docx_extract_images', 'docx_set_content_style',
+            'docx_set_page_style', 'docx_meta', 'docx_split_by_paragraphs',
+            'xlsx_remove_images', 'xlsx_remove_header_footer', 'xlsx_set_header_footer',
+            'xlsx_remove_macros', 'xlsx_convert_format', 'xlsx_split',
+            'xlsx_merge_files', 'xlsx_sheet_delete_replace', 'xlsx_sheet_insert',
+            'xlsx_extract_images', 'xlsx_meta',
+            'pptx_remove_images', 'pptx_remove_notes', 'pptx_extract_notes',
+            'pptx_remove_header_footer', 'pptx_remove_macros', 'pptx_set_background',
+            '_clone_slide', 'pptx_split', 'pptx_merge_files', 'pptx_extract_slides',
+            'pptx_extract_images', 'pptx_compress', 'pptx_meta',
+            '_pdf_reader', 'pdf_delete_blank_pages', 'pdf_delete_pages',
+            'pdf_extract_images', 'pdf_meta', 'pdf_compress', 'pdf_add_link',
+            'pdf_remove_links', 'pdf_crop', 'pdf_resize', 'pdf_grayscale',
+            'pdf_remove_header_footer', 'pdf_add_seal',
+            '_sniff', '_text_out', '_orig_eol', 'text_delete_replace_lines',
+            'text_insert_lines', 'text_md_to_docx', 'text_html_to_docx',
+            'text_json_convert', 'text_replace_by_excel',
+            'image_erase', 'image_merge_files',
+            'files_merge_folders', 'files_delete_folder',
+            'files_create_from_excel', 'files_copy_by_excel', 'regexp_builder',
+        )
+        for name in expected_ao:
+            self.assertTrue(callable(getattr(ao, name, None)), f'advanced_ops missing {name}')
+
+        raw_dingbats = set('✔✘⚠✕▾①②③●○')
+        for p in [*Path('app/pages/special').glob('*.py'), *Path('engine/ops_modules').glob('*.py')]:
+            lines = p.read_text(encoding='utf-8').splitlines()
+            self.assertLess(len(lines), 550, f'{p} exceeds 550 lines ({len(lines)})')
+            for ln, line in enumerate(lines, 1):
+                hit = [ch for ch in line if ch in raw_dingbats or ord(ch) > 0xFFFF]
+                self.assertFalse(hit, f'{p}:{ln} contains disallowed char {hit}')
+
+        # 2. ComOfficeSession reuses single COM instance per batch and recovers on error
+        state = {'dispatches': [], 'co_init': 0, 'co_uninit': 0, 'fail_once': False}
+
+        class _FakeDoc:
+            def __init__(self, app_rec):
+                self._rec = app_rec
+
+            def ExportAsFixedFormat(self, out_path, fmt):
+                self._rec['exports'] += 1
+                Path(out_path).write_bytes(b'%PDF-1.4\n%fake')
+
+            def Close(self, save=False):
+                self._rec['closes'] += 1
+
+        class _FakeDocs:
+            def __init__(self, app_rec):
+                self._rec = app_rec
+
+            def Open(self, path, ReadOnly=True):
+                self._rec['opens'] += 1
+                if state['fail_once']:
+                    state['fail_once'] = False
+                    raise RuntimeError('simulated COM busy')
+                return _FakeDoc(self._rec)
+
+        class _FakeWordApp:
+            def __init__(self, prog):
+                self._rec = {'prog': prog, 'opens': 0, 'exports': 0, 'closes': 0, 'quits': 0}
+                state['dispatches'].append(self._rec)
+                self.Documents = _FakeDocs(self._rec)
+                self.Visible = True
+                self.DisplayAlerts = 1
+
+            def Quit(self):
+                self._rec['quits'] += 1
+
+        fake_client = types.ModuleType('win32com.client')
+        fake_client.DispatchEx = lambda prog: _FakeWordApp(prog)
+        fake_win32com = types.ModuleType('win32com')
+        fake_win32com.client = fake_client
+        fake_pythoncom = types.ModuleType('pythoncom')
+        fake_pythoncom.CoInitialize = lambda: state.__setitem__('co_init', state['co_init'] + 1)
+        fake_pythoncom.CoUninitialize = lambda: state.__setitem__('co_uninit', state['co_uninit'] + 1)
+
+        with patch.dict(sys.modules, {
+            'win32com': fake_win32com,
+            'win32com.client': fake_client,
+            'pythoncom': fake_pythoncom,
+        }):
+            com_dir = self.root / 'com_docs'
+            com_dir.mkdir()
+            docs = []
+            for i in range(3):
+                fp = com_dir / f'd{i}.docx'
+                fp.write_bytes(b'docx')
+                docs.append(str(fp))
+
+            with convert_ops.ComOfficeSession():
+                for i, fp in enumerate(docs):
+                    out_pdf = str(com_dir / f'out_{i}.pdf')
+                    convert_ops._office_to_pdf(fp, out_pdf)
+                self.assertEqual(len(state['dispatches']), 1)
+                self.assertEqual(state['dispatches'][0]['opens'], 3)
+                self.assertEqual(state['dispatches'][0]['closes'], 3)
+                self.assertEqual(state['dispatches'][0]['quits'], 0)
+            self.assertEqual(state['dispatches'][0]['quits'], 1)
+            self.assertEqual(state['co_uninit'], 1)
+
+            # Error recovery: drop failed COM instance and retry cleanly with a new one
+            state['dispatches'].clear()
+            state['co_init'] = 0
+            state['co_uninit'] = 0
+            state['fail_once'] = True
+            with convert_ops.ComOfficeSession():
+                convert_ops._office_to_pdf(docs[0], str(com_dir / 'rec_0.pdf'))
+                convert_ops._office_to_pdf(docs[1], str(com_dir / 'rec_1.pdf'))
+            self.assertEqual(len(state['dispatches']), 2)
+            self.assertEqual(state['dispatches'][0]['quits'], 1)
+            self.assertEqual(state['dispatches'][1]['quits'], 1)
+
+            # BatchWorker integration reuses one COM instance for convert batch
+            state['dispatches'].clear()
+            out_batch = self.root / 'com_batch_out'
+            worker = BatchWorker(
+                TaskSpec('convert', '格式转换', docs[:2], {'convert': 'office2pdf', 'out_dir': str(out_batch)}),
+                convert_ops.convert_file,
+                str(self.root / 'rec'),
+            )
+            worker.run()
+            self.assertEqual(len(state['dispatches']), 1)
+            self.assertEqual(state['dispatches'][0]['opens'], 2)
+            self.assertEqual(state['dispatches'][0]['quits'], 1)
+
+        # 3. Executable rename + legacy upgrade cleanup assertions
+        self.assertEqual(ie.APP_DIR, '青雁批量工具箱')
+        self.assertTrue(ie.default_install_dir().endswith(os.path.join('Programs', '青雁批量工具箱')))
+        cleanup_ps = ie.shortcut_cleanup_script(r'C:\Apps\QY')
+        self.assertIn('青雁批量工具箱.lnk', cleanup_ps)
+        self.assertIn('青雁批量工具箱v3.lnk', cleanup_ps)
+        uninst_dir = self.root / 'uninst_chk'
+        uninst_dir.mkdir()
+        ie.write_uninstaller(str(uninst_dir), {'exe': '青雁批量工具箱.exe'})
+        ps_txt = (uninst_dir / 'uninstall.ps1').read_text(encoding='utf-8-sig')
+        self.assertIn("'青雁批量工具箱', '青雁批量工具箱v3'", ps_txt)
+
+        # 4. detect_encoding works purely via charset_normalizer without chardet
+        enc_dir = self.root / 'enc_chk'
+        enc_dir.mkdir()
+        p_utf8 = enc_dir / 'u8.txt'
+        p_utf8.write_text('青雁工具箱 UTF-8 测试内容', encoding='utf-8')
+        p_gbk = enc_dir / 'gbk.txt'
+        p_gbk.write_bytes('青雁工具箱简体中文编码探测测试'.encode('gb18030'))
+        p_big5 = enc_dir / 'big5.txt'
+        p_big5.write_bytes(('繁體中文編碼測試檔案內容，請正確識別為正體中文編碼格式。' * 4).encode('big5'))
+        with patch.dict(sys.modules, {'chardet': None}):
+            self.assertEqual(ops.detect_encoding(str(p_utf8)), 'utf-8')
+            self.assertEqual(ops.detect_encoding(str(p_gbk)), 'gb18030')
+            big5_enc = ops.detect_encoding(str(p_big5))
+            self.assertTrue(big5_enc)
+            p_big5.read_bytes().decode(big5_enc)
 
 
 if __name__ == '__main__':

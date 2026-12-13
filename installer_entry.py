@@ -6,7 +6,7 @@
 
 安装向导(PySide6 实现, 提供常规安装体验):
   1. 欢迎页 —— 显示版本、占用空间、可选"安装后启动"
-  2. 路径选择 —— 默认 %LOCALAPPDATA%\\Programs\\青雁批量工具箱v3, 可自选
+  2. 路径选择 —— 默认 %LOCALAPPDATA%\\Programs\\青雁批量工具箱, 可自选
   3. 安装前校验 —— 磁盘空间、可写性、覆盖已有安装确认
   4. 安装进度 —— 后台线程解压, 界面不卡死, 可取消
   5. 完成页 —— 建快捷方式、可立即启动
@@ -32,8 +32,11 @@ import zipfile
 
 
 APP_NAME = '青雁批量工具箱'
-APP_DIR = '青雁批量工具箱v3'
-VERSION = '5.5.0'
+APP_DIR = '青雁批量工具箱'
+LEGACY_APP_DIRS = ('青雁批量工具箱v3',)
+LEGACY_EXES = ('青雁批量工具箱v3.exe',)
+_VALID_APP_DIRS = (APP_DIR, *LEGACY_APP_DIRS)
+VERSION = '5.6.0'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'
@@ -157,6 +160,42 @@ def _create_shortcut(exe_path: str, lnk_path: str, desc: str) -> None:
     return os.path.exists(lnk_path)
 
 
+def _cleanup_legacy_shortcuts(target: str) -> None:
+    """清理指向同安装目录的旧版 v3 快捷方式, 避免升级后并存两个入口。"""
+    sd = shortcut_dir()
+    dk = desktop_dir()
+    candidates = []
+    for leg in LEGACY_APP_DIRS:
+        candidates.append(os.path.join(sd, f'{leg}.lnk'))
+        candidates.append(os.path.join(sd, f'卸载 {leg}.lnk'))
+        if dk and os.path.isdir(dk):
+            candidates.append(os.path.join(dk, f'{leg}.lnk'))
+    existing = [p for p in candidates if os.path.exists(p)]
+    if not existing:
+        return
+
+    def quote(value):
+        return "'" + str(value).replace("'", "''") + "'"
+
+    ps = (
+        "$shell = New-Object -ComObject WScript.Shell\n"
+        "$shortcutRoot = " + quote(os.path.abspath(target).rstrip('\\') + '\\') + "\n"
+        "foreach ($link in @(" + ','.join(quote(p) for p in existing) + ")) {\n"
+        " if (Test-Path -LiteralPath $link) {\n"
+        "  $destination = $shell.CreateShortcut($link).TargetPath\n"
+        "  if ($destination.StartsWith($shortcutRoot, [StringComparison]::OrdinalIgnoreCase)) {\n"
+        "   Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue\n"
+        "  }\n"
+        " }\n"
+        "}\n"
+    )
+    subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
+        capture_output=True, timeout=30,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+
+
 def create_shortcuts(target: str, meta: dict,
                      desktop: bool = True) -> None:
     """建快捷方式。开始菜单始终创建; 桌面快捷方式按需。"""
@@ -175,6 +214,7 @@ def create_shortcuts(target: str, meta: dict,
             if os.path.isdir(dk):
                 _create_shortcut(exe_path, os.path.join(dk, f'{APP_DIR}.lnk'),
                                  f'{APP_NAME} v{ver}')
+        _cleanup_legacy_shortcuts(target)
     except Exception as e:
         _log(f'快捷方式部分失败(不影响使用): {e}')
     try:
@@ -256,9 +296,12 @@ def unregister_context_menu(target_root: str = '') -> bool:
 
 def shortcut_cleanup_script(target, desktop=True):
     def quote(value): return "'" + value.replace("'", "''") + "'"
-    paths = [os.path.join(shortcut_dir(), f'{APP_DIR}.lnk'),
-             os.path.join(shortcut_dir(), f'卸载 {APP_DIR}.lnk')]
-    if desktop: paths.append(os.path.join(desktop_dir(), f'{APP_DIR}.lnk'))
+    paths = []
+    for name in _VALID_APP_DIRS:
+        paths.append(os.path.join(shortcut_dir(), f'{name}.lnk'))
+        paths.append(os.path.join(shortcut_dir(), f'卸载 {name}.lnk'))
+        if desktop:
+            paths.append(os.path.join(desktop_dir(), f'{name}.lnk'))
     ctx_keys = ','.join(quote('HKCU:\\' + k) for k in _CONTEXT_MENU_KEYS)
     return ("$shell = New-Object -ComObject WScript.Shell\n" +
             "$shortcutRoot = " + quote(os.path.abspath(target).rstrip('\\') + '\\') + "\n" +
@@ -290,7 +333,7 @@ $root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
 $manifestPath = Join-Path $root '.qingyan-install.json'
 try {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.app -ne '青雁批量工具箱v3') { throw '安装清单无效' }
+    if ($manifest.app -notin @('青雁批量工具箱', '青雁批量工具箱v3')) { throw '安装清单无效' }
     $paths = @($manifest.files | ForEach-Object {
         $p = [IO.Path]::GetFullPath((Join-Path $root $_))
         if (-not $p.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw '路径无效' }
@@ -337,7 +380,7 @@ def uninstall(target):
             manifest = json.load(f)
     except (OSError, ValueError) as e:
         raise ValueError('无法确认安装目录，未删除任何文件') from e
-    if manifest.get('app') != APP_DIR or not isinstance(manifest.get('files'), list):
+    if manifest.get('app') not in _VALID_APP_DIRS or not isinstance(manifest.get('files'), list):
         raise ValueError('安装清单无效')
     paths = [_inside(target, name) for name in manifest['files']]
     failures = []
@@ -401,17 +444,23 @@ def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
         if not os.path.isfile(_inside(stage, exe)):
             _log('安装包中缺少主程序')
             return 1
-        if existed and os.listdir(target) and not os.path.isfile(os.path.join(target, exe)):
+        known_exes = (exe, *LEGACY_EXES)
+        if existed and os.listdir(target) and not any(
+            os.path.isfile(os.path.join(target, cand)) for cand in known_exes
+        ):
             raise ValueError('目标不是现有应用目录，请选择空文件夹或原安装目录')
         previous_names = []
         previous_manifest = os.path.join(target, MANIFEST)
         if os.path.isfile(previous_manifest):
             with open(previous_manifest, encoding='utf-8') as f:
                 previous = json.load(f)
-            if previous.get('app') != APP_DIR or not isinstance(previous.get('files'), list):
+            if previous.get('app') not in _VALID_APP_DIRS or not isinstance(previous.get('files'), list):
                 raise ValueError('原安装清单无效，请选择新的空文件夹')
             previous_names = previous['files']
             for name in previous_names: _inside(target, name)
+        for leg in LEGACY_EXES:
+            if leg != exe and leg not in previous_names and os.path.isfile(os.path.join(target, leg)):
+                previous_names.append(leg)
         write_uninstaller(stage, meta, target)
         names = [os.path.relpath(os.path.join(dp, fn), stage).replace('\\', '/')
                  for dp, _, fs in os.walk(stage) for fn in fs]

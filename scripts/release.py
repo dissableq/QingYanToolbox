@@ -11,7 +11,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = '青雁批量工具箱v3'
+APP = '青雁批量工具箱'
 VERSION_FILES = {'app/main.py': 'APP_VERSION', 'installer_entry.py': 'VERSION',
                  'make_installer.py': 'VERSION'}
 

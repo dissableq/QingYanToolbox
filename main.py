@@ -3,7 +3,7 @@
 
     python main.py                  # 直接运行
     pythonw main.py                 # 无控制台运行(打包用)
-    青雁批量工具箱v3.exe --smoke     # 打包环境自检(安装后验证依赖完整性)
+    青雁批量工具箱.exe --smoke     # 打包环境自检(安装后验证依赖完整性)
 """
 import os
 import sys

@@ -1,6 +1,6 @@
-# 青雁批量工具箱 v5.5.0
+# 青雁批量工具箱 v5.6.0
 
-Windows 离线优先文件批量处理工作台，共 23 个页面、196 个操作入口。在「**青瓷工坊（Porcelain & Ink Atelier）**」界面体验与安全性能底座之上，**v5.5.0** 新增**离线 OCR 双层可搜索 PDF**、**结果即时内嵌预览抽屉**、**AI SSE 流式响应与多轮微调对话**，以及**仅当前用户 HKCU 资源管理器右键菜单集成与无界面命令行（`--pipeline`）调度**。
+Windows 离线优先文件批量处理工作台，共 23 个页面、196 个操作入口。在「**青瓷工坊（Porcelain & Ink Atelier）**」界面体验、安全性能底座、**离线 OCR 双层可搜索 PDF**、**结果即时预览抽屉**、**AI SSE 流式多轮对话**与 **HKCU 右键菜单 / `--pipeline` CLI** 基础上，**v5.6.0** 统一主程序与安装包命名为 `青雁批量工具箱.exe`（自动平滑升级并清理旧版 `v3` 程序及快捷方式）、为多文件格式转换启用 **Office COM 实例批内复用**，并完成大型 UI/引擎模块拆分与编码检测依赖精简。
 
 ## 工作台导航、并发与台账撤销
 
@@ -77,8 +77,8 @@ python main.py
 
 ```powershell
 python -m pip install -r requirements-build.txt
-python -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyi 青雁批量工具箱v3.spec
-python make_installer.py --dist dist/青雁批量工具箱v3
+python -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyi 青雁批量工具箱.spec
+python make_installer.py --dist dist/青雁批量工具箱
 ```
 
 使用正式中文 spec，以包含必要资源并避免误用其他软件的 DLL。

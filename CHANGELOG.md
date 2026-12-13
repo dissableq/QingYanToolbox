@@ -1,5 +1,14 @@
 # 更新记录
 
+## 5.6.0 — 2026-12-13
+
+- **P3 架构收口、性能协同与发行统一优化**：
+  - **主程序与安装包统一命名 + 旧版自动迁移（`青雁批量工具箱.spec`、`installer_entry.py`、`make_installer.py`、`scripts/release.py`、`version_info.py`、`main.py`）**：将打包入口由历史 `青雁批量工具箱v3.exe` 正式更名为 `青雁批量工具箱.exe`，默认安装路径收口为 `%LOCALAPPDATA%\Programs\青雁批量工具箱`；安装器同时识别并原子升级旧版 `v3` 安装目录与清单，自动清理残留 `青雁批量工具箱v3.exe` 与旧版快捷方式，并在覆盖失败时完整回滚恢复旧程序；卸载脚本同步兼容新旧安装清单。
+  - **Office COM 批处理会话复用（`engine/convert_ops.py`、`engine/core.py`）**：在 `engine/convert_ops.py` 新增线程局部 `ComOfficeSession` 上下文管理器并接入 `BatchWorker` 批量格式转换调度，同一批量转换任务中的多份 Word/Excel/PPT 复用单个 COM 实例、逐篇释放文档对象并在单次异常时自动销毁重建后重试，同时将静默吞错改为结构化调试日志记录（修复 `_com_read_text()` 对 PowerPoint 设置 `Visible` 触发无谓异常的问题）。
+  - **大模块结构化拆分（`app/pages/special/`、`engine/ops_modules/`）**：将超过 2,100 行的 `app/pages/special_pages.py` 与 `engine/advanced_ops.py` 按领域拆分至独立子模块包（每文件控制在 450 行以内），并在原入口保留完整向后兼容导出与全部内部辅助符号。
+  - **编码检测依赖精简（`engine/ops.py`、`engine/ai_sandbox.py`、`requirements.txt`、`THIRD_PARTY_NOTICES.md`）**：将 `detect_encoding()` 回退检测统一切换至已在依赖树内的 `charset_normalizer`，移除冗余的 `chardet` 依赖与第三方声明。
+  - **扩展验证**：更新 `test_quality.py` 新增旧版 `v3` 升级迁移与失败回滚专项用例，在 `test_v40.py` 新增 `test_v56_p3_modular_com_migration_deps`，核验许可证收集（`scripts/collect_licenses.py`）及安装向导/主界面原生截图。
+
 ## 5.5.0 — 2026-12-13
 
 - **P2 核心办公能力与系统集成升级**（操作数扩展至 196 项）：

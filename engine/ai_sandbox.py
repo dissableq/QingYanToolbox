@@ -34,7 +34,7 @@ ALLOWED_MODULES = frozenset({
     'copy', 'operator', 'string', 'base64', 'struct', 'random', 'pathlib',
     'os.path',
     'docx', 'docxcompose', 'openpyxl', 'pptx', 'pypdf', 'pymupdf', 'fitz',
-    'PIL', 'reportlab', 'lxml', 'chardet', 'charset_normalizer',
+    'PIL', 'reportlab', 'lxml', 'charset_normalizer',
     'engine.extra_ops', 'engine.ocr_ops', 'engine.office_ops',
     'engine.merge_ops', 'engine.ops', 'engine.convert_ops',
     'engine.safety', 'engine.ai_builders',

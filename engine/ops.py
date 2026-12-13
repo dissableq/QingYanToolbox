@@ -65,9 +65,9 @@ def _uniq_path(p: str) -> str:
 
 # ---------------------------------------------------------------- 编码探测
 def detect_encoding(path: str, sample_size: int = 262144) -> str:
-    """编码探测: BOM 检查 → 严格解码候选(utf-8/gb18030) → chardet。
+    """编码探测: BOM 检查 → 严格解码候选(utf-8/gb18030) → charset_normalizer。
 
-    chardet 对短中文 GBK 文本常误判为 iso-8859-x, 故先做严格解码候选。
+    统计检测器对短中文 GBK 文本常误判为 iso-8859-x, 故先做严格解码候选。
     gb18030 是 GBK/GB2312 的超集, 严格解码成功即可确信是简中编码。
 
     安全要求: 采样块按字节截断, 很可能正好切断一个多字节字符。此时
@@ -112,14 +112,14 @@ def detect_encoding(path: str, sample_size: int = 262144) -> str:
     for enc in ('utf-8', 'gb18030'):
         if _strict_ok(raw, enc):
             return enc
-    # 两种候选都不行, 可能是 Latin-1/Big5 等。交给 chardet。
+    # 两种候选都不行, 可能是 Latin-1/Big5 等, 交给 charset_normalizer。
     try:
-        import chardet
-        r = chardet.detect(raw)
-        enc = (r or {}).get('encoding')
+        from charset_normalizer import from_bytes as _cn_from_bytes
+        best = _cn_from_bytes(raw).best()
+        enc = getattr(best, 'encoding', None) if best is not None else None
         if enc:
-            enc = enc.lower()
-            if enc == 'ascii':
+            enc = enc.lower().replace('_', '-')
+            if enc in ('ascii', 'utf-8'):
                 return 'utf-8'
             return enc
     except Exception:
