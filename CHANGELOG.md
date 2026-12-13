@@ -1,5 +1,14 @@
 # 更新记录
 
+## 5.5.0 — 2026-12-13
+
+- **P2 核心办公能力与系统集成升级**（操作数扩展至 196 项）：
+  - **离线 OCR 双层可搜索 PDF（`engine/ocr_ops.py`、`engine/convert_ops.py`、`app/pages/convert_page.py`、`engine/ai_agent.py`）**：基于 RapidOCR 识别框坐标与 PyMuPDF `china-s` 隐藏文字层（`render_mode=3`），新增「图片 → 双层可搜索 PDF (离线 OCR)」与「扫描 PDF → 双层可搜索 PDF (离线 OCR)」，并同步接入 AI 工作台内置工具链（`ocr_to_searchable_pdf`），在完整保留原图版面基础上赋予 PDF 直接选中复制与全文搜索能力。
+  - **输出文件内嵌即时预览抽屉（`app/preview_drawer.py`、`app/pages/base.py`、`app/pages/ai_page.py`）**：功能页与 AI 智能工作台右上角新增「预览输出 / 即时预览」开关，无需跳转外部软件即可在底部可调分栏抽屉内查看图片、PDF 首页渲染、Word/PPT/文本正文与 Excel/CSV 前 25 行表格预览。
+  - **AI SSE 流式实时反馈与多轮微调对话（`engine/ai_ops.py`、`engine/ai_agent.py`、`app/pages/ai_page.py`）**：新增 `chat_completion_stream()` 支持 OpenAI 兼容 SSE 增量推流并在不支持 `stream` 时自动回退；工作台支持实时显示 AI 规划碎片并在任务完成后弹出「基于当前产出继续微调」输入框与「新对话」重置按钮，携带历史摘要与上轮产出文件路径持续迭代。
+  - **Windows 资源管理器 HKCU 右键菜单与无界面 CLI 流水线（`app/shell_integration.py`、`app/cli.py`、`installer_entry.py`、`app/pages/special_pages.py`、`main.py`、`app/main.py`）**：仅写入当前用户 `HKCU\Software\Classes`（零 UAC 权限，安装向导提供默认不勾选的可选开关，设置页支持一键开关，卸载时精确清理）；支持右键直接带入首页智能分诊，并支持 `--pipeline <方案名> --input <路径> [--out <目录>]` 命令行无界面批处理。
+  - **扩展验证**：同步更新 `test_regress.py` 操作总数校验（`194 -> 196`），在 `test_v40.py` 新增 `test_v55_p2_ocr_preview_ai_shell_cli`，并完成 4 张原生 Windows 截图视觉审阅。
+
 ## 5.4.0 — 2026-12-13
 
 - **P1 安全与性能全面加固**：

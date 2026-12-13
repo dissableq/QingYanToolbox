@@ -6,29 +6,40 @@ from engine.core import BatchWorker, TaskSpec, collect_files
 from engine.store import _atomic_write
 
 
-def start(page):
+def start(page, override_files=None, quiet: bool = False):
     if getattr(page.main, '_task_running', False) or any(getattr(p,'worker',None) is not None and p.worker.isRunning() for p in page.main.pages):
-        QMessageBox.information(page,page.main.APP_NAME,'请等待当前任务完成。'); return
+        if not quiet:
+            QMessageBox.information(page,page.main.APP_NAME,'请等待当前任务完成。')
+        return
     steps = [dict(s) for s in page._steps]
     if not steps:
-        QMessageBox.information(page,page.main.APP_NAME,'请先添加至少一个步骤'); return
+        if not quiet:
+            QMessageBox.information(page,page.main.APP_NAME,'请先添加至少一个步骤')
+        return
     first = steps[0].get('page_obj')
     if first is None:
-        QMessageBox.warning(page,page.main.APP_NAME,'步骤对应的工具不存在'); return
-    snapshot = first.capture_state()
-    try:
-        first.restore_state(steps[0].get('ui_state') or steps[0].get('options',{}))
-        files = [p.strip() for p in first.file_edit.text().split('||') if os.path.exists(p.strip())]
-        if not hasattr(first, 'DIR_LEVEL_OPS') and not hasattr(first, '_collect_mode_options'):
-            files = first.current_files()
-    finally:
-        first.restore_state(snapshot)
+        if not quiet:
+            QMessageBox.warning(page,page.main.APP_NAME,'步骤对应的工具不存在')
+        return
+    if override_files:
+        files = [p for p in override_files if p and os.path.exists(p)]
+    else:
+        snapshot = first.capture_state()
+        try:
+            first.restore_state(steps[0].get('ui_state') or steps[0].get('options',{}))
+            files = [p.strip() for p in first.file_edit.text().split('||') if os.path.exists(p.strip())]
+            if not hasattr(first, 'DIR_LEVEL_OPS') and not hasattr(first, '_collect_mode_options'):
+                files = first.current_files()
+        finally:
+            first.restore_state(snapshot)
+        if not files and not quiet:
+            directory = QFileDialog.getExistingDirectory(page,'选择第一步的输入文件夹')
+            if not directory: return
+            files = [directory]
     if not files:
-        directory = QFileDialog.getExistingDirectory(page,'选择第一步的输入文件夹')
-        if not directory: return
-        files = [directory]
-    if not files:
-        QMessageBox.information(page,page.main.APP_NAME,'没有可处理的文件'); return
+        if not quiet:
+            QMessageBox.information(page,page.main.APP_NAME,'没有可处理的文件')
+        return
     page._pipeline_active = True
     page._pipeline_state = dict(steps=steps,index=0,files=files,undo=[],results=[],cancelled=False)
     page.run_btn.setEnabled(False)

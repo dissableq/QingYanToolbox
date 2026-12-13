@@ -33,7 +33,7 @@ import zipfile
 
 APP_NAME = '青雁批量工具箱'
 APP_DIR = '青雁批量工具箱v3'
-VERSION = '5.4.0'
+VERSION = '5.5.0'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'
@@ -195,11 +195,71 @@ def registry_key(target):
     return r'Software\Microsoft\Windows\CurrentVersion\Uninstall\QingYan_' + identity
 
 
+_CONTEXT_MENU_LABEL = '用青雁批量工具箱处理'
+_CONTEXT_MENU_KEYS = (
+    r'Software\Classes\*\shell\QingYanToolbox',
+    r'Software\Classes\Directory\shell\QingYanToolbox',
+    r'Software\Classes\Directory\Background\shell\QingYanToolbox',
+)
+
+
+def register_context_menu(exe_path: str) -> bool:
+    if sys.platform != 'win32':
+        return False
+    try:
+        import winreg
+        abs_exe = os.path.abspath(exe_path)
+        entries = (
+            (_CONTEXT_MENU_KEYS[0], f'"{abs_exe}" "%1"'),
+            (_CONTEXT_MENU_KEYS[1], f'"{abs_exe}" "%1"'),
+            (_CONTEXT_MENU_KEYS[2], f'"{abs_exe}" "%V"'),
+        )
+        for base_key, cmd in entries:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_key) as key:
+                winreg.SetValueEx(key, '', 0, winreg.REG_SZ, _CONTEXT_MENU_LABEL)
+                winreg.SetValueEx(key, 'Icon', 0, winreg.REG_SZ, abs_exe)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base_key + r'\command') as ck:
+                winreg.SetValueEx(ck, '', 0, winreg.REG_SZ, cmd)
+        return True
+    except OSError as exc:
+        _log(f'右键菜单注册跳过: {exc}')
+        return False
+
+
+def unregister_context_menu(target_root: str = '') -> bool:
+    if sys.platform != 'win32':
+        return False
+    try:
+        import winreg
+    except ImportError:
+        return False
+    root_norm = os.path.normcase(os.path.abspath(target_root).rstrip('\\') + '\\') if target_root else ''
+    ok = True
+    for base_key in _CONTEXT_MENU_KEYS:
+        if root_norm:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_key + r'\command') as ck:
+                    val, _ = winreg.QueryValueEx(ck, '')
+                if root_norm not in os.path.normcase(str(val or '')):
+                    continue
+            except OSError:
+                continue
+        for sub in (base_key + r'\command', base_key):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                ok = False
+    return ok
+
+
 def shortcut_cleanup_script(target, desktop=True):
     def quote(value): return "'" + value.replace("'", "''") + "'"
     paths = [os.path.join(shortcut_dir(), f'{APP_DIR}.lnk'),
              os.path.join(shortcut_dir(), f'卸载 {APP_DIR}.lnk')]
     if desktop: paths.append(os.path.join(desktop_dir(), f'{APP_DIR}.lnk'))
+    ctx_keys = ','.join(quote('HKCU:\\' + k) for k in _CONTEXT_MENU_KEYS)
     return ("$shell = New-Object -ComObject WScript.Shell\n" +
             "$shortcutRoot = " + quote(os.path.abspath(target).rstrip('\\') + '\\') + "\n" +
             "foreach ($link in @(" + ','.join(quote(p) for p in paths) + ")) {\n" +
@@ -207,6 +267,12 @@ def shortcut_cleanup_script(target, desktop=True):
             "  $destination = $shell.CreateShortcut($link).TargetPath\n" +
             "  if ($destination.StartsWith($shortcutRoot, [StringComparison]::OrdinalIgnoreCase)) {\n" +
             "   Remove-Item -LiteralPath $link -Force\n  }\n }\n}\n" +
+            f"foreach ($ck in @({ctx_keys})) {{\n" +
+            " $cmdKey = $ck + '\\command'\n" +
+            " if (Test-Path -LiteralPath $cmdKey) {\n" +
+            "  $cmdVal = (Get-ItemProperty -LiteralPath $cmdKey -ErrorAction SilentlyContinue).'(default)'\n" +
+            "  if ($cmdVal -and ($cmdVal.IndexOf($shortcutRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {\n" +
+            "   Remove-Item -LiteralPath $ck -Recurse -Force -ErrorAction SilentlyContinue\n  }\n }\n}\n" +
             "$key = " + quote('HKCU:\\' + registry_key(target)) + "\n" +
             "if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }\n")
 
@@ -283,6 +349,7 @@ def uninstall(target):
     if failures:
         raise OSError('部分程序文件正在使用，请关闭程序后重试。安装清单已保留。')
     remove_shortcuts(target)
+    unregister_context_menu(target)
     os.remove(manifest_path)
     for dp, _, _ in os.walk(target, topdown=False):
         try: os.rmdir(dp)
@@ -316,7 +383,7 @@ def extract_payload(zip_path, target, progress_cb=None, should_cancel=None):
 
 
 def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
-               desktop_shortcut=True):
+               desktop_shortcut=True, context_menu=False):
     target = _target_path(target)
     parent = os.path.dirname(target)
     os.makedirs(parent, exist_ok=True)
@@ -375,6 +442,8 @@ def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
             installed.append((name, had_old))
         if meta.get('shortcuts', True):
             create_shortcuts(target, meta, desktop=desktop_shortcut)
+        if context_menu:
+            register_context_menu(os.path.join(target, exe))
         _log(f'安装完成: {target}')
         return 0
     except Exception as e:
@@ -768,7 +837,7 @@ class InstallWizard(QObject):
         hl_l.setContentsMargins(14, 12, 14, 12)
         hl_l.setSpacing(7)
         for line_txt in (
-            '194 项离线批处理与 RapidOCR',
+            '196 项离线批处理与 RapidOCR',
             'AI 需求直出工作台，默认零联网',
             '永久免费开源，卸载保留个人数据',
         ):
@@ -852,9 +921,12 @@ class InstallWizard(QObject):
         oc_l.setSpacing(8)
         self.cb_shortcut = _SmoothCheckBox('创建桌面快捷方式（同时登记开始菜单与系统卸载入口）')
         self.cb_shortcut.setChecked(True)
+        self.cb_context_menu = _SmoothCheckBox('添加「用青雁批量工具箱处理」到右键菜单（仅当前用户）')
+        self.cb_context_menu.setChecked(False)
         self.cb_launch = _SmoothCheckBox('安装完成后立即启动青雁批量工具箱')
         self.cb_launch.setChecked(True)
         oc_l.addWidget(self.cb_shortcut)
+        oc_l.addWidget(self.cb_context_menu)
         oc_l.addWidget(self.cb_launch)
         sv.addWidget(opt_card)
 
@@ -1140,6 +1212,7 @@ class InstallWizard(QObject):
         self._installing = True
         self._cancel = False
         desktop = self.cb_shortcut.isChecked()
+        add_ctx = self.cb_context_menu.isChecked()
         self._switch_page(1)
         self._timeline.set_step(1)
         self.btn_ok.setEnabled(False)
@@ -1156,7 +1229,8 @@ class InstallWizard(QObject):
                     self.zip_path, target, self.meta,
                     progress_cb=lambda d, t, n: self.sig_progress.emit(d, t, n),
                     should_cancel=lambda: self._cancel,
-                    desktop_shortcut=desktop)
+                    desktop_shortcut=desktop,
+                    context_menu=add_ctx)
             except Exception as e:
                 _log(f'安装异常: {type(e).__name__}: {e}')
                 rc = 1
@@ -1393,6 +1467,7 @@ def main(argv=None) -> int:
 
     silent = any(flag(a) in ('S', 'SILENT') for a in argv)
     do_uninstall = any(flag(a) in ('U', 'UNINSTALL') for a in argv)
+    add_ctx = any(flag(a) == 'CONTEXTMENU' for a in argv)
 
     # /DIR=<path>(本安装器的正式开关), 兼容 /D= /-D= 形式。
     # 历史上裸 /D 分支会把 /DIR= 吞成 "IR=..." 当路径, 静默安装必失败;
@@ -1434,7 +1509,7 @@ def main(argv=None) -> int:
             print(f'目标目录不可写: {tgt}')
             return 1
         _log(f'silent install -> {tgt}')
-        rc = do_install(zip_path, tgt, meta)
+        rc = do_install(zip_path, tgt, meta, context_menu=add_ctx)
         print('installed' if rc == 0 else f'failed rc={rc}')
         return rc
 

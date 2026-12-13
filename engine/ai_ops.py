@@ -89,6 +89,132 @@ def chat_completion(config: dict, messages: list, temperature: float = 0.2,
     return str(content or '').strip()
 
 
+def parse_sse_chunk(line: str) -> str | None:
+    """Parse one OpenAI SSE data line. Returns None on [DONE], text delta otherwise."""
+    s = (line or '').strip()
+    if not s or not s.startswith('data:'):
+        return ''
+    payload_str = s[5:].strip()
+    if payload_str == '[DONE]':
+        return None
+    try:
+        data = json.loads(payload_str)
+    except Exception:
+        return ''
+    if not isinstance(data, dict):
+        return ''
+    choices = data.get('choices')
+    if isinstance(choices, list) and choices:
+        c0 = choices[0]
+        if isinstance(c0, dict):
+            delta = c0.get('delta')
+            if isinstance(delta, dict) and isinstance(delta.get('content'), str):
+                return delta['content']
+            msg = c0.get('message')
+            if isinstance(msg, dict) and isinstance(msg.get('content'), str):
+                return msg['content']
+    return ''
+
+
+def chat_completion_stream(config: dict, messages: list, temperature: float = 0.2,
+                           timeout: int = 90, max_retries: int = 2,
+                           on_chunk=None, cancel=None) -> str:
+    """Call an OpenAI-compatible SSE stream endpoint with backoff retry & non-stream fallback."""
+    base_url = (config.get('base_url') or '').strip().rstrip('/')
+    model = (config.get('model') or '').strip()
+    api_key = (config.get('api_key') or '').strip()
+    if not base_url:
+        raise ValueError('请先填写 AI 接口地址 (Base URL)')
+    if not model:
+        raise ValueError('请先填写模型名称 (Model)')
+
+    url = base_url if base_url.endswith('/chat/completions') else base_url + '/chat/completions'
+    body = json.dumps({
+        'model': model,
+        'messages': messages,
+        'temperature': temperature,
+        'stream': True,
+    }, ensure_ascii=False).encode('utf-8')
+    headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream, application/json',
+    }
+    if api_key:
+        headers['Authorization'] = f'Bearer {api_key}'
+
+    retries = max(0, int(max_retries))
+    retryable_http = (429, 502, 503, 504)
+    chunks: list[str] = []
+
+    for attempt in range(retries + 1):
+        if cancel and cancel():
+            raise RuntimeError('任务已取消')
+        req = urllib.request.Request(url, data=body, headers=headers, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                resp_hdrs = getattr(resp, 'headers', None)
+                ctype = str(resp_hdrs.get('Content-Type', '') if resp_hdrs else '').lower()
+                if 'application/json' in ctype:
+                    raw = resp.read().decode('utf-8', errors='replace')
+                    payload = json.loads(raw)
+                    content = str(payload['choices'][0]['message']['content'] or '').strip()
+                    if on_chunk and content:
+                        try:
+                            on_chunk(content, content)
+                        except Exception:
+                            pass
+                    return content
+                for raw_line in resp:
+                    if cancel and cancel():
+                        raise RuntimeError('任务已取消')
+                    line = raw_line.decode('utf-8', errors='replace') if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+                    delta = parse_sse_chunk(line)
+                    if delta is None:
+                        break
+                    if delta:
+                        chunks.append(delta)
+                        if on_chunk:
+                            try:
+                                on_chunk(delta, ''.join(chunks))
+                            except Exception:
+                                pass
+                return ''.join(chunks).strip()
+        except urllib.error.HTTPError as exc:
+            detail = ''
+            try:
+                detail = exc.read().decode('utf-8', errors='replace')[:240]
+            except Exception:
+                pass
+            if exc.code == 401:
+                raise RuntimeError('API Key 鉴权失败 (HTTP 401)') from exc
+            if exc.code in (400, 422) and not chunks:
+                res = chat_completion(
+                    config, messages, temperature=temperature, timeout=timeout, max_retries=0,
+                )
+                if on_chunk and res:
+                    try:
+                        on_chunk(res, res)
+                    except Exception:
+                        pass
+                return res
+            if exc.code in retryable_http and not chunks and attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'模型接口返回 HTTP {exc.code}: {detail or exc.reason}') from exc
+        except urllib.error.URLError as exc:
+            if not chunks and attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'无法连接模型接口 ({base_url}): {exc.reason}') from exc
+        except TimeoutError as exc:
+            if not chunks and attempt < retries:
+                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                continue
+            raise RuntimeError(f'模型请求超时 ({timeout}s)') from exc
+
+    return ''.join(chunks).strip()
+
+
 def test_connection(config: dict, client_fn=None) -> tuple[bool, str]:
     fn = client_fn or chat_completion
     try:

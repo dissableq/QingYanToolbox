@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.4.0'
+APP_VERSION = '5.5.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -672,6 +672,17 @@ class MainWindow(QMainWindow):
                     page.listw.addItem(f)
         self.show_toast(f'已带入 {len(clean)} 项到「{target_page}」', tone='ok')
 
+    def handle_external_paths(self, paths: list[str]) -> int:
+        clean = [p for p in (paths or ()) if p and os.path.exists(p)]
+        if not clean:
+            return 0
+        self.goto_page(0)
+        home = self.pages[0]
+        from app.home_workspace import show_triage
+        show_triage(home, clean)
+        self.show_toast(f'已从命令行/右键菜单导入 {len(clean)} 项，请选择处理方式', tone='info')
+        return len(clean)
+
     def show_status(self, text):
         self.status_label.setText(text)
 
@@ -711,7 +722,7 @@ class MainWindow(QMainWindow):
 
         steps = (
             ('1', '首页点一个功能（或按 Ctrl+K 搜索）',
-             '194 项批处理与 AI 能力按分类整理；点击星标可加入收藏'),
+             '196 项批处理与 AI 能力按分类整理；点击星标可加入收藏'),
             ('2', '把文件拖进窗口，或点「添加文件 / 添加文件夹」',
              '可展开文件清单核对，支持扩展名/大小/日期过滤'),
             ('3', '点「开始处理」看结果',
@@ -946,7 +957,7 @@ def _excepthook(etype, value, tb):
         pass
 
 
-def main():
+def main(initial_paths: list[str] | None = None):
     log_path = _setup_logging()
     sys.excepthook = _excepthook
 
@@ -988,6 +999,8 @@ def main():
     win.show()
     win.show_status('就绪 · 选择工具开始处理')
     win.status_label.setToolTip('运行日志：' + log_path)
+    if initial_paths:
+        win.handle_external_paths(initial_paths)
     rc = app.exec()
     try:
         lock.unlock()

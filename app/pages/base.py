@@ -29,6 +29,7 @@ from engine.store import ParamStore
 from app import icons, motion
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
+from app.preview_drawer import FilePreviewDrawer
 
 
 class FunctionPage(QWidget):
@@ -305,6 +306,14 @@ class FunctionPage(QWidget):
             filter_row.addWidget(btn)
             self._result_filters[key] = btn
         filter_row.addStretch(1)
+        self.preview_drawer_btn = QPushButton('预览输出')
+        self.preview_drawer_btn.setProperty('chip', True)
+        self.preview_drawer_btn.setObjectName(f'{self.kind}_previewDrawerToggle')
+        self.preview_drawer_btn.setCheckable(True)
+        self.preview_drawer_btn.setCursor(Qt.PointingHandCursor)
+        self.preview_drawer_btn.setToolTip('在下方展开或收起所选结果文件的内嵌预览')
+        self.preview_drawer_btn.toggled.connect(self._toggle_preview_drawer)
+        filter_row.addWidget(self.preview_drawer_btn)
         rv.addLayout(filter_row)
 
         # v3: 完成后快捷条 — 打开输出目录 / 撤销本次操作
@@ -363,7 +372,21 @@ class FunctionPage(QWidget):
         self.result_table.setAlternatingRowColors(True)
         self.result_table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.result_table.customContextMenuRequested.connect(self._result_menu)
-        rv.addWidget(self.result_table, 1)
+        self.result_table.itemSelectionChanged.connect(self._on_result_selected)
+        self.result_table.itemClicked.connect(lambda _it=None: self._on_result_selected())
+
+        self.preview_drawer = FilePreviewDrawer(self.main)
+        self.preview_drawer.closed.connect(self._on_preview_drawer_closed)
+        self.preview_drawer.hide()
+
+        self._result_splitter = QSplitter(Qt.Vertical)
+        self._result_splitter.setChildrenCollapsible(False)
+        self._result_splitter.setHandleWidth(6)
+        self._result_splitter.addWidget(self.result_table)
+        self._result_splitter.addWidget(self.preview_drawer)
+        self._result_splitter.setStretchFactor(0, 1)
+        self._result_splitter.setStretchFactor(1, 0)
+        rv.addWidget(self._result_splitter, 1)
 
         # 空态提示: 必须挂到表格 viewport 上(否则会成为独立顶层窗口,
         # 在屏幕左上角出现黑色悬浮框 — v3.0.0 缺陷, 已修复)
@@ -1317,10 +1340,49 @@ class FunctionPage(QWidget):
             self.banner_undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
         if hasattr(self, '_banner_close_btn'):
             self._banner_close_btn.setIcon(icons.get_icon('close', 14, th.MUTED))
+        if hasattr(self, 'preview_drawer'):
+            self.preview_drawer.refresh_theme_icons(th)
         if hasattr(self, '_splitter'):
             self._splitter.setStyleSheet(
                 'QSplitter::handle { background: transparent; }'
                 f'QSplitter::handle:hover {{ background: {th.ACCENT_SOFT}; }}')
+
+    def _toggle_preview_drawer(self, on: bool):
+        if not hasattr(self, 'preview_drawer'):
+            return
+        self.preview_drawer.setVisible(bool(on))
+        if on:
+            if hasattr(self, '_result_splitter'):
+                self._result_splitter.setSizes([240, 220])
+            self._preview_current_result()
+
+    def _on_preview_drawer_closed(self):
+        if hasattr(self, 'preview_drawer_btn'):
+            self.preview_drawer_btn.blockSignals(True)
+            self.preview_drawer_btn.setChecked(False)
+            self.preview_drawer_btn.blockSignals(False)
+
+    def _on_result_selected(self):
+        if hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible():
+            self._preview_current_result()
+
+    def _preview_current_result(self):
+        if not hasattr(self, 'preview_drawer'):
+            return
+        row = self.result_table.currentRow()
+        if row < 0 and self.result_table.rowCount() > 0:
+            row = 0
+        target = ''
+        if row >= 0:
+            it0 = self.result_table.item(row, 0)
+            if it0 is not None:
+                out_p = it0.data(Qt.UserRole) or ''
+                src_p = it0.toolTip() or ''
+                if out_p and os.path.exists(out_p):
+                    target = out_p
+                elif src_p and os.path.exists(src_p):
+                    target = src_p
+        self.preview_drawer.preview_file(target)
 
     def on_cancelled(self):
         self.on_finished(self.worker.results, '')

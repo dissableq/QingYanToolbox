@@ -1710,8 +1710,10 @@ CONVERTERS = {
     'pdf2ppt': convert_pdf_to_ppt,
     'img_ocr_txt': _ocr_convert('ocr_file_to_txt'),
     'img_ocr_word': _ocr_convert('ocr_file_to_docx'),
+    'img_ocr_pdf': _ocr_convert('ocr_file_to_searchable_pdf'),
     'pdf_ocr_txt': _ocr_convert('ocr_file_to_txt'),
     'pdf_ocr_word': _ocr_convert('ocr_file_to_docx'),
+    'pdf_ocr_pdf': _ocr_convert('ocr_file_to_searchable_pdf'),
 }
 
 
@@ -1760,8 +1762,8 @@ def supported_exts(convert_key: str) -> tuple:
         return tuple(sorted(IMG_EXTS))
     if convert_key == 'pdf2ppt':
         return ('.pdf',)
-    if convert_key in ('img_ocr_txt', 'img_ocr_word'):
+    if convert_key in ('img_ocr_txt', 'img_ocr_word', 'img_ocr_pdf'):
         return tuple(sorted(IMG_EXTS))
-    if convert_key in ('pdf_ocr_txt', 'pdf_ocr_word'):
+    if convert_key in ('pdf_ocr_txt', 'pdf_ocr_word', 'pdf_ocr_pdf'):
         return ('.pdf',)
     return ()

@@ -1031,6 +1031,297 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         finally:
             win.close()
 
+    def test_v55_p2_ocr_preview_ai_shell_cli(self):
+        import io
+        import zipfile
+        import installer_entry as ie
+        from app import cli, shell_integration
+        from app.preview_drawer import FilePreviewDrawer
+        from engine import convert_ops
+
+        # 1) Offline dual-layer searchable PDF from image, scanned PDF, and blank image
+        net = []
+
+        def hook(ev, _args):
+            if ev in ('socket.connect', 'socket.getaddrinfo', 'urllib.Request', 'http.client.connect'):
+                net.append(ev)
+
+        scan_img = self.root / 'scan_layer.png'
+        im = Image.new('RGB', (560, 140), 'white')
+        dr = ImageDraw.Draw(im)
+        dr.text((24, 40), 'QingYan Searchable 2026', fill='black', font=ImageFont.load_default(size=36))
+        im.save(scan_img)
+
+        scan_pdf = self.root / 'scan_layer.pdf'
+        doc_raw = pymupdf.open()
+        pg_raw = doc_raw.new_page(width=560, height=140)
+        pg_raw.insert_image(pg_raw.rect, filename=str(scan_img))
+        doc_raw.save(scan_pdf)
+        doc_raw.close()
+
+        solid_img = self.root / 'solid.png'
+        Image.new('RGB', (120, 80), '#1D6391').save(solid_img)
+
+        sys.addaudithook(hook)
+        ocr_out = self.root / 'searchable_out'
+        r_img_pdf = convert_ops.convert_file(str(scan_img), {'convert': 'img_ocr_pdf', 'out_dir': str(ocr_out)})
+        self.assertEqual(r_img_pdf.status, 'ok', r_img_pdf.detail)
+        with pymupdf.open(r_img_pdf.output) as d1:
+            t1 = d1[0].get_text('text')
+            self.assertTrue('2026' in t1 or 'QingYan' in t1 or 'Searchable' in t1, repr(t1))
+
+        r_pdf_pdf = convert_ops.convert_file(str(scan_pdf), {'convert': 'pdf_ocr_pdf', 'out_dir': str(ocr_out)})
+        self.assertEqual(r_pdf_pdf.status, 'ok', r_pdf_pdf.detail)
+        with pymupdf.open(r_pdf_pdf.output) as d2:
+            t2 = d2[0].get_text('text')
+            self.assertTrue('2026' in t2 or 'QingYan' in t2 or 'Searchable' in t2, repr(t2))
+
+        r_solid = convert_ops.convert_file(str(solid_img), {'convert': 'img_ocr_pdf', 'out_dir': str(ocr_out)})
+        self.assertEqual(r_solid.status, 'ok', r_solid.detail)
+        self.assertTrue(Path(r_solid.output).is_file())
+        self.assertFalse(net, f'Unexpected network during searchable PDF OCR: {net}')
+
+        # 2) Inline FilePreviewDrawer across 6 formats + empty
+        pv_dir = self.root / 'preview_samples'
+        pv_dir.mkdir()
+        pv_txt = pv_dir / 'note.txt'
+        pv_txt.write_text('Hello Preview\n第二行', encoding='utf-8')
+        pv_docx = pv_dir / 'doc.docx'
+        d_doc = docx.Document()
+        d_doc.add_paragraph('Word 预览段落')
+        d_doc.save(pv_docx)
+        pv_xlsx = pv_dir / 'book.xlsx'
+        wb = openpyxl.Workbook()
+        wb.active.append(['列A', '列B'])
+        wb.active.append(['值1', '值2'])
+        wb.save(pv_xlsx)
+        wb.close()
+        pv_pptx = pv_dir / 'slides.pptx'
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[6])
+        prs.save(pv_pptx)
+
+        drawer = FilePreviewDrawer()
+        try:
+            self.assertEqual(drawer.preview_file(str(scan_img)), 'image')
+            self.assertEqual(drawer.preview_file(r_img_pdf.output), 'pdf')
+            self.assertEqual(drawer.preview_file(str(pv_txt)), 'text')
+            self.assertIn('Hello Preview', drawer.text_edit.toPlainText())
+            self.assertEqual(drawer.preview_file(str(pv_docx)), 'docx')
+            self.assertIn('Word 预览段落', drawer.text_edit.toPlainText())
+            self.assertEqual(drawer.preview_file(str(pv_xlsx)), 'xlsx')
+            self.assertEqual(drawer.table_widget.rowCount(), 1)
+            self.assertEqual(drawer.preview_file(str(pv_pptx)), 'pptx')
+            self.assertEqual(drawer.preview_file(str(self.root / 'missing.xyz')), 'empty')
+        finally:
+            drawer.close()
+
+        # 3) AI SSE streaming parser & chat_completion_stream + multi-turn follow-up
+        self.assertEqual(ai_ops.parse_sse_chunk('data: {"choices":[{"delta":{"content":"青"}}]}'), '青')
+        self.assertIsNone(ai_ops.parse_sse_chunk('data: [DONE]'))
+
+        class _FakeStreamResp:
+            def __init__(self, lines):
+                self._lines = lines
+                self.headers = {'Content-Type': 'text/event-stream'}
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        sse_lines = [
+            b'data: {"choices":[{"delta":{"content":"\xe4\xbd\xa0"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"\xe5\xa5\xbd"}}]}\n',
+            b'data: [DONE]\n',
+        ]
+        streamed_deltas = []
+        with patch('engine.ai_ops.urllib.request.urlopen', return_value=_FakeStreamResp(sse_lines)):
+            full = ai_ops.chat_completion_stream(
+                {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+                [{'role': 'user', 'content': 'say hi'}],
+                on_chunk=lambda delta, _full: streamed_deltas.append(delta),
+            )
+        self.assertEqual(full, '你好')
+        self.assertEqual(streamed_deltas, ['你', '好'])
+
+        follow_out = self.root / 'ai_followup_out'
+        res_t1 = ai_agent.run_ai_requirement(
+            '生成初版表格',
+            [],
+            {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+            str(follow_out),
+            client_fn=lambda _c, _m, **_k: json.dumps({
+                'summary': '已生成初表 draft.xlsx',
+                'steps': [{'action': 'write_xlsx', 'title': '写入表格', 'filename': 'draft.xlsx',
+                           'sheets': [{'name': 'Sheet1', 'headers': ['项', '数'], 'rows': [['A', 10]]}]}],
+            }),
+        )
+        self.assertTrue(res_t1['ok'])
+        draft_p = res_t1['outputs'][0]
+        seen_followup_prompt = []
+
+        def _turn2_client(_cfg, messages, **_kw):
+            u = messages[-1]['content']
+            seen_followup_prompt.append(u)
+            return json.dumps({
+                'summary': '读取上一轮产出并另存汇总文本',
+                'steps': [{
+                    'action': 'run_python',
+                    'title': '基于上一轮文件继续处理',
+                    'code': 'save_text("followup.txt", "count=" + str(len(INPUT_FILES)) + "|" + os_path.basename(INPUT_FILES[0]))',
+                }],
+            })
+
+        res_t2 = ai_agent.run_ai_requirement(
+            '在上一轮结果基础上加一份文本说明',
+            [],
+            {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5:7b'},
+            str(follow_out),
+            history=[{'requirement': '生成初版表格', 'summary': '已生成初表 draft.xlsx'}],
+            previous_outputs=[draft_p],
+            client_fn=_turn2_client,
+        )
+        self.assertTrue(res_t2['ok'], res_t2.get('error'))
+        self.assertIn('多轮上下文', seen_followup_prompt[0])
+        self.assertIn('draft.xlsx', seen_followup_prompt[0])
+        self.assertIn('draft.xlsx', Path(res_t2['outputs'][0]).read_text(encoding='utf-8'))
+
+        # 4) Mocked HKCU Registry, Installer unchecked checkbox, CLI & UI wiring (ZERO host registry mutation)
+        class _FakeKey:
+            def __init__(self, store_dict, path):
+                self._store = store_dict
+                self._path = path
+                store_dict.setdefault(path, {})
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeReg:
+            HKEY_CURRENT_USER = object()
+            REG_SZ = 1
+
+            def __init__(self):
+                self.data = {}
+
+            def CreateKey(self, _root, subkey):
+                return _FakeKey(self.data, subkey)
+
+            def OpenKey(self, _root, subkey):
+                if subkey not in self.data:
+                    raise FileNotFoundError(subkey)
+                return _FakeKey(self.data, subkey)
+
+            def SetValueEx(self, key, name, _res, _typ, val):
+                self.data[key._path][name] = val
+
+            def QueryValueEx(self, key, name):
+                vals = self.data.get(key._path, {})
+                if name not in vals:
+                    raise FileNotFoundError(name)
+                return vals[name], self.REG_SZ
+
+            def DeleteKey(self, _root, subkey):
+                if subkey not in self.data:
+                    raise FileNotFoundError(subkey)
+                del self.data[subkey]
+
+        fake_reg = _FakeReg()
+        self.assertFalse(shell_integration.is_context_menu_enabled(_reg=fake_reg))
+        self.assertTrue(shell_integration.register_context_menu(exe_path=r'C:\Apps\QY.exe', _reg=fake_reg))
+        self.assertTrue(shell_integration.is_context_menu_enabled(_reg=fake_reg))
+        self.assertTrue(shell_integration.unregister_context_menu(_reg=fake_reg))
+        self.assertFalse(shell_integration.is_context_menu_enabled(_reg=fake_reg))
+
+        cleanup_ps = ie.shortcut_cleanup_script(r'C:\Apps\QY')
+        self.assertIn('QingYanToolbox', cleanup_ps)
+
+        zip_p = self.root / 'p2_payload.zip'
+        with zipfile.ZipFile(zip_p, 'w') as zf:
+            zf.writestr('青雁批量工具箱v3.exe', b'exe')
+        wiz = ie.InstallWizard(str(zip_p), {'exe': '青雁批量工具箱v3.exe', 'version': ie.VERSION})
+        try:
+            self.assertFalse(wiz.cb_context_menu.isChecked())
+        finally:
+            wiz.w.close()
+
+        # CLI argument parser & headless pipeline runner
+        parsed_pipe = cli.parse_cli_args(['--pipeline', 'demo_pipe', '--input', 'a.txt', '--out', 'out_d'])
+        self.assertEqual(parsed_pipe['mode'], 'pipeline')
+        self.assertEqual(parsed_pipe['pipeline'], 'demo_pipe')
+        self.assertEqual(parsed_pipe['inputs'], ['a.txt'])
+        self.assertEqual(parsed_pipe['out_dir'], 'out_d')
+        parsed_gui = cli.parse_cli_args([str(scan_pdf)])
+        self.assertEqual(parsed_gui['mode'], 'gui')
+        self.assertEqual(parsed_gui['paths'], [str(scan_pdf)])
+
+        cli_in_dir = self.root / 'cli_in'
+        cli_out_dir = self.root / 'cli_out'
+        cli_in_dir.mkdir()
+        (cli_in_dir / 'hello.txt').write_text('OLD_TXT_VAL', encoding='utf-8')
+        ParamStore().save_pipeline('cli_demo', [{
+            'page': '文本工具',
+            'op': '查找替换',
+            'options': {'op': 'replace', 'op_name': '查找替换', 'find': 'OLD_TXT_VAL', 'replace': 'NEW_TXT_VAL'},
+            'ui_state': {'op': '查找替换', 'find': 'OLD_TXT_VAL', 'replace': 'NEW_TXT_VAL'},
+        }])
+        rc = cli.run_headless_pipeline('cli_demo', [str(cli_in_dir / 'hello.txt')], out_dir=str(cli_out_dir))
+        self.assertEqual(rc, 0)
+        cli_outs = list(cli_out_dir.glob('*.txt'))
+        self.assertTrue(cli_outs)
+        self.assertIn('NEW_TXT_VAL', cli_outs[0].read_text(encoding='utf-8'))
+
+        # MainWindow integration: Settings checkbox (mocked), preview drawers, AI followup box & external paths
+        with patch('app.shell_integration.is_context_menu_enabled', return_value=False), \
+             patch('app.shell_integration.register_context_menu', return_value=True) as mock_reg_cm, \
+             patch('app.shell_integration.unregister_context_menu', return_value=True) as mock_unreg_cm:
+            win = MainWindow()
+            win.show()
+            APP.processEvents()
+            try:
+                sp = win.pages[win.page_index_by_title['全局设置']]
+                self.assertFalse(sp.context_menu_cb.isChecked())
+                sp.context_menu_cb.setChecked(True)
+                APP.processEvents()
+                self.assertTrue(mock_reg_cm.called)
+                sp.context_menu_cb.setChecked(False)
+                APP.processEvents()
+                self.assertTrue(mock_unreg_cm.called)
+
+                wp = win.pages[win.page_index_by_title['Word 工具']]
+                win.goto_page(win.page_index_by_title['Word 工具'])
+                APP.processEvents()
+                self.assertFalse(wp.preview_drawer.isVisible())
+                wp.preview_drawer_btn.click()
+                APP.processEvents()
+                self.assertTrue(wp.preview_drawer.isVisible())
+                wp.preview_drawer.close_btn.click()
+                APP.processEvents()
+                self.assertFalse(wp.preview_drawer.isVisible())
+                self.assertFalse(wp.preview_drawer_btn.isChecked())
+
+                ap = win.pages[win.page_index_by_title['AI 智能工作台']]
+                self.assertTrue(hasattr(ap, 'followup_box'))
+                self.assertTrue(hasattr(ap, 'preview_drawer'))
+                self.assertEqual(win.handle_external_paths([str(scan_pdf)]), 1)
+                APP.processEvents()
+                self.assertTrue(win.pages[0].triage_bar.isVisible())
+
+                raw_dingbats = set('✔✘⚠✕▾①②③●○')
+                for p in [*Path('app').rglob('*.py'), Path('installer_entry.py')]:
+                    for ln, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+                        hit = [ch for ch in line if ch in raw_dingbats or ord(ch) > 0xFFFF]
+                        self.assertFalse(hit, f'{p}:{ln} contains disallowed char {hit}')
+            finally:
+                win.close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

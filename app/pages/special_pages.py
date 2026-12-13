@@ -13,7 +13,7 @@ import os
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QMessageBox,
@@ -1516,6 +1516,16 @@ class SettingsPage(QWidget):
         self.workers_combo.currentIndexChanged.connect(self._save_workers)
         form.addRow('批处理并发', self.workers_combo)
 
+        from app import shell_integration
+        self.context_menu_cb = QCheckBox(
+            '资源管理器右键菜单显示「用青雁批量工具箱处理」（仅当前用户）')
+        self.context_menu_cb.setObjectName('settings_contextMenuCb')
+        self.context_menu_cb.setToolTip(
+            '仅写入当前用户 HKCU 注册表，无需管理员权限；可随时勾选关闭，卸载时自动清理。')
+        self.context_menu_cb.setChecked(shell_integration.is_context_menu_enabled())
+        self.context_menu_cb.toggled.connect(self._toggle_context_menu)
+        form.addRow('右键菜单集成', self.context_menu_cb)
+
         appear_v.addLayout(form)
         v.addWidget(appear_box)
         self._style_swatches()
@@ -1664,6 +1674,22 @@ class SettingsPage(QWidget):
                 self.main.show_toast(msg, tone='info')
         except Exception:
             pass
+
+    def _toggle_context_menu(self, enabled: bool):
+        from app import shell_integration
+        if enabled:
+            ok = shell_integration.register_context_menu()
+            msg = '已添加资源管理器右键菜单（仅当前用户）' if ok else '添加右键菜单失败，请检查系统环境'
+        else:
+            ok = shell_integration.unregister_context_menu()
+            msg = '已移除资源管理器右键菜单' if ok else '移除右键菜单失败'
+        if not ok and enabled:
+            self.context_menu_cb.blockSignals(True)
+            self.context_menu_cb.setChecked(False)
+            self.context_menu_cb.blockSignals(False)
+        self.main.show_status(msg)
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast(msg, tone='ok' if ok else 'warn')
 
     def refresh_presets(self):
         self._presets_loaded = True
@@ -1915,7 +1941,7 @@ class AboutPage(QWidget):
         hcol.addWidget(sub)
 
         pills = WrapRow()
-        for tag in ('23 个功能模块', '194 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
+        for tag in ('23 个功能模块', '196 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
             pl = QLabel(tag)
             pl.setProperty('role', 'pill')
             pills.addWidget(pl)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from PySide6.QtCore import QEvent, Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
 from app import icons, motion
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
+from app.preview_drawer import FilePreviewDrawer
 from engine import ai_agent, ai_ops
 from engine.core import collect_files
 from engine.store import ParamStore
@@ -24,6 +26,7 @@ from engine.undo import undo_actions
 class AiWorker(QThread):
     progress = Signal(int, int, str, float)
     step_update = Signal(int, str, str, str, str)
+    stream_update = Signal(str)
     ready = Signal(object)
     error = Signal(str)
 
@@ -37,7 +40,12 @@ class AiWorker(QThread):
 
     def run(self):
         try:
-            res = self.task_fn(lambda: self.stopped, self.progress.emit, self.step_update.emit)
+            res = self.task_fn(
+                lambda: self.stopped,
+                self.progress.emit,
+                self.step_update.emit,
+                self.stream_update.emit,
+            )
             self.ready.emit(res)
         except Exception as exc:
             self.error.emit(str(exc))
@@ -75,6 +83,9 @@ class AiWorkbenchPage(QWidget):
         self.undo_actions = []
         self._last_out_dir = ''
         self._step_rows: list[dict] = []
+        self._session_history: list[dict] = []
+        self._last_outputs: list[str] = []
+        self._last_req = ''
         self.setAcceptDrops(True)
         self.setObjectName('aiWorkbenchPage')
 
@@ -272,6 +283,7 @@ class AiWorkbenchPage(QWidget):
         right_split = QSplitter(Qt.Vertical)
         right_split.setChildrenCollapsible(False)
         right_split.setHandleWidth(6)
+        self._right_split = right_split
 
         steps_box = QFrame()
         steps_box.setProperty('surfaceCard', True)
@@ -307,11 +319,25 @@ class AiWorkbenchPage(QWidget):
         ob_l = QVBoxLayout(outputs_box)
         ob_l.setContentsMargins(14, 12, 14, 12)
         ob_l.setSpacing(8)
+        ob_top = QHBoxLayout()
+        ob_top.setContentsMargins(0, 0, 0, 0)
+        ob_top.setSpacing(8)
         ob_hdr = QLabel('最终产出文件（双击直接打开）')
         ob_hdr.setProperty('role', 'section')
-        ob_l.addWidget(ob_hdr)
+        self.preview_drawer_btn = QPushButton('即时预览')
+        self.preview_drawer_btn.setProperty('chip', True)
+        self.preview_drawer_btn.setObjectName('ai_previewToggle')
+        self.preview_drawer_btn.setCheckable(True)
+        self.preview_drawer_btn.setCursor(Qt.PointingHandCursor)
+        self.preview_drawer_btn.toggled.connect(self._toggle_preview_drawer)
+        ob_top.addWidget(ob_hdr)
+        ob_top.addStretch(1)
+        ob_top.addWidget(self.preview_drawer_btn)
+        ob_l.addLayout(ob_top)
+
         self.outputs_table = QTableWidget(0, 3)
         self.outputs_table.setObjectName('ai_outputs')
+        self.outputs_table.setMinimumHeight(92)
         self.outputs_table.setHorizontalHeaderLabels(('产出文件', '格式 / 大小', '保存路径'))
         self.outputs_table.verticalHeader().setVisible(False)
         self.outputs_table.setShowGrid(False)
@@ -322,7 +348,22 @@ class AiWorkbenchPage(QWidget):
         self.outputs_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.outputs_table.setColumnWidth(0, 180)
         self.outputs_table.doubleClicked.connect(self._open_selected_output)
-        ob_l.addWidget(self.outputs_table)
+        self.outputs_table.itemSelectionChanged.connect(self._on_output_selected)
+        self.outputs_table.itemClicked.connect(lambda _it=None: self._on_output_selected())
+
+        self.preview_drawer = FilePreviewDrawer(self.main)
+        self.preview_drawer.closed.connect(self._on_preview_drawer_closed)
+        self.preview_drawer.hide()
+
+        self._out_splitter = QSplitter(Qt.Vertical)
+        self._out_splitter.setChildrenCollapsible(False)
+        self._out_splitter.setHandleWidth(6)
+        self._out_splitter.addWidget(self.outputs_table)
+        self._out_splitter.addWidget(self.preview_drawer)
+        self._out_splitter.setStretchFactor(0, 1)
+        self._out_splitter.setStretchFactor(1, 0)
+        ob_l.addWidget(self._out_splitter, 1)
+
         self._outputs_empty = QLabel(
             '最终生成或整理完成的文件列表将显示在这里', self.outputs_table.viewport())
         self._outputs_empty.setAlignment(Qt.AlignCenter)
@@ -332,8 +373,36 @@ class AiWorkbenchPage(QWidget):
         self.outputs_table.viewport().installEventFilter(self)
         right_split.addWidget(outputs_box)
 
-        right_split.setSizes([240, 260])
+        right_split.setSizes([220, 280])
         rv.addWidget(right_split, 1)
+
+        # 多轮微调输入栏（产出文件后显示）
+        self.followup_box = QFrame()
+        self.followup_box.setProperty('subtleCard', True)
+        self.followup_box.setObjectName('ai_followupBox')
+        fb_l = QHBoxLayout(self.followup_box)
+        fb_l.setContentsMargins(12, 8, 12, 8)
+        fb_l.setSpacing(8)
+        self.followup_edit = QLineEdit()
+        self.followup_edit.setObjectName('ai_followup')
+        self.followup_edit.setClearButtonEnabled(True)
+        self.followup_edit.setPlaceholderText(
+            '基于当前产出继续微调，例如：增加合计行、改用深青表头或另存为 PDF…')
+        self.followup_edit.returnPressed.connect(self.do_followup)
+        self.followup_btn = QPushButton('继续微调')
+        self.followup_btn.setObjectName('ai_followup_btn')
+        self.followup_btn.setProperty('accent', True)
+        self.followup_btn.setCursor(Qt.PointingHandCursor)
+        self.followup_btn.clicked.connect(self.do_followup)
+        self.reset_session_btn = QPushButton('新对话')
+        self.reset_session_btn.setObjectName('ai_reset_session')
+        self.reset_session_btn.setCursor(Qt.PointingHandCursor)
+        self.reset_session_btn.clicked.connect(self._reset_session)
+        fb_l.addWidget(self.followup_edit, 1)
+        fb_l.addWidget(self.followup_btn)
+        fb_l.addWidget(self.reset_session_btn)
+        self.followup_box.hide()
+        rv.addWidget(self.followup_box)
 
         splitter.addWidget(left)
         splitter.addWidget(right)
@@ -411,6 +480,8 @@ class AiWorkbenchPage(QWidget):
             self.open_out_btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
         if hasattr(self, 'undo_btn'):
             self.undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
+        if hasattr(self, 'preview_drawer'):
+            self.preview_drawer.refresh_theme_icons(th)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize:
@@ -534,6 +605,12 @@ class AiWorkbenchPage(QWidget):
         self.replan_btn.setEnabled(not on)
         self.cancel_btn.setEnabled(on)
         self.run_btn.setEnabled(not on)
+        if hasattr(self, 'followup_btn'):
+            self.followup_btn.setEnabled(not on)
+        if hasattr(self, 'followup_edit'):
+            self.followup_edit.setEnabled(not on)
+        if hasattr(self, 'reset_session_btn'):
+            self.reset_session_btn.setEnabled(not on)
         self.main.set_running(on, 'AI 智能工作台')
         if not on:
             self._sync_action_buttons()
@@ -543,7 +620,7 @@ class AiWorkbenchPage(QWidget):
         self._save_config()
         self.conn_status.setText('正在测试连接…')
 
-        def _work(_cancel, _prog, _step):
+        def _work(_cancel, _prog, _step, _stream=None):
             return ('test', ai_ops.test_connection(cfg))
 
         self._launch(_work)
@@ -578,18 +655,19 @@ class AiWorkbenchPage(QWidget):
         allow_inplace = self.allow_inplace_cb.isChecked()
         allow_sandbox = self.allow_sandbox_cb.isChecked()
         use_ocr = self.use_ocr_cb.isChecked()
+        self._last_req = req
 
         if self.preview_first_cb.isChecked() and self._plan is None:
             self.result_summary.setText('正在分析输入文件并规划执行方案…')
             self.outputs_table.setRowCount(0)
-            self._launch(lambda c, p, _s: (
+            self._launch(lambda c, p, _s, st: (
                 'plan',
                 ai_agent.plan_ai_task(
                     req, files, cfg, out_dir,
                     allow_inplace=allow_inplace,
                     allow_sandbox=allow_sandbox,
                     use_ocr=use_ocr,
-                    cancel=c, progress=p,
+                    cancel=c, progress=p, on_stream=st,
                 ),
                 out_dir,
             ))
@@ -600,7 +678,7 @@ class AiWorkbenchPage(QWidget):
             self._init_steps_table(plan.get('steps') or [])
             self.result_summary.setText('正在按已确认方案执行并生成最终文件…')
             self.outputs_table.setRowCount(0)
-            self._launch(lambda c, p, s: (
+            self._launch(lambda c, p, s, _st: (
                 'exec',
                 ai_agent.execute_ai_plan(
                     plan, files, cfg, out_dir,
@@ -617,17 +695,68 @@ class AiWorkbenchPage(QWidget):
         self.outputs_table.setRowCount(0)
         self._step_rows = []
         self.result_summary.setText('正在理解需求并直接处理输出最终文件…')
-        self._launch(lambda c, p, s: (
+        self._launch(lambda c, p, s, st: (
             'exec',
             ai_agent.run_ai_requirement(
                 req, files, cfg, out_dir,
                 allow_inplace=allow_inplace,
                 allow_sandbox=allow_sandbox,
                 use_ocr=use_ocr,
-                cancel=c, progress=p, on_step=s,
+                cancel=c, progress=p, on_step=s, on_stream=st,
             ),
             out_dir,
         ))
+
+    def do_followup(self):
+        followup = self.followup_edit.text().strip() if hasattr(self, 'followup_edit') else ''
+        if not followup:
+            QMessageBox.information(self, self.main.APP_NAME, '请输入要基于当前结果继续微调的要求')
+            if hasattr(self, 'followup_edit'):
+                self.followup_edit.setFocus()
+            return
+        cfg = self._current_config()
+        self._save_config()
+        files = self.current_files()
+        out_dir = self._last_out_dir or self._resolve_out_dir(files)
+        allow_inplace = self.allow_inplace_cb.isChecked()
+        allow_sandbox = self.allow_sandbox_cb.isChecked()
+        use_ocr = self.use_ocr_cb.isChecked()
+        hist = list(self._session_history)
+        prev_outs = list(self._last_outputs)
+        self._last_req = followup
+        self.followup_edit.clear()
+        self.steps_table.setRowCount(0)
+        self.outputs_table.setRowCount(0)
+        self._step_rows = []
+        self.result_summary.setText('正在结合上一轮产出执行多轮微调…')
+        self._launch(lambda c, p, s, st: (
+            'exec',
+            ai_agent.run_ai_requirement(
+                followup, files, cfg, out_dir,
+                allow_inplace=allow_inplace,
+                allow_sandbox=allow_sandbox,
+                use_ocr=use_ocr,
+                cancel=c, progress=p, on_step=s, on_stream=st,
+                history=hist, previous_outputs=prev_outs,
+            ),
+            out_dir,
+        ))
+
+    def _reset_session(self):
+        self._session_history.clear()
+        self._last_outputs.clear()
+        self._last_req = ''
+        if hasattr(self, 'followup_edit'):
+            self.followup_edit.clear()
+        if hasattr(self, 'followup_box'):
+            self.followup_box.hide()
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast('已开启新的 AI 对话上下文', tone='info')
+
+    def _on_stream_update(self, snippet: str):
+        clean = re.sub(r'\s+', ' ', str(snippet or '')).strip()
+        if clean:
+            self.result_summary.setText(f'AI 实时规划中：{clean[-72:]}')
 
     def _launch(self, task_fn):
         if getattr(self.main, '_task_running', False):
@@ -636,6 +765,7 @@ class AiWorkbenchPage(QWidget):
         self.worker = AiWorker(task_fn)
         self.worker.progress.connect(self.main.on_progress)
         self.worker.step_update.connect(self._on_step_update)
+        self.worker.stream_update.connect(self._on_stream_update)
         self.worker.ready.connect(self._on_ready)
         self.worker.error.connect(self._on_error)
         self._set_busy(True)
@@ -743,6 +873,16 @@ class AiWorkbenchPage(QWidget):
             self.undo_btn.setEnabled(bool(actions))
             self.open_out_btn.setVisible(bool(outputs or os.path.isdir(self._last_out_dir)))
             if res.get('ok'):
+                self._session_history.append({
+                    'requirement': self._last_req or self.prompt_edit.toPlainText().strip(),
+                    'summary': res.get('summary') or '已输出最终文件',
+                })
+                if outputs:
+                    self._last_outputs = list(outputs)
+                if hasattr(self, 'followup_box'):
+                    self.followup_box.show()
+                if hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible() and outputs:
+                    self.preview_drawer.preview_file(outputs[0])
                 self.result_summary.setText(
                     f'完成：{res.get("summary") or "已输出最终文件"} · 共产出 {len(outputs)} 个文件（双击可打开）'
                 )
@@ -751,6 +891,38 @@ class AiWorkbenchPage(QWidget):
                 QMessageBox.warning(self, self.main.APP_NAME, res.get('error') or '执行失败')
             self.main.show_status(self.result_summary.text())
             self._sync_action_buttons()
+
+    def _toggle_preview_drawer(self, on: bool):
+        if not hasattr(self, 'preview_drawer'):
+            return
+        self.preview_drawer.setVisible(bool(on))
+        if on:
+            if hasattr(self, '_right_split'):
+                self._right_split.setSizes([145, 375])
+            if hasattr(self, '_out_splitter'):
+                self._out_splitter.setSizes([125, 200])
+            self._on_output_selected()
+        elif hasattr(self, '_right_split'):
+            self._right_split.setSizes([220, 280])
+
+    def _on_preview_drawer_closed(self):
+        if hasattr(self, 'preview_drawer_btn'):
+            self.preview_drawer_btn.blockSignals(True)
+            self.preview_drawer_btn.setChecked(False)
+            self.preview_drawer_btn.blockSignals(False)
+
+    def _on_output_selected(self):
+        if not hasattr(self, 'preview_drawer') or not self.preview_drawer.isVisible():
+            return
+        row = self.outputs_table.currentRow()
+        if row < 0 and self.outputs_table.rowCount() > 0:
+            row = 0
+        target = ''
+        if row >= 0:
+            it = self.outputs_table.item(row, 0)
+            if it is not None:
+                target = str(it.data(Qt.UserRole) or '')
+        self.preview_drawer.preview_file(target)
 
     def _open_selected_output(self, index):
         it = self.outputs_table.item(index.row(), 0)

@@ -102,11 +102,17 @@ CONVERT_LIST = (
     ('图片 → Word (离线 OCR)', 'img_ocr_word',
      '离线识别图片里的文字，生成可编辑 Word 文档（零联网）',
      '源文件：.png .jpg .bmp .webp .tif 等'),
+    ('图片 → 双层可搜索 PDF (离线 OCR)', 'img_ocr_pdf',
+     '保留原图画质并叠加隐藏中文可检索文字层，PDF 可直接选中复制与全文搜索（零联网）',
+     '源文件：.png .jpg .bmp .webp .tif 等'),
     ('扫描 PDF → TXT (离线 OCR)', 'pdf_ocr_txt',
      '离线识别扫描件 PDF 每页文字，导出纯文本（零联网）',
      '源文件：.pdf'),
     ('扫描 PDF → Word (离线 OCR)', 'pdf_ocr_word',
      '离线识别扫描件 PDF 每页文字，重建可编辑 Word（零联网）',
+     '源文件：.pdf'),
+    ('扫描 PDF → 双层可搜索 PDF (离线 OCR)', 'pdf_ocr_pdf',
+     '保留扫描件原始版面并叠加隐藏可检索文字层，支持选中复制与全文搜索（零联网）',
      '源文件：.pdf'),
 )
 

@@ -58,7 +58,7 @@ _TOOL_CATALOG_DOC = """可用步骤类型（按需组合 1~N 步，直接完成�
 
 6. toolbox_op — 调用青雁工具箱内置高速离线引擎（支持 use_previous_outputs: true 串联上一步产出）
    可用 op_name:
-   - "ocr_to_txt" / "ocr_to_docx": 图片或扫描件 PDF 离线 OCR 识别
+   - "ocr_to_txt" / "ocr_to_docx" / "ocr_to_searchable_pdf": 图片或扫描件 PDF 离线 OCR 识别（转 TXT / Word / 双层可搜索 PDF）
    - "desensitize": Word/Excel/TXT 手机号、身份证、邮箱、银行卡脱敏
    - "docx_extract_tables": 批量提取 Word 表格为 Excel
    - "docx_split_heading": Word 按标题层级拆分为多个文件
@@ -193,7 +193,8 @@ def _extract_json_or_code(raw: str) -> dict:
 def plan_ai_task(requirement: str, files: list, config: dict, out_dir: str,
                  allow_inplace: bool = False, allow_sandbox: bool = True,
                  use_ocr: bool = True, client_fn=None, cancel=None,
-                 progress=None) -> dict:
+                 progress=None, on_stream=None, history: list | None = None,
+                 previous_outputs: list | None = None) -> dict:
     """Ask the LLM to synthesize an executable multi-step plan yielding final files."""
     req = (requirement or '').strip()
     if not req:
@@ -204,14 +205,17 @@ def plan_ai_task(requirement: str, files: list, config: dict, out_dir: str,
     fn = client_fn or ai_ops.chat_completion
     if progress:
         progress(0, 1, '正在读取文件结构并规划方案', 0.1)
-    manifest = inspect_input_files(files, use_ocr=use_ocr)
+
+    prev_existing = [p for p in (previous_outputs or ()) if p and os.path.exists(p)]
+    inspect_list = list(dict.fromkeys(prev_existing + list(files or ())))
+    manifest = inspect_input_files(inspect_list, use_ocr=use_ocr)
 
     # For small self-contained prompts, include full readable text when helpful
     inline_corpus = ''
-    if files and len(files) <= 4:
+    if inspect_list and len(inspect_list) <= 4:
         chunks = []
         total_len = 0
-        for fp in files:
+        for fp in inspect_list:
             try:
                 txt = ai_ops.extract_file_text(fp, max_chars=4000, use_ocr=use_ocr)
                 if txt:
@@ -225,6 +229,21 @@ def plan_ai_task(requirement: str, files: list, config: dict, out_dir: str,
         if chunks:
             inline_corpus = '\n\n部分输入文件正文参考（若数量多或需精确读取请优先使用 batch_ai_files / run_python）：\n' + '\n\n'.join(chunks)
 
+    followup_section = ''
+    if history or prev_existing:
+        ctx_lines = ['多轮上下文（用户正基于前序结果继续微调或追加处理）：']
+        for i, h in enumerate((history or ())[-4:], 1):
+            if isinstance(h, dict):
+                ctx_lines.append(
+                    f'- 第 {i} 轮需求：{h.get("requirement", "")}\n'
+                    f'  已完成方案：{h.get("summary", "")}'
+                )
+        if prev_existing:
+            ctx_lines.append('上一轮已产出文件（已自动纳入 INPUT_FILES 前部，可直接读取或二次加工）：')
+            for p in prev_existing[:10]:
+                ctx_lines.append(f'  * {os.path.basename(p)} [{p}]')
+        followup_section = '\n'.join(ctx_lines) + '\n\n'
+
     sandbox_note = (
         '允许使用 `run_python` 编写安全 Python 脚本处理复杂统计、数据清洗、精确表格计算或逐份文件处理。'
         if allow_sandbox else
@@ -237,6 +256,7 @@ def plan_ai_task(requirement: str, files: list, config: dict, out_dir: str,
     )
 
     prompt = (
+        f'{followup_section}'
         f'用户需求：\n{req}\n\n'
         f'输出目录：{out_dir}\n'
         f'权限约束：{inplace_note} {sandbox_note}\n\n'
@@ -255,10 +275,26 @@ def plan_ai_task(requirement: str, files: list, config: dict, out_dir: str,
         '3. 如果文件多且要按固定字段提表或分类/重命名，优先用 `batch_ai_files` 或 `run_python` + `ai_ask`。\n'
     )
 
-    reply = fn(config, [
+    messages = [
         {'role': 'system', 'content': '你是青雁批量工具箱的全自主文件处理智能体，必须规划可直接执行并产出最终文件的步骤，只输出合法 JSON 对象。'},
         {'role': 'user', 'content': prompt},
-    ], temperature=0.15, timeout=90)
+    ]
+    if client_fn is None and on_stream is not None:
+        stream_state = {'len': 0, 'ts': 0.0}
+
+        def _stream_cb(_delta: str, full_txt: str):
+            now_ts = time.monotonic()
+            if len(full_txt) - stream_state['len'] >= 12 or now_ts - stream_state['ts'] >= 0.12:
+                stream_state['len'] = len(full_txt)
+                stream_state['ts'] = now_ts
+                on_stream(re.sub(r'\s+', ' ', full_txt)[-160:])
+
+        reply = ai_ops.chat_completion_stream(
+            config, messages, temperature=0.15, timeout=90,
+            on_chunk=_stream_cb, cancel=cancel,
+        )
+    else:
+        reply = fn(config, messages, temperature=0.15, timeout=90)
     plan = _extract_json_or_code(reply)
     steps = plan.get('steps')
     if not isinstance(steps, list) or not steps:
@@ -358,6 +394,9 @@ def _run_toolbox_step(step: dict, orig_files: list, prev_outputs: list,
     elif op == 'ocr_to_docx':
         for f in target_files:
             results.append(ocr_ops.ocr_file_to_docx(f, {**opts, 'out_dir': out_dir}))
+    elif op == 'ocr_to_searchable_pdf':
+        for f in target_files:
+            results.append(ocr_ops.ocr_file_to_searchable_pdf(f, {**opts, 'out_dir': out_dir}))
     elif op == 'desensitize':
         for f in target_files:
             ext = os.path.splitext(f)[1].lower()
@@ -772,15 +811,20 @@ def execute_ai_plan(plan: dict, files: list, config: dict, out_dir: str,
 def run_ai_requirement(requirement: str, files: list, config: dict, out_dir: str,
                        allow_inplace: bool = False, allow_sandbox: bool = True,
                        use_ocr: bool = True, client_fn=None, cancel=None,
-                       progress=None, on_step=None) -> dict:
+                       progress=None, on_step=None, on_stream=None,
+                       history: list | None = None,
+                       previous_outputs: list | None = None) -> dict:
     """One-shot entry: inspect files, plan steps via AI, execute, self-heal, and return deliverables."""
+    prev_existing = [p for p in (previous_outputs or ()) if p and os.path.exists(p)]
+    effective_files = list(dict.fromkeys(prev_existing + list(files or ())))
     plan = plan_ai_task(
         requirement, files, config, out_dir,
         allow_inplace=allow_inplace, allow_sandbox=allow_sandbox,
         use_ocr=use_ocr, client_fn=client_fn, cancel=cancel, progress=progress,
+        on_stream=on_stream, history=history, previous_outputs=previous_outputs,
     )
     return execute_ai_plan(
-        plan, files, config, out_dir,
+        plan, effective_files, config, out_dir,
         allow_inplace=allow_inplace, allow_sandbox=allow_sandbox,
         use_ocr=use_ocr, client_fn=client_fn, cancel=cancel,
         progress=progress, on_step=on_step,
