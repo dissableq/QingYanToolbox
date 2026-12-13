@@ -1,6 +1,6 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.7.0**，提供 23 个页面和 196 个操作入口。
+面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.7.1**，提供 23 个页面和 196 个操作入口。
 
 采用「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑桌面界面与安装向导，内置 DPAPI 凭据加密、隔离超时/路径白名单 AI 沙箱、**Zip Slip 与 XXE 严格防护**、**全链路原子写盘与并发防撞输出路径**、**大文件流式预览限流**、**Office COM 转换/打印批内复用**、**离线 OCR 双层可搜索 PDF**、**滚动诊断日志**、**HKCU 右键菜单与完整 CLI 参数**（`--help` / `--version` / `--list-pipelines` / `--pipeline`）以及全模块化页面与引擎架构（支持本地 Ollama / LM Studio 或自备 API Key，默认零联网）。
 

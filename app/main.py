@@ -11,8 +11,8 @@ import os
 import sys
 import traceback
 
-from PySide6.QtCore import QPointF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QShortcut
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton,
@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.7.0'
+APP_VERSION = '5.7.1'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -382,15 +382,22 @@ class MainWindow(QMainWindow):
         self._apply_theme_hooks()
         win32_dwm.apply_window_chrome(self, self.theme.mode == 'dark')
 
+        self._start_maximized = False
         # 恢复窗口状态
         try:
             ui = store.load_ui()
+            self._start_maximized = bool(ui.get('maximized', False))
             size = ui.get('size')
-            if isinstance(size, list) and len(size) == 2:
-                self.resize(int(size[0]), int(size[1]))
             pos = ui.get('pos')
+            w = int(size[0]) if isinstance(size, list) and len(size) == 2 else self.width()
+            h = int(size[1]) if isinstance(size, list) and len(size) == 2 else self.height()
             if isinstance(pos, list) and len(pos) == 2:
-                self.move(int(pos[0]), int(pos[1]))
+                x, y, w, h = _clamp_window_geometry(int(pos[0]), int(pos[1]), w, h)
+                self.resize(w, h)
+                self.move(x, y)
+            elif isinstance(size, list) and len(size) == 2:
+                _cx, _cy, cw, ch = _clamp_window_geometry(self.x(), self.y(), w, h)
+                self.resize(cw, ch)
             last = ui.get('last_page')
             startup = ui.get('startup_page', '首页')
             target = startup if startup in self.page_index_by_title else last
@@ -848,8 +855,17 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         try:
-            ui = {'size': [self.width(), self.height()],
-                  'pos': [self.x(), self.y()],
+            is_max = bool(self.isMaximized())
+            geom = self.normalGeometry() if is_max else None
+            if geom is not None and geom.isValid() and geom.width() > 200 and geom.height() > 200:
+                save_size = [geom.width(), geom.height()]
+                save_pos = [geom.x(), geom.y()]
+            else:
+                save_size = [self.width(), self.height()]
+                save_pos = [max(0, self.x()) if is_max else self.x(), max(0, self.y()) if is_max else self.y()]
+            ui = {'size': save_size,
+                  'pos': save_pos,
+                  'maximized': is_max,
                   'sidebar_collapsed': bool(getattr(self, '_sidebar_collapsed', False)),
                   'last_page':
                       self.nav.item(self.nav.currentRow()).text()
@@ -876,13 +892,73 @@ class MainWindow(QMainWindow):
             self._toast.reposition()
 
 
+def _clamp_window_geometry(x: int, y: int, w: int, h: int) -> tuple[int, int, int, int]:
+    """将恢复的窗口尺寸与坐标限制到当前可用屏幕工作区内，防止标题栏跑到屏幕外。"""
+    scr = QGuiApplication.screenAt(QPoint(x + max(1, w) // 2, y + max(1, h) // 2))
+    if scr is None:
+        scr = QGuiApplication.primaryScreen()
+    if scr is None:
+        return max(0, x), max(0, y), max(980, w), max(640, h)
+    avail = scr.availableGeometry()
+    cw = max(980, min(int(w), max(980, avail.width())))
+    ch = max(640, min(int(h), max(640, avail.height())))
+    max_x = max(avail.left(), avail.left() + avail.width() - cw)
+    max_y = max(avail.top(), avail.top() + avail.height() - ch)
+    cx = max(avail.left(), min(int(x), max_x))
+    cy = max(avail.top(), min(int(y), max_y))
+    return cx, cy, cw, ch
+
+
+def _focus_existing_instance() -> bool:
+    """Windows 下重复启动时尝试唤醒并前置已有主窗口。"""
+    if sys.platform != 'win32' or os.environ.get('QT_QPA_PLATFORM', '').lower() == 'offscreen':
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        cur_pid = os.getpid()
+        prefix = f'{APP_NAME} v'
+        found = []
+        enum_proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+        def _cb(hwnd, _lp):
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == cur_pid:
+                return True
+            ln = user32.GetWindowTextLengthW(hwnd)
+            if ln <= len(prefix):
+                return True
+            buf = ctypes.create_unicode_buffer(ln + 1)
+            user32.GetWindowTextW(hwnd, buf, ln + 1)
+            if user32.IsWindowVisible(hwnd) and buf.value.startswith(prefix):
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(enum_proc(_cb), 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- 单实例
 def _acquire_single_instance():
     """单实例锁: 防止重复启动叠出一堆窗口。
 
     没有锁时, 用户双击两次(或从快捷方式+安装包各启动一次)会出现多个
     满屏窗口, 表现为"任务栏一排条目 / 桌面被大片窗口盖住"。
-    返回锁对象(需在 app 退出时释放); 已运行时弹出提示并返回 None。
+    返回锁对象(需在 app 退出时释放); 已运行时先唤醒已有窗口并返回 None。
     """
     from PySide6.QtCore import QLockFile, QCoreApplication
     lock_path = os.path.join(data_dir(), 'app.lock')
@@ -891,6 +967,7 @@ def _acquire_single_instance():
     # 残锁会导致之后再也启动不了。默认 30s 陈旧判定能自动回收死进程留下的锁,
     # 同时活着的实例仍会被正确拦住。
     if not lock.tryLock(100):
+        _focus_existing_instance()
         # 已有实例在跑: 直接退出即可。
         # 注意不要用 QMessageBox 弹模态框 —— 此时还没有主窗口, 模态框会
         # 在事件循环里阻塞, 用户看不到就以为程序卡死; 无人值守场景
@@ -995,7 +1072,6 @@ def main(initial_paths: list[str] | None = None):
     # Qt6 默认已启用 per-monitor DPI, 显式声明可避免在部分显卡驱动上
     # 出现窗口尺寸/DPI 缩放异常。
     from PySide6.QtCore import Qt
-    from PySide6.QtGui import QGuiApplication
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
@@ -1026,7 +1102,12 @@ def main(initial_paths: list[str] | None = None):
     app.setFont(QFont('Microsoft YaHei UI', 9))
     win = MainWindow()
     win._apply_theme_hooks()
-    win.show()
+    if getattr(win, '_start_maximized', False):
+        win.showMaximized()
+    else:
+        win.show()
+    win.raise_()
+    win.activateWindow()
     win.show_status('就绪 · 选择工具开始处理')
     win.status_label.setToolTip('运行日志：' + log_path)
     if initial_paths:

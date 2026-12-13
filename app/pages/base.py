@@ -81,7 +81,7 @@ class FunctionPage(QWidget):
         root.setSpacing(14)
 
         # ------------------------------------------------ 左栏: 输入与参数
-        left_container = QWidget()
+        left_container = QWidget(self)
         left = QVBoxLayout(left_container)
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(10)
@@ -194,9 +194,10 @@ class FunctionPage(QWidget):
         left.addWidget(file_box)
 
         # 参数白纸卡片
-        form_box = QFrame()
+        form_box = QFrame(left_container)
         form_box.setProperty('surfaceCard', True)
         self._form_box = form_box
+        left.addWidget(form_box)
         form_wrap = QVBoxLayout(form_box)
         form_wrap.setContentsMargins(16, 14, 16, 14)
         form_wrap.setSpacing(10)
@@ -211,10 +212,9 @@ class FunctionPage(QWidget):
         self.form.setSpacing(10)
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form_wrap.addLayout(self.form)
         self.build_options(self.form)
         self._setup_op_fields()
-        form_wrap.addLayout(self.form)
-        left.addWidget(form_box)
 
         # v3: 执行前说明条 — 用大白话告诉用户接下来会发生什么
         self.run_hint = QLabel('')
@@ -262,7 +262,7 @@ class FunctionPage(QWidget):
         extra_row = QHBoxLayout()
         extra_row.addWidget(self.open_out_cb)
         extra_row.addStretch(1)
-        self.fail_only_cb = QCheckBox('只看失败')
+        self.fail_only_cb = QCheckBox('只看失败', self)
         self.fail_only_cb.setToolTip('勾选后结果表只显示失败项, 便于快速定位')
         self.fail_only_cb.toggled.connect(self._filter_fail_only)
         self.fail_only_cb.hide()

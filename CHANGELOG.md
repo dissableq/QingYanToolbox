@@ -1,5 +1,12 @@
 # 更新记录
 
+## 5.7.1 — 2026-12-13
+
+- **修复启动瞬间闪出多余小窗、主窗口后台隐藏与单实例静默退出问题**：
+  - **消除 84 个启动闪窗与孤立顶层控件（`app/pages/base.py`、`app/design.py`、`app/home_workspace.py`、`app/pages/special/settings_page.py`）**：修正 `FunctionPage._build_ui()` 与 `PageHeader.__init__()` 中子控件/表单布局尚未挂载至父控件即调用 `setVisible(True)` 的缺陷，初始化期不再于桌面中心闪烁弹出 84 个临时独立小窗口；补全隐藏兼容控件的父级绑定，彻底清零非主窗口孤立顶层控件。
+  - **窗口恢复坐标钳位、前台激活与单实例唤醒（`app/main.py`）**：恢复窗口尺寸/坐标时增加 `_clamp_window_geometry()` 屏幕可用工作区钳位与最大化状态记忆，避免因负坐标（如 `pos=[0, -8]`）或失效多屏坐标导致窗口错位；启动显示后显式执行 `raise_()` + `activateWindow()` 确保稳定弹出到前台；单实例锁 `_acquire_single_instance()` 检测到程序已运行时通过 `_focus_existing_instance()` 自动还原并前置已有主窗口，不再静默消失。
+  - **新增防回归验证（`test_v40.py`）**：新增 `test_v571_zero_startup_flash_and_foreground` 断言 `MainWindow` 初始化期顶层 `QEvent.Show` 事件数为 `0` 且无孤立顶层控件泄漏，并实机验证真机桌面窗口正常激活。
+
 ## 5.7.0 — 2026-12-13
 
 - **全面安全加固、原子写盘、性能协同、诊断观测与模块拆分**：

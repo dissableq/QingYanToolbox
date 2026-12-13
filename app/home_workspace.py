@@ -483,7 +483,7 @@ def build_home(home):
     filter_bar.setSpacing(12)
 
     categories = list(dict.fromkeys(e[0] for e in home._entries))
-    home.category = QComboBox()
+    home.category = QComboBox(home)
     home.category.setObjectName('toolCategory')
     home.category.setAccessibleName('工具分类')
     home.category.addItems(['全部分类'] + categories)
@@ -541,7 +541,7 @@ def build_home(home):
     home._recent_title = heading('最近使用')
     home.recent_area = CardGrid()
     contents.addWidget(home.recent_area)
-    home._recent_hint = QLabel()
+    home._recent_hint = QLabel(home)
     home._recent_hint.hide()
 
     home._tool_title = heading('全部工具')

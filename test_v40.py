@@ -1767,6 +1767,69 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         self.assertTrue(sb_res['ok'], sb_res.get('error'))
         self.assertEqual(Path(sb_res['created_files'][0]).read_text(encoding='utf-8'), 'yes')
 
+    def test_v571_zero_startup_flash_and_foreground(self):
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QWidget
+
+        import app.main as app_main
+
+        shown_during_init = []
+
+        class _ShowTracer(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+                    shown_during_init.append((type(obj).__name__, obj.objectName()))
+                return False
+
+        before_ids = {id(w) for w in APP.topLevelWidgets()}
+        tracer = _ShowTracer()
+        APP.installEventFilter(tracer)
+        win = None
+        try:
+            win = MainWindow()
+        finally:
+            APP.removeEventFilter(tracer)
+
+        try:
+            self.assertEqual(shown_during_init, [], f'Unexpected top-level Show events during init: {shown_during_init}')
+            orphans = [
+                (type(w).__name__, w.objectName())
+                for w in APP.topLevelWidgets()
+                if id(w) not in before_ids and w is not win and type(w).__name__ not in ('QMenu', 'QFrame')
+            ]
+            self.assertEqual(orphans, [], f'Unexpected unparented top-level widgets: {orphans}')
+            forbidden_names = {'toolCategory', 'HomePage__recent_hint', 'SettingsPage_accent_combo'}
+            leaked = [
+                w.objectName() for w in APP.topLevelWidgets()
+                if w.objectName() in forbidden_names or w.objectName().endswith('_fail_only_cb')
+            ]
+            self.assertEqual(leaked, [], f'Fixed orphan controls leaked to top-level: {leaked}')
+        finally:
+            if win is not None:
+                win.close()
+                win.deleteLater()
+
+        ParamStore().save_ui({'pos': [0, -8], 'size': [1920, 1017], 'maximized': True})
+        win_max = MainWindow()
+        try:
+            self.assertTrue(win_max._start_maximized)
+            self.assertGreaterEqual(win_max.y(), 0)
+        finally:
+            win_max.close()
+            win_max.deleteLater()
+
+        ParamStore().save_ui({'pos': [99999, 99999], 'size': [1380, 900], 'maximized': False})
+        win_clamp = MainWindow()
+        try:
+            self.assertFalse(win_clamp._start_maximized)
+            self.assertLess(win_clamp.x(), 99999)
+            self.assertLess(win_clamp.y(), 99999)
+        finally:
+            win_clamp.close()
+            win_clamp.deleteLater()
+
+        self.assertFalse(app_main._focus_existing_instance())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

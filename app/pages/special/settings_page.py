@@ -64,7 +64,7 @@ class SettingsPage(QWidget):
         form.addRow('界面主题', self.mode_combo)
         self.mode_combo.currentIndexChanged.connect(self._change_theme)
 
-        self.accent_combo = QComboBox()
+        self.accent_combo = QComboBox(self)
         from app.theme import ACCENT_PRESETS
         for name, _hex in ACCENT_PRESETS:
             self.accent_combo.addItem(name)

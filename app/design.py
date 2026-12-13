@@ -27,16 +27,17 @@ class PageHeader(QWidget):
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(3)
-        self.title_label = QLabel(title)
+        self.title_label = QLabel(title, self)
         self.title_label.setProperty('role', 'title')
         text_col.addWidget(self.title_label)
 
-        self.subtitle_label = QLabel(subtitle or '')
+        self.subtitle_label = QLabel(subtitle or '', self)
         self.subtitle_label.setProperty('role', 'muted')
         self.subtitle_label.setWordWrap(True)
-        self.subtitle_label.setVisible(bool(subtitle))
         text_col.addWidget(self.subtitle_label)
         row.addLayout(text_col, 1)
+        if not subtitle:
+            self.subtitle_label.hide()
 
         self.right_layout = QHBoxLayout()
         self.right_layout.setContentsMargins(0, 0, 0, 0)
