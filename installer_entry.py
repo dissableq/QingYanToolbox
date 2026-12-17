@@ -36,7 +36,7 @@ APP_DIR = '青雁批量工具箱'
 LEGACY_APP_DIRS = ('青雁批量工具箱v3',)
 LEGACY_EXES = ('青雁批量工具箱v3.exe',)
 _VALID_APP_DIRS = (APP_DIR, *LEGACY_APP_DIRS)
-VERSION = '5.8.0'
+VERSION = '5.8.1'
 INSTALL_ROOT_DEFAULT = 'Programs'
 
 MANIFEST = '.qingyan-install.json'

@@ -1949,6 +1949,78 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         bad_chars = [ch for ch in src_txt if ch in forbidden or ord(ch) > 0xFFFF]
         self.assertEqual(bad_chars, [], f'Unexpected dingbat/emoji in print_page.py: {bad_chars[:5]}')
 
+    def test_v581_high_dpi_print_sharpness(self):
+        import pymupdf
+        from reportlab.pdfgen import canvas
+        from app.pages.print_page import PrintPage
+        from engine import print_ops
+
+        # 1. print_dpi & smart auto margin options
+        d_def = print_ops.normalize_print_options({})
+        self.assertEqual(d_def['print_dpi'], 300)
+        self.assertTrue(d_def['margin_auto'])
+        self.assertEqual(print_ops._effective_margin_mm(d_def, 'pdf', is_nup=False), 0.0)
+        self.assertEqual(print_ops._effective_margin_mm(d_def, 'office', is_nup=False), 0.0)
+        self.assertEqual(print_ops._effective_margin_mm(d_def, 'image', is_nup=False), 10.0)
+        self.assertEqual(print_ops._effective_margin_mm(d_def, 'pdf', is_nup=True), 6.0)
+
+        d_exp = print_ops.normalize_print_options({'margin_mm': 5.0, 'print_dpi': 600})
+        self.assertFalse(d_exp['margin_auto'])
+        self.assertEqual(d_exp['print_dpi'], 600)
+        self.assertEqual(print_ops._effective_margin_mm(d_exp, 'pdf', is_nup=False), 5.0)
+        self.assertEqual(print_ops._effective_margin_mm(d_exp, 'pdf', is_nup=True), 5.0)
+
+        # 2. Adaptive N-up source DPI scaling
+        self.assertEqual(print_ops._source_render_dpi(d_def, 1, 1), 300)
+        self.assertGreaterEqual(print_ops._source_render_dpi(d_def, 2, 2), 200)
+        self.assertGreaterEqual(print_ops._source_render_dpi(d_exp, 2, 2), 400)
+        self.assertGreaterEqual(print_ops._source_render_dpi(d_exp, 3, 3), 260)
+
+        # 3. Selective high-DPI & grayscale _pdf_to_images
+        pdf_p = self.root / 'hd.pdf'
+        c = canvas.Canvas(str(pdf_p))
+        for idx in range(3):
+            c.setFillColorRGB(0.85, 0.1, 0.1)
+            c.setFont('Helvetica', 16)
+            c.drawString(80, 700, f'Page-{idx + 1}')
+            c.showPage()
+        c.save()
+
+        imgs = print_ops._pdf_to_images(str(pdf_p), dpi=300, grayscale=True, page_indices=[1])
+        self.assertEqual(len(imgs), 1)
+        self.assertGreaterEqual(imgs[0].width, 2400)
+        self.assertEqual(imgs[0].mode, 'L')
+
+        # 4. PrintPage print_dpi & auto-margin UI wiring + reset + cleanliness
+        win = MainWindow()
+        try:
+            pp = next(p for p in win.pages if isinstance(p, PrintPage))
+            self.assertIn('print_dpi', pp._widgets)
+            opts_default = pp.collect_options()
+            self.assertEqual(opts_default['print_dpi'], 300)
+            self.assertEqual(opts_default['margin_mm'], 'auto')
+            self.assertIn('300 DPI', pp._layout_preview.detail_lbl.text())
+            self.assertIn('自动边距', pp._layout_preview.detail_lbl.text())
+
+            pp._widgets['print_dpi'].setCurrentText('超清 600 DPI（矢量级锐利，适合发票/小字）')
+            pp._widgets['margin_mode'].setCurrentText('窄边距 (5mm)')
+            opts_hd = pp.collect_options()
+            self.assertEqual(opts_hd['print_dpi'], 600)
+            self.assertEqual(opts_hd['margin_mm'], 5.0)
+            self.assertIn('600 DPI', pp._layout_preview.detail_lbl.text())
+
+            pp._reset_params()
+            self.assertEqual(pp.collect_options()['print_dpi'], 300)
+            self.assertEqual(pp.collect_options()['margin_mm'], 'auto')
+        finally:
+            win.close()
+            win.deleteLater()
+
+        src_txt = (Path(__file__).resolve().parent / 'app' / 'pages' / 'print_page.py').read_text(encoding='utf-8')
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        bad_chars = [ch for ch in src_txt if ch in forbidden or ord(ch) > 0xFFFF]
+        self.assertEqual(bad_chars, [], f'Unexpected dingbat/emoji in print_page.py: {bad_chars[:5]}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

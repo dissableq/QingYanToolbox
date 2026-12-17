@@ -80,7 +80,13 @@ SCALE_OPTIONS = (
     ('铺满填充（居中裁切无白边）', 'fill'),
     ('原始尺寸（100% 不缩放）', 'actual'),
 )
+DPI_OPTIONS = (
+    ('高清 300 DPI（推荐，清晰流畅）', 300),
+    ('超清 600 DPI（矢量级锐利，适合发票/小字）', 600),
+    ('快速 200 DPI（大批量草稿）', 200),
+)
 MARGIN_OPTIONS = (
+    ('自动（文档原边距 · 图片/拼版留边距）', 'auto'),
     ('标准 (10mm)', 10.0),
     ('窄边距 (5mm)', 5.0),
     ('宽边距 (18mm)', 18.0),
@@ -155,8 +161,9 @@ class _PrintLayoutPreview(QFrame):
 
         comb_txt = '多文件合并排进同一张纸' if norm['combine_mode'] == 'across_files' else '单文件各自独立出纸'
         scale_txt = {'fit': '适应页面', 'fill': '铺满填充', 'actual': '原始尺寸'}[norm['scale_mode']]
+        margin_txt = '自动边距' if norm.get('margin_auto', True) else f'边距 {int(norm["margin_mm"])}mm'
         self.detail_lbl.setText(
-            f'{comb_txt} · {scale_txt} · 边距 {int(norm["margin_mm"])}mm'
+            f'{comb_txt} · {scale_txt} · {margin_txt} · {norm["print_dpi"]} DPI'
         )
 
         tags = []
@@ -305,6 +312,7 @@ class PrintPage(FunctionPage):
         'draw_border',
         'print_label',
         'duplex',
+        'print_dpi',
         'color_mode',
         'scale_mode',
         'margin_mode',
@@ -363,6 +371,7 @@ class PrintPage(FunctionPage):
         form.addRow('拼版辅件', flag_row)
 
         self._field(form, 'duplex', '双面打印', _combo([k for k, _ in DUPLEX_OPTIONS]))
+        self._field(form, 'print_dpi', '打印清晰度', _combo([k for k, _ in DPI_OPTIONS]))
         self._field(form, 'color_mode', '色彩模式', _combo([k for k, _ in COLOR_OPTIONS]))
         self._field(form, 'scale_mode', '缩放方式', _combo([k for k, _ in SCALE_OPTIONS]))
         self._field(form, 'margin_mode', '页边距', _combo([k for k, _ in MARGIN_OPTIONS]))
@@ -425,6 +434,7 @@ class PrintPage(FunctionPage):
             'pages_per_sheet',
             'combine_mode',
             'duplex',
+            'print_dpi',
             'color_mode',
             'scale_mode',
             'margin_mode',
@@ -492,10 +502,11 @@ class PrintPage(FunctionPage):
             'draw_border': self._widgets['draw_border'].isChecked(),
             'print_label': self._widgets['print_label'].isChecked(),
             'duplex': _lookup(DUPLEX_OPTIONS, self._widgets['duplex'].currentText(), 'simplex'),
+            'print_dpi': _lookup(DPI_OPTIONS, self._widgets['print_dpi'].currentText(), 300),
             'color_mode': _lookup(COLOR_OPTIONS, self._widgets['color_mode'].currentText(), 'color'),
             'scale_mode': scale_mode,
             'fit_page': scale_mode != 'actual',
-            'margin_mm': _lookup(MARGIN_OPTIONS, self._widgets['margin_mode'].currentText(), 10.0),
+            'margin_mm': _lookup(MARGIN_OPTIONS, self._widgets['margin_mode'].currentText(), 'auto'),
             'page_range': self._widgets['page_range'].text().strip(),
             'page_parity': _lookup(PARITY_OPTIONS, self._widgets['page_parity'].currentText(), 'all'),
             'copies': self._widgets['copies'].value(),
@@ -574,7 +585,7 @@ class PrintPage(FunctionPage):
 
         orient_lbl = {'portrait': '纵向', 'landscape': '横向', 'auto': '自动方向'}[norm['orientation']]
         paper_lbl = '默认纸张' if norm['paper_size'] == 'default' else norm['paper_size']
-        tags = [orient_lbl, paper_lbl, f'{norm["pages_per_sheet"]}合1']
+        tags = [orient_lbl, paper_lbl, f'{norm["pages_per_sheet"]}合1', f'{norm["print_dpi"]}DPI']
         if norm['color_mode'] == 'grayscale':
             tags.append('黑白')
         if norm['duplex'] != 'simplex':

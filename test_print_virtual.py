@@ -315,6 +315,24 @@ if pp is not None:
     check('gui across-files 4-up combined job -> 1 pdf',
           len(gui_comb_pdfs) == 1 and len(PdfReader(os.path.join(out_gui_comb, gui_comb_pdfs[0])).pages) == 1,
           str(gui_comb_pdfs))
+
+    # ---- 13) 清晰度验证: 默认 300 DPI / 600 DPI 超清 / 自动边距全幅面输出
+    import pymupdf as _pm  # noqa
+    r_300 = print_file(p1, {**st_opts, 'margin_mm': 'auto'})
+    w_300 = 0
+    if r_300.status == 'ok' and os.path.exists(r_300.output):
+        _d3 = _pm.open(r_300.output)
+        w_300 = max((im[2] for im in _d3[0].get_images(full=True)), default=0)
+        _d3.close()
+    check('default PDF 300 DPI embedded image >= 2200px', w_300 >= 2200, f'{r_300.detail} width={w_300}')
+
+    r_600 = print_file(p1, {**st_opts, 'print_dpi': 600, 'margin_mm': 'auto'})
+    w_600 = 0
+    if r_600.status == 'ok' and os.path.exists(r_600.output):
+        _d6 = _pm.open(r_600.output)
+        w_600 = max((im[2] for im in _d6[0].get_images(full=True)), default=0)
+        _d6.close()
+    check('600 DPI ultra-sharp PDF embedded image >= 4500px', w_600 >= 4500, f'{r_600.detail} width={w_600}')
 win.close()
 
 shutil.rmtree(B, ignore_errors=True)

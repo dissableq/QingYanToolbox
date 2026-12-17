@@ -1,5 +1,14 @@
 # 更新记录
 
+## 5.8.1 — 2026-12-17
+
+- **批量打印清晰度全面升级至 300/600 DPI 与逐页流式输出（`engine/print_ops.py`、`app/pages/print_page.py`）**：
+  - **默认 300 DPI 高清 + 600 DPI 超清档**：`normalize_print_options` 新增 `print_dpi`（`200 / 300 / 600`，默认 `300 DPI`，像素密度提升至旧版 `150 DPI` 的 4 倍），`600 DPI` 档可与激光打印机原生分辨率 1:1 对齐；N 合 1 拼版画布上限同步放开至目标 `print_dpi`（不再锁死 200 DPI），子页按网格自适应高分渲染后精细下采样。
+  - **Windows GDI `HALFTONE` 缩放**：每页渲染前调用 `SetStretchBltMode(HALFTONE)` + `SetBrushOrgEx(0, 0)`，显著消除小字与表格细线缩放模糊。
+  - **逐页流式输出与原生灰度渲染**：1 合 1 PDF / Office 打印改由 `_gdi_print_pdf_streaming()` 逐页按需渲染并立刻释放内存（支持超长文档不爆内存，黑白模式直接调用 `pymupdf.csGRAY` 单通道加速渲染）。
+  - **智能自动边距**：页边距新增默认「自动（文档原边距 · 图片/拼版留边距）」选项，1 合 1 PDF / Office 不再额外叠加外边距导致二次缩小，图片/文本保持 `10mm`、N 合 1 保持 `6mm`。
+  - **回归验证**：`test_print_virtual.py` 扩展至 33 项验证默认 `300 DPI` 与 `600 DPI` 实际嵌入像素尺寸，`test_v40.py` 新增 `test_v581_high_dpi_print_sharpness`。
+
 ## 5.8.0 — 2026-12-13
 
 - **批量打印样式、拼版与实时排版预览全面增强（`engine/print_ops.py`、`app/pages/print_page.py`、`test_print_virtual.py`、`test_v40.py`）**：

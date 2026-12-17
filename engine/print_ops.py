@@ -151,10 +151,23 @@ def normalize_print_options(options: dict | None) -> dict:
             scale_mode = 'fit'
 
     try:
-        margin_mm = float(opts.get('margin_mm', 10.0) if opts.get('margin_mm') is not None else 10.0)
+        margin_raw = opts.get('margin_mm')
+        if margin_raw is None or str(margin_raw).strip().lower() == 'auto':
+            margin_auto = True
+            margin_mm = 10.0
+        else:
+            margin_auto = False
+            margin_mm = max(0.0, min(40.0, float(margin_raw)))
     except Exception:
+        margin_auto = True
         margin_mm = 10.0
-    margin_mm = max(0.0, min(40.0, margin_mm))
+
+    try:
+        print_dpi = int(opts.get('print_dpi', 300) or 300)
+    except Exception:
+        print_dpi = 300
+    if print_dpi not in (200, 300, 600):
+        print_dpi = 300
 
     page_parity = str(opts.get('page_parity', 'all') or 'all').strip().lower()
     if page_parity not in ('all', 'odd', 'even'):
@@ -177,12 +190,34 @@ def normalize_print_options(options: dict | None) -> dict:
         'scale_mode': scale_mode,
         'fit_page': scale_mode != 'actual',
         'margin_mm': margin_mm,
+        'margin_auto': margin_auto,
+        'print_dpi': print_dpi,
         'draw_border': bool(opts.get('draw_border', False)),
         'print_label': bool(opts.get('print_label', False)),
         'page_range': str(opts.get('page_range', '') or '').strip(),
         'page_parity': page_parity,
         'text_font_size': text_font_size,
     }
+
+
+def _effective_margin_mm(norm: dict, doc_kind: str = 'image', is_nup: bool = False) -> float:
+    """自动边距模式下避开对自带页边距的 PDF/Office 文档叠加多余白边。"""
+    if not norm.get('margin_auto', True):
+        return float(norm.get('margin_mm', 10.0))
+    if is_nup:
+        return 6.0
+    if doc_kind in ('pdf', 'office'):
+        return 0.0
+    return 10.0
+
+
+def _source_render_dpi(norm: dict, cols: int, rows: int) -> int:
+    """按目标清晰度与拼版网格估算子页渲染 DPI，兼顾锐利度与内存占用。"""
+    target_dpi = int(norm.get('print_dpi', 300) or 300)
+    if max(1, int(cols)) * max(1, int(rows)) <= 1:
+        return target_dpi
+    grid_div = max(1, min(int(cols), int(rows)))
+    return max(200, min(target_dpi, int(round(target_dpi / grid_div * 1.35))))
 
 
 def parse_page_range(spec: str, total_pages: int, parity: str = 'all') -> list[int]:
@@ -317,15 +352,23 @@ def _truncate_text(draw, txt: str, font, max_w: int) -> str:
     return best or ell
 
 
-def _draw_dashed_rect(draw, box: tuple[int, int, int, int], color=(165, 172, 170), dash: int = 8, gap: int = 5):
+def _draw_dashed_rect(
+    draw,
+    box: tuple[int, int, int, int],
+    color=(165, 172, 170),
+    dash: int = 8,
+    gap: int = 5,
+    width: int = 1,
+):
     x0, y0, x1, y1 = box
+    w = max(1, int(width))
     step = max(2, dash + gap)
     for x in range(x0, x1, step):
-        draw.line([(x, y0), (min(x + dash, x1), y0)], fill=color, width=1)
-        draw.line([(x, y1), (min(x + dash, x1), y1)], fill=color, width=1)
+        draw.line([(x, y0), (min(x + dash, x1), y0)], fill=color, width=w)
+        draw.line([(x, y1), (min(x + dash, x1), y1)], fill=color, width=w)
     for y in range(y0, y1, step):
-        draw.line([(x0, y), (x0, min(y + dash, y1))], fill=color, width=1)
-        draw.line([(x1, y), (x1, min(y + dash, y1))], fill=color, width=1)
+        draw.line([(x0, y), (x0, min(y + dash, y1))], fill=color, width=w)
+        draw.line([(x1, y), (x1, min(y + dash, y1))], fill=color, width=w)
 
 
 def _apply_scale_fit(im, box_w: int, box_h: int, scale_mode: str):
@@ -416,7 +459,14 @@ def compose_nup_sheets(
                 draw.text((tx, ty), cap_txt, fill=(68, 76, 74), font=cap_font)
 
             if draw_border:
-                _draw_dashed_rect(draw, (cx, cy, cx + cell_w - 1, cy + cell_h - 1))
+                b_scale = max(1, round(max(72, dpi) / 200))
+                _draw_dashed_rect(
+                    draw,
+                    (cx, cy, cx + cell_w - 1, cy + cell_h - 1),
+                    dash=8 * b_scale,
+                    gap=5 * b_scale,
+                    width=b_scale,
+                )
         sheets.append(sheet)
     return sheets
 
@@ -626,8 +676,9 @@ def gdi_print_text(
     dc = _open_printer_dc(printer, norm, eff_orientation)
     try:
         page_w, page_h, dpi = _page_metrics(dc)
+        eff_margin = _effective_margin_mm(norm, 'text', is_nup=False)
         margin = min(
-            max(8, round(norm['margin_mm'] * dpi / 25.4)),
+            max(8, round(eff_margin * dpi / 25.4)),
             min(page_w, page_h) // 4,
         )
         font_pt = norm['text_font_size']
@@ -713,6 +764,20 @@ def _draw_image(
     dib.draw(dc.GetHandleOutput(), (x, y, x + dw, y + dh))
 
 
+def _configure_gdi_quality(dc) -> None:
+    """启用 Windows GDI HALFTONE 高质量位图缩放，减轻细线与小字发虚/锯齿。"""
+    try:
+        import ctypes
+        import win32con
+        import win32gui
+
+        hdc = dc.GetHandleOutput()
+        win32gui.SetStretchBltMode(hdc, win32con.HALFTONE)
+        ctypes.windll.gdi32.SetBrushOrgEx(int(hdc), 0, 0, None)
+    except Exception:
+        pass
+
+
 def gdi_print_images(
     printer: str,
     images: list,
@@ -723,6 +788,7 @@ def gdi_print_images(
     options: dict | None = None,
     eff_orientation: str | None = None,
     precomposed: bool = False,
+    doc_kind: str = 'image',
 ) -> int:
     """GDI 打印一组位图(直印或预拼版物理页), 返回总物理页数。"""
     if not images:
@@ -731,24 +797,26 @@ def gdi_print_images(
     dc = _open_printer_dc(printer, norm, eff_orientation)
     try:
         page_w, page_h, dpi = _page_metrics(dc)
+        eff_margin = _effective_margin_mm(norm, doc_kind, is_nup=False)
         seq = _build_copy_sequence(images, copies, norm['collate'])
         dc.StartDoc(doc_name, output) if output else dc.StartDoc(doc_name)
         printed = 0
         from PIL import ImageWin
 
         for im in seq:
-            if norm['color_mode'] == 'grayscale':
-                im = im.convert('L').convert('RGB')
-            elif im.mode not in ('RGB', 'L'):
+            if norm['color_mode'] == 'grayscale' and im.mode != 'L':
+                im = im.convert('L')
+            elif norm['color_mode'] != 'grayscale' and im.mode not in ('RGB', 'L'):
                 im = im.convert('RGB')
             dc.StartPage()
+            _configure_gdi_quality(dc)
             if precomposed:
                 ImageWin.Dib(im).draw(dc.GetHandleOutput(), (0, 0, page_w, page_h))
             else:
                 _draw_image(
                     dc, im, page_w, page_h, dpi,
                     scale_mode=norm['scale_mode'],
-                    margin_mm=norm['margin_mm'],
+                    margin_mm=eff_margin,
                     color_mode=norm['color_mode'],
                 )
             dc.EndPage()
@@ -763,8 +831,9 @@ def gdi_print_images(
 
 
 def _probe_dc_canvas(printer: str, options: dict, eff_orientation: str) -> tuple[int, int, int]:
-    """查询目标打印机的有效比例与用于 N 合 1 拼版的高清画布尺寸(上限 ~200 DPI)。"""
-    dc = _open_printer_dc(printer, options, eff_orientation)
+    """查询目标打印机的有效比例与用于 N 合 1 拼版的高清画布尺寸(最高 600 DPI)。"""
+    norm = normalize_print_options(options)
+    dc = _open_printer_dc(printer, norm, eff_orientation)
     try:
         page_w, page_h, dpi = _page_metrics(dc)
     finally:
@@ -772,7 +841,7 @@ def _probe_dc_canvas(printer: str, options: dict, eff_orientation: str) -> tuple
             dc.DeleteDC()
         except Exception:
             pass
-    comp_dpi = min(max(72, dpi), 200)
+    comp_dpi = min(max(150, dpi), norm['print_dpi'])
     cw = max(400, round(page_w * comp_dpi / max(72, dpi)))
     ch = max(400, round(page_h * comp_dpi / max(72, dpi)))
     return cw, ch, comp_dpi
@@ -809,7 +878,12 @@ def gdi_print_image_file(
 
 
 # ----------------------------------------------------------------- PDF
-def _pdf_to_images(pdf_path: str, dpi: int = 150) -> list:
+def _pdf_to_images(
+    pdf_path: str,
+    dpi: int = 300,
+    grayscale: bool = False,
+    page_indices: list[int] | None = None,
+) -> list:
     """PDF → 位图列表 (PyMuPDF; 未安装时抛 ImportError)。"""
     try:
         import pymupdf
@@ -818,15 +892,84 @@ def _pdf_to_images(pdf_path: str, dpi: int = 150) -> list:
     from PIL import Image
 
     imgs = []
+    cs = pymupdf.csGRAY if grayscale else pymupdf.csRGB
+    mode = 'L' if grayscale else 'RGB'
     doc = pymupdf.open(pdf_path)
     try:
-        for page in doc:
-            pix = page.get_pixmap(dpi=dpi)
-            img = Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
-            imgs.append(img)
+        indices = range(len(doc)) if page_indices is None else page_indices
+        for idx in indices:
+            if 0 <= idx < len(doc):
+                pix = doc[idx].get_pixmap(dpi=dpi, colorspace=cs, alpha=False)
+                img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                imgs.append(img)
     finally:
         doc.close()
     return imgs
+
+
+def _gdi_print_pdf_streaming(
+    printer: str,
+    pdf_path: str,
+    doc_name: str,
+    output: str | None,
+    norm: dict,
+    doc_kind: str = 'pdf',
+) -> tuple[int, str]:
+    """逐页高分辨率渲染并立即输出 PDF 页面，避免 300/600 DPI 整本预渲染撑爆内存。"""
+    try:
+        import pymupdf
+    except ImportError:
+        raise ImportError('PyMuPDF 未安装')
+    from PIL import Image
+
+    doc = pymupdf.open(pdf_path)
+    try:
+        sel_idx = parse_page_range(norm['page_range'], len(doc), norm['page_parity'])
+        if not sel_idx:
+            return 0, 'portrait'
+        first_rect = doc[sel_idx[0]].rect
+        eff_orient, _, _ = resolve_orientation_and_grid(
+            1, norm['orientation'], [(int(round(first_rect.width)), int(round(first_rect.height)))],
+        )
+
+        dc = _open_printer_dc(printer, norm, eff_orient)
+        try:
+            page_w, page_h, dev_dpi = _page_metrics(dc)
+            render_dpi = min(max(150, norm['print_dpi']), max(300, dev_dpi))
+            eff_margin = _effective_margin_mm(norm, doc_kind, is_nup=False)
+            grayscale = norm['color_mode'] == 'grayscale'
+            cs = pymupdf.csGRAY if grayscale else pymupdf.csRGB
+            mode = 'L' if grayscale else 'RGB'
+
+            seq = _build_copy_sequence(sel_idx, norm['copies'], norm['collate'])
+            dc.StartDoc(doc_name, output) if output else dc.StartDoc(doc_name)
+            printed = 0
+            last_idx = None
+            last_im = None
+            for idx in seq:
+                if idx != last_idx or last_im is None:
+                    pix = doc[idx].get_pixmap(dpi=render_dpi, colorspace=cs, alpha=False)
+                    last_im = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                    last_idx = idx
+                dc.StartPage()
+                _configure_gdi_quality(dc)
+                _draw_image(
+                    dc, last_im, page_w, page_h, dev_dpi,
+                    scale_mode=norm['scale_mode'],
+                    margin_mm=eff_margin,
+                    color_mode=norm['color_mode'],
+                )
+                dc.EndPage()
+                printed += 1
+            dc.EndDoc()
+            return printed, eff_orient
+        finally:
+            try:
+                dc.DeleteDC()
+            except Exception:
+                pass
+    finally:
+        doc.close()
 
 
 # -------------------------------------------------------------- Office
@@ -858,6 +1001,7 @@ def _style_summary(norm: dict, eff_orient: str | None = None) -> str:
         parts.append(norm['paper_size'])
     if norm['pages_per_sheet'] > 1:
         parts.append(f"{norm['pages_per_sheet']}合1")
+    parts.append(f"{norm.get('print_dpi', 300)}DPI")
     if norm['color_mode'] == 'grayscale':
         parts.append('黑白')
     if norm['duplex'] == 'long_edge':
@@ -872,6 +1016,7 @@ def _extract_file_page_images(
     norm: dict,
     printer: str,
     virtual: bool,
+    src_dpi: int | None = None,
 ) -> tuple[str, list, str]:
     """将单个输入文件解析为按页码/奇偶筛选后的 [(PIL.Image, label), ...] 列表。
 
@@ -879,20 +1024,62 @@ def _extract_file_page_images(
     """
     ext = os.path.splitext(path)[1].lower()
     base = os.path.basename(path)
-    raw_imgs: list = []
+    render_dpi = int(src_dpi or norm.get('print_dpi', 300) or 300)
+    grayscale = norm['color_mode'] == 'grayscale'
 
     if ext in IMG_PRINT_EXTS:
-        raw_imgs = [_load_image_file(path)]
-    elif ext == '.pdf':
-        raw_imgs = _pdf_to_images(path)
-    elif ext in OFFICE_EXTS:
+        indices = parse_page_range(norm['page_range'], 1, norm['page_parity'])
+        if not indices:
+            return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
+        im = _load_image_file(path)
+        return 'ok', [(im, base)], ''
+
+    if ext == '.pdf':
+        try:
+            import pymupdf
+        except ImportError:
+            raise ImportError('PyMuPDF 未安装')
+        doc = pymupdf.open(path)
+        try:
+            total = len(doc)
+        finally:
+            doc.close()
+        indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+        if not indices:
+            return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
+        sel_imgs = _pdf_to_images(path, dpi=render_dpi, grayscale=grayscale, page_indices=indices)
+        items = [
+            (im, base if total == 1 else f'{base} · 第{idx + 1}页')
+            for idx, im in zip(indices, sel_imgs)
+        ]
+        return 'ok', items, ''
+
+    if ext in OFFICE_EXTS:
+        try:
+            import pymupdf
+        except ImportError:
+            raise ImportError('PyMuPDF 未安装')
         workdir = tempfile.mkdtemp(prefix='qyprint_')
         try:
             pdf_path = _office_to_pdf(path, workdir)
-            raw_imgs = _pdf_to_images(pdf_path)
+            doc = pymupdf.open(pdf_path)
+            try:
+                total = len(doc)
+            finally:
+                doc.close()
+            indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+            if not indices:
+                return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
+            sel_imgs = _pdf_to_images(pdf_path, dpi=render_dpi, grayscale=grayscale, page_indices=indices)
+            items = [
+                (im, base if total == 1 else f'{base} · 第{idx + 1}页')
+                for idx, im in zip(indices, sel_imgs)
+            ]
+            return 'ok', items, ''
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
-    elif ext in TXT_EXTS:
+
+    if ext in TXT_EXTS:
         text = read_text_auto(path)
         if not text.strip():
             return 'skipped', [], '空文件不打印'
@@ -900,24 +1087,24 @@ def _extract_file_page_images(
             norm['pages_per_sheet'], norm['orientation'], (),
         )
         cw, ch, cdpi = _probe_dc_canvas(printer, norm, est_orient)
+        is_nup = norm['pages_per_sheet'] > 1 or norm['draw_border'] or norm['print_label']
+        eff_margin = _effective_margin_mm(norm, 'text', is_nup=is_nup)
         raw_imgs = _render_text_to_images(
             text, cw, ch, cdpi,
-            margin_mm=norm['margin_mm'],
+            margin_mm=eff_margin,
             font_pt=norm['text_font_size'],
         )
-    else:
-        return 'skipped', [], f'不支持的打印类型 {ext}'
+        total = len(raw_imgs)
+        indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+        if not indices:
+            return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
+        items = [
+            (raw_imgs[idx], base if total == 1 else f'{base} · 第{idx + 1}页')
+            for idx in indices
+        ]
+        return 'ok', items, ''
 
-    total = len(raw_imgs)
-    indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
-    if not indices:
-        return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
-
-    items = []
-    for idx in indices:
-        lbl = base if total == 1 else f'{base} · 第{idx + 1}页'
-        items.append((raw_imgs[idx], lbl))
-    return 'ok', items, ''
+    return 'skipped', [], f'不支持的打印类型 {ext}'
 
 
 # ---------------------------------------------------------------- 路由
@@ -954,8 +1141,14 @@ def print_file(path: str, options: dict) -> FileResult:
     try:
         # N 合 1 或启用了裁剪线 / 文件名格标: 统一渲染后拼版出纸
         if needs_nup and ext in (IMG_PRINT_EXTS | OFFICE_EXTS | TXT_EXTS | {'.pdf'}):
+            _, est_cols, est_rows = resolve_orientation_and_grid(
+                norm['pages_per_sheet'], norm['orientation'], (),
+            )
+            src_dpi = _source_render_dpi(norm, est_cols, est_rows)
             try:
-                st, items, msg = _extract_file_page_images(path, norm, printer, virtual)
+                st, items, msg = _extract_file_page_images(
+                    path, norm, printer, virtual, src_dpi=src_dpi,
+                )
             except ImportError:
                 return FileResult(path, 'fail', 'PDF N 合 1 拼版需要内置 PyMuPDF 组件')
             except _NoOfficeError as exc:
@@ -969,9 +1162,11 @@ def print_file(path: str, options: dict) -> FileResult:
                 [im.size for im, _ in items],
             )
             cw, ch, cdpi = _probe_dc_canvas(printer, norm, eff_orient)
+            doc_kind = 'pdf' if ext in ('.pdf',) or ext in OFFICE_EXTS else 'image'
+            eff_margin = _effective_margin_mm(norm, doc_kind, is_nup=True)
             sheets = compose_nup_sheets(
                 items, cw, ch, cdpi, cols, rows,
-                margin_mm=norm['margin_mm'],
+                margin_mm=eff_margin,
                 scale_mode=norm['scale_mode'],
                 color_mode=norm['color_mode'],
                 draw_border=norm['draw_border'],
@@ -994,12 +1189,14 @@ def print_file(path: str, options: dict) -> FileResult:
             eff_orient, _, _ = resolve_orientation_and_grid(1, norm['orientation'], [im.size])
             pages = gdi_print_images(
                 printer, [im], copies, doc_name, output,
-                fit=norm['fit_page'], options=norm, eff_orientation=eff_orient,
+                fit=norm['fit_page'], options=norm, eff_orientation=eff_orient, doc_kind='image',
             )
             detail = f'[{_style_summary(norm, eff_orient)}] 已打印 {pages} 页 ({copies} 份)'
         elif ext == '.pdf':
             try:
-                raw_imgs = _pdf_to_images(path)
+                pages, eff_orient = _gdi_print_pdf_streaming(
+                    printer, path, doc_name, output, norm, doc_kind='pdf',
+                )
             except ImportError:
                 try:
                     os.startfile(path, 'print')
@@ -1010,34 +1207,18 @@ def print_file(path: str, options: dict) -> FileResult:
                     return FileResult(
                         path, 'fail',
                         'PDF 打印失败且无系统关联: ' + str(e))
-            sel = parse_page_range(norm['page_range'], len(raw_imgs), norm['page_parity'])
-            imgs = [raw_imgs[i] for i in sel]
-            if not imgs:
+            if pages == 0:
                 return FileResult(path, 'skipped', '按页码范围/奇偶页筛选后无可打印页面')
-            eff_orient, _, _ = resolve_orientation_and_grid(
-                1, norm['orientation'], [im.size for im in imgs],
-            )
-            pages = gdi_print_images(
-                printer, imgs, copies, doc_name, output,
-                fit=norm['fit_page'], options=norm, eff_orientation=eff_orient,
-            )
             detail = f'[{_style_summary(norm, eff_orient)}] 已打印 {pages} 页 ({copies} 份)'
         elif ext in OFFICE_EXTS:
             workdir = tempfile.mkdtemp(prefix='qyprint_')
             try:
                 pdf_path = _office_to_pdf(path, workdir)
-                raw_imgs = _pdf_to_images(pdf_path)
-                sel = parse_page_range(norm['page_range'], len(raw_imgs), norm['page_parity'])
-                imgs = [raw_imgs[i] for i in sel]
-                if not imgs:
+                pages, eff_orient = _gdi_print_pdf_streaming(
+                    printer, pdf_path, doc_name, output, norm, doc_kind='office',
+                )
+                if pages == 0:
                     return FileResult(path, 'skipped', '按页码范围/奇偶页筛选后无可打印页面')
-                eff_orient, _, _ = resolve_orientation_and_grid(
-                    1, norm['orientation'], [im.size for im in imgs],
-                )
-                pages = gdi_print_images(
-                    printer, imgs, copies, doc_name, output,
-                    fit=norm['fit_page'], options=norm, eff_orientation=eff_orient,
-                )
                 detail = (
                     f'[{_style_summary(norm, eff_orient)}] '
                     f'Office→PDF 转换成功, 已打印 {pages} 页 ({copies} 份)'
@@ -1098,6 +1279,10 @@ def print_files_combined(paths: list[str], options: dict) -> FileResult:
         return FileResult(lead, 'fail', '页码范围设置错误: ' + str(exc))
 
     virtual = is_virtual_pdf_printer(printer)
+    _, est_cols, est_rows = resolve_orientation_and_grid(
+        norm['pages_per_sheet'], norm['orientation'], (),
+    )
+    src_dpi = _source_render_dpi(norm, est_cols, est_rows)
     all_items: list[tuple] = []
     ok_files = 0
     skipped: list[str] = []
@@ -1107,7 +1292,9 @@ def print_files_combined(paths: list[str], options: dict) -> FileResult:
         nonlocal ok_files
         for fp in clean_paths:
             try:
-                st, items, msg = _extract_file_page_images(fp, norm, printer, virtual)
+                st, items, msg = _extract_file_page_images(
+                    fp, norm, printer, virtual, src_dpi=src_dpi,
+                )
             except Exception as exc:
                 failed.append(f'{os.path.basename(fp)}: {exc}')
                 continue
@@ -1141,9 +1328,10 @@ def print_files_combined(paths: list[str], options: dict) -> FileResult:
         [im.size for im, _ in all_items],
     )
     cw, ch, cdpi = _probe_dc_canvas(printer, norm, eff_orient)
+    eff_margin = _effective_margin_mm(norm, 'image', is_nup=True)
     sheets = compose_nup_sheets(
         all_items, cw, ch, cdpi, cols, rows,
-        margin_mm=norm['margin_mm'],
+        margin_mm=eff_margin,
         scale_mode=norm['scale_mode'],
         color_mode=norm['color_mode'],
         draw_border=norm['draw_border'],
