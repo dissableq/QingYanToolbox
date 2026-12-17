@@ -197,6 +197,12 @@ def convert_pdf_to_word(path: str, options: dict) -> FileResult:
     try:
         n = _pdf_blocks_to_docx(path, out)
     except ValueError as e:
+        if options.get('auto_ocr'):
+            from engine import ocr_ops
+            res = ocr_ops.ocr_file_to_docx(path, {**options, '_out_path': out})
+            if res.status == 'ok':
+                return FileResult(path, 'ok', '扫描件自动 OCR: ' + res.detail, res.output)
+            return res
         return FileResult(path, 'fail', str(e))
     except Exception as e:
         return FileResult(path, 'fail', f'PDF→Word 失败: {e}')
@@ -480,6 +486,12 @@ def convert_pdf_to_excel(path: str, options: dict) -> FileResult:
     try:
         n_tbl, n_rows = _pdf_tables_to_xlsx(path, out)
     except ValueError as e:
+        if options.get('auto_ocr'):
+            from engine import ocr_ops
+            res = ocr_ops.ocr_file_to_excel(path, {**options, '_out_path': out})
+            if res.status == 'ok':
+                return FileResult(path, 'ok', '扫描件自动 OCR: ' + res.detail, res.output)
+            return res
         return FileResult(path, 'fail', str(e))
     except Exception as e:
         return FileResult(path, 'fail', f'PDF→Excel 失败: {e}')

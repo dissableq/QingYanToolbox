@@ -26,7 +26,7 @@ from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
 
 APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.9.0'
+APP_VERSION = '5.10.0'
 
 
 class NavGroupDelegate(QStyledItemDelegate):
@@ -729,7 +729,7 @@ class MainWindow(QMainWindow):
 
         steps = (
             ('1', '首页点一个功能（或按 Ctrl+K 搜索）',
-             '196 项批处理与 AI 能力按分类整理；点击星标可加入收藏'),
+             '198 项批处理与 AI 能力按分类整理；点击星标可加入收藏'),
             ('2', '把文件拖进窗口，或点「添加文件 / 添加文件夹」',
              '可展开文件清单核对，支持扩展名/大小/日期过滤'),
             ('3', '点「开始处理」看结果',

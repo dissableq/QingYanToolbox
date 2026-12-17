@@ -58,7 +58,7 @@ _TOOL_CATALOG_DOC = """可用步骤类型（按需组合 1~N 步，直接完成�
 
 6. toolbox_op — 调用青雁工具箱内置高速离线引擎（支持 use_previous_outputs: true 串联上一步产出）
    可用 op_name:
-   - "ocr_to_txt" / "ocr_to_docx" / "ocr_to_searchable_pdf": 图片或扫描件 PDF 离线 OCR 识别（转 TXT / Word / 双层可搜索 PDF）
+   - "ocr_to_txt" / "ocr_to_docx" / "ocr_to_excel" / "ocr_to_searchable_pdf": 图片或扫描件 PDF 离线 OCR 识别（转 TXT / 版面表格还原 Word / 可编辑表格 Excel / 双层可搜索 PDF）
    - "desensitize": Word/Excel/TXT 手机号、身份证、邮箱、银行卡脱敏
    - "docx_extract_tables": 批量提取 Word 表格为 Excel
    - "docx_split_heading": Word 按标题层级拆分为多个文件
@@ -383,6 +383,9 @@ def _run_toolbox_step(step: dict, orig_files: list, prev_outputs: list,
     elif op == 'ocr_to_docx':
         for f in target_files:
             results.append(ocr_ops.ocr_file_to_docx(f, {**opts, 'out_dir': out_dir}))
+    elif op == 'ocr_to_excel':
+        for f in target_files:
+            results.append(ocr_ops.ocr_file_to_excel(f, {**opts, 'out_dir': out_dir}))
     elif op == 'ocr_to_searchable_pdf':
         for f in target_files:
             results.append(ocr_ops.ocr_file_to_searchable_pdf(f, {**opts, 'out_dir': out_dir}))

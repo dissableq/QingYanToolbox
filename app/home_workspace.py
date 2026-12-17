@@ -44,6 +44,7 @@ def suggest_triage_actions(paths: list) -> tuple[str, list]:
         summary = f'已识别 {len(files)} 个 PDF 文件 — 推荐一键直达：'
         actions = [
             ('扫描件离线 OCR 转 Word', '格式转换', '扫描 PDF → Word (离线 OCR)', 'ocr'),
+            ('扫描件离线 OCR 转 Excel', '格式转换', '扫描 PDF → Excel (离线 OCR)', 'excel'),
             ('PDF 拆分 / 水印 / 加密', 'PDF 工具', None, 'pdf'),
             ('合并多个 PDF', '合并与拆分', None, 'merge'),
             ('交给 AI 总结或提表', 'AI 智能工作台', None, 'ai'),
@@ -54,6 +55,7 @@ def suggest_triage_actions(paths: list) -> tuple[str, list]:
         summary = f'已识别 {len(files)} 张图片 — 推荐一键直达：'
         actions = [
             ('图片离线 OCR 转 Word', '格式转换', '图片 → Word (离线 OCR)', 'ocr'),
+            ('图片离线 OCR 转 Excel', '格式转换', '图片 → Excel (离线 OCR)', 'excel'),
             ('按目标 KB 体积压缩', '图片工具', '按目标体积(KB)压缩', 'image'),
             ('合并为长图 / PDF', '合并与拆分', None, 'merge'),
             ('交给 AI 智能整理', 'AI 智能工作台', None, 'ai'),

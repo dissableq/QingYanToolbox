@@ -2264,6 +2264,307 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
             bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
             self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
 
+    def test_v510_scan_pdf_ocr_to_word_excel_and_vision(self):
+        import numpy as np
+        from engine import convert_ops, ocr_layout, ocr_ops
+        from app.home_workspace import suggest_triage_actions
+        from app.pages.convert_page import ConvertPage
+
+        def pick_font(sz: int):
+            wdir = os.environ.get('WINDIR', r'C:\Windows')
+            for fn in ('msyh.ttc', 'simhei.ttf', 'simsun.ttc'):
+                fp = Path(wdir) / 'Fonts' / fn
+                if fp.is_file():
+                    try:
+                        return ImageFont.truetype(str(fp), sz)
+                    except Exception:
+                        continue
+            return ImageFont.load_default(size=sz)
+
+        f26 = pick_font(26)
+        f22 = pick_font(22)
+        f34 = pick_font(34)
+
+        out_dir = self.root / 'v510_out'
+        out_dir.mkdir()
+
+        # Track network calls to confirm offline mode stays zero-network
+        net_calls = []
+
+        def _net_hook(ev, _args):
+            if ev in ('socket.connect', 'socket.getaddrinfo', 'urllib.Request', 'http.client.connect'):
+                net_calls.append(ev)
+
+        sys.addaudithook(_net_hook)
+
+        # 1) Bordered table scan image with merged header row -> Excel
+        tbl_img = self.root / 'bordered_table.png'
+        im = Image.new('RGB', (960, 480), 'white')
+        dr = ImageDraw.Draw(im)
+        xs = [60, 420, 660, 900]
+        ys = [60, 140, 220, 300, 380]
+        # Outer box & horizontal rows
+        for y in ys:
+            dr.line([(xs[0], y), (xs[-1], y)], fill='black', width=3)
+        # Outer verticals full height
+        dr.line([(xs[0], ys[0]), (xs[0], ys[-1])], fill='black', width=3)
+        dr.line([(xs[-1], ys[0]), (xs[-1], ys[-1])], fill='black', width=3)
+        # Inner verticals start from row 1 (leaving row 0 merged A1:C1)
+        dr.line([(xs[1], ys[1]), (xs[1], ys[-1])], fill='black', width=3)
+        dr.line([(xs[2], ys[1]), (xs[2], ys[-1])], fill='black', width=3)
+
+        dr.text((380, 82), '费用汇总表', fill='black', font=f26)
+        rows_txt = [
+            ('项目名称', '数量', '金额'),
+            ('办公耗材', '12', '360.5'),
+            ('打印纸张', '8', '240'),
+        ]
+        for r_i, row in enumerate(rows_txt, 1):
+            for c_i, val in enumerate(row):
+                dr.text((xs[c_i] + 24, ys[r_i] + 22), val, fill='black', font=f26)
+        im.save(tbl_img, 'PNG')
+
+        r_img_xls = convert_ops.convert_file(str(tbl_img), {'convert': 'img_ocr_excel', 'out_dir': str(out_dir)})
+        self.assertEqual(r_img_xls.status, 'ok', r_img_xls.detail)
+        wb1 = openpyxl.load_workbook(r_img_xls.output)
+        ws1 = wb1.active
+        self.assertGreaterEqual(ws1.max_row, 4)
+        self.assertEqual(ws1.max_column, 3)
+        self.assertGreaterEqual(len(ws1.merged_cells.ranges), 1)
+        self.assertTrue(ws1['A1'].font.bold)
+        all_vals1 = [ws1.cell(r, c).value for r in range(1, ws1.max_row + 1) for c in range(1, ws1.max_column + 1)]
+        self.assertTrue(any(v == 12 for v in all_vals1), repr(all_vals1))
+        self.assertTrue(any(isinstance(v, float) and abs(v - 360.5) < 0.01 for v in all_vals1), repr(all_vals1))
+        self.assertTrue(any(v == 240 for v in all_vals1), repr(all_vals1))
+        wb1.close()
+
+        # 2) 2-page scanned PDF -> Excel (per-page & ocr_merge_pages=True)
+        def make_table_page_img(item_name: str, price: str, stock: str):
+            pg = Image.new('RGB', (960, 420), 'white')
+            pdr = ImageDraw.Draw(pg)
+            pxs = [60, 420, 680, 900]
+            pys = [60, 150, 240, 330]
+            for y in pys:
+                pdr.line([(pxs[0], y), (pxs[-1], y)], fill='black', width=3)
+            for x in pxs:
+                pdr.line([(x, pys[0]), (x, pys[-1])], fill='black', width=3)
+            grid_data = [
+                ('产品名称', '单价', '库存'),
+                (item_name, price, stock),
+                ('合计', price, stock),
+            ]
+            for ri, rw in enumerate(grid_data):
+                for ci, val in enumerate(rw):
+                    pdr.text((pxs[ci] + 24, pys[ri] + 26), val, fill='black', font=f26)
+            return pg
+
+        scan_tbl_pdf = self.root / 'scan_tables.pdf'
+        d_tbl = pymupdf.open()
+        for idx_p, (nm, pr, st) in enumerate([('Notebook', '4500', '10'), ('Mouse', '99', '50')], 1):
+            pimg_path = self.root / f'tbl_p{idx_p}.png'
+            make_table_page_img(nm, pr, st).save(pimg_path, 'PNG')
+            pg_obj = d_tbl.new_page(width=720, height=315)
+            pg_obj.insert_image(pg_obj.rect, filename=str(pimg_path))
+        d_tbl.save(scan_tbl_pdf)
+        d_tbl.close()
+
+        r_sep = convert_ops.convert_file(str(scan_tbl_pdf), {
+            'convert': 'pdf_ocr_excel', 'out_dir': str(out_dir), 'ocr_merge_pages': False,
+        })
+        self.assertEqual(r_sep.status, 'ok', r_sep.detail)
+        wb_sep = openpyxl.load_workbook(r_sep.output)
+        self.assertEqual(len(wb_sep.sheetnames), 2)
+        wb_sep.close()
+
+        r_mrg = convert_ops.convert_file(str(scan_tbl_pdf), {
+            'convert': 'pdf_ocr_excel', 'out_dir': str(out_dir), 'ocr_merge_pages': True,
+        })
+        self.assertEqual(r_mrg.status, 'ok', r_mrg.detail)
+        wb_mrg = openpyxl.load_workbook(r_mrg.output)
+        self.assertEqual(len(wb_mrg.sheetnames), 1)
+        ws_mrg = wb_mrg.active
+        mrg_vals = [ws_mrg.cell(r, c).value for r in range(1, ws_mrg.max_row + 1) for c in range(1, ws_mrg.max_column + 1)]
+        self.assertTrue(any(v == 4500 for v in mrg_vals), repr(mrg_vals))
+        self.assertTrue(any(v == 99 for v in mrg_vals), repr(mrg_vals))
+        self.assertEqual(ws_mrg.max_row, 5)  # 1 shared header + 2 rows p1 + 2 rows p2
+        wb_mrg.close()
+
+        # 3) Borderless multi-column scanned table -> Excel
+        bl_img = self.root / 'borderless.png'
+        im_bl = Image.new('RGB', (960, 340), 'white')
+        dr_bl = ImageDraw.Draw(im_bl)
+        bl_rows = [
+            ('Name', 'Code', 'Score'),
+            ('Alice', 'A01', '95'),
+            ('Bob', 'B02', '88'),
+            ('Carol', 'C03', '92'),
+        ]
+        for r_i, (c1, c2, c3) in enumerate(bl_rows):
+            yy = 40 + r_i * 70
+            dr_bl.text((60, yy), c1, fill='black', font=f26)
+            dr_bl.text((380, yy), c2, fill='black', font=f26)
+            dr_bl.text((700, yy), c3, fill='black', font=f26)
+        im_bl.save(bl_img, 'PNG')
+
+        r_bl = ocr_ops.ocr_file_to_excel(str(bl_img), {
+            'out_dir': str(out_dir), 'ocr_table_mode': 'borderless',
+        })
+        self.assertEqual(r_bl.status, 'ok', r_bl.detail)
+        wb_bl = openpyxl.load_workbook(r_bl.output)
+        ws_bl = wb_bl.active
+        self.assertGreaterEqual(ws_bl.max_column, 3)
+        bl_vals = [ws_bl.cell(r, c).value for r in range(1, ws_bl.max_row + 1) for c in range(1, ws_bl.max_column + 1)]
+        self.assertTrue(any(v == 95 for v in bl_vals), repr(bl_vals))
+        self.assertTrue(any(v == 88 for v in bl_vals), repr(bl_vals))
+        wb_bl.close()
+
+        # 4) Skewed + shadowed scan preprocessing
+        skew_src = Image.new('RGB', (900, 400), (225, 225, 225))
+        sdr = ImageDraw.Draw(skew_src)
+        for y in (90, 170, 250, 310):
+            sdr.line([(80, y), (820, y)], fill=(15, 15, 15), width=4)
+        sdr.text((120, 110), 'Skew Deskew Test Line 2026', fill=(15, 15, 15), font=f26)
+        skew_tilted = skew_src.rotate(4.2, expand=False, fillcolor=(195, 195, 195))
+        clean_im, prep_meta = ocr_layout.preprocess_scan_image(skew_tilted, enhance=True, deskew=True)
+        self.assertGreater(abs(prep_meta['angle']), 1.0, prep_meta)
+        self.assertTrue(prep_meta['enhanced'])
+        self.assertEqual(clean_im.size, skew_tilted.size)
+
+        # 5) Mixed layout scanned PDF (heading + prose + table) -> Word + auto_ocr fallback
+        mix_img_p = self.root / 'mix_scan.png'
+        im_mix = Image.new('RGB', (1000, 720), 'white')
+        mdr = ImageDraw.Draw(im_mix)
+        mdr.text((340, 45), '项目验收汇报', fill='black', font=f34)
+        mdr.text((80, 145), '本阶段离线识别系统已完成全部功能测试，整体数据表现稳定。', fill='black', font=f22)
+        mxs = [80, 480, 900]
+        mys = [260, 360, 460]
+        for y in mys:
+            mdr.line([(mxs[0], y), (mxs[-1], y)], fill='black', width=3)
+        for x in mxs:
+            mdr.line([(x, mys[0]), (x, mys[-1])], fill='black', width=3)
+        mdr.text((120, 285), '测试项目', fill='black', font=f26)
+        mdr.text((540, 285), '验收结论', fill='black', font=f26)
+        mdr.text((120, 385), '扫描转表', fill='black', font=f26)
+        mdr.text((540, 385), '通过', fill='black', font=f26)
+        im_mix.save(mix_img_p, 'PNG')
+
+        scan_mix_pdf = self.root / 'scan_mix.pdf'
+        dmix = pymupdf.open()
+        pmix = dmix.new_page(width=750, height=540)
+        pmix.insert_image(pmix.rect, filename=str(mix_img_p))
+        dmix.save(scan_mix_pdf)
+        dmix.close()
+
+        r_mix_doc = convert_ops.convert_file(str(scan_mix_pdf), {'convert': 'pdf_ocr_word', 'out_dir': str(out_dir)})
+        self.assertEqual(r_mix_doc.status, 'ok', r_mix_doc.detail)
+        wdoc = docx.Document(r_mix_doc.output)
+        self.assertGreaterEqual(len(wdoc.tables), 1)
+        w_text = '\n'.join(p.text for p in wdoc.paragraphs)
+        t_text = '\n'.join(c.text for tb in wdoc.tables for r in tb.rows for c in r.cells)
+        self.assertIn('汇报', w_text)
+        self.assertTrue('通过' in t_text or '扫描' in t_text, repr(t_text))
+
+        # Regular PDF->Word and PDF->Excel respect auto_ocr flag cleanly
+        r_no_auto_w = convert_ops.convert_pdf_to_word(str(scan_mix_pdf), {'out_dir': str(out_dir), 'auto_ocr': False})
+        self.assertEqual(r_no_auto_w.status, 'fail')
+        r_auto_w = convert_ops.convert_pdf_to_word(str(scan_mix_pdf), {'out_dir': str(out_dir), 'auto_ocr': True})
+        self.assertEqual(r_auto_w.status, 'ok', r_auto_w.detail)
+        self.assertIn('扫描件自动 OCR', r_auto_w.detail)
+
+        r_no_auto_x = convert_ops.convert_pdf_to_excel(str(scan_tbl_pdf), {'out_dir': str(out_dir), 'auto_ocr': False})
+        self.assertEqual(r_no_auto_x.status, 'fail')
+        r_auto_x = convert_ops.convert_pdf_to_excel(str(scan_tbl_pdf), {'out_dir': str(out_dir), 'auto_ocr': True})
+        self.assertEqual(r_auto_x.status, 'ok', r_auto_x.detail)
+        self.assertIn('扫描件自动 OCR', r_auto_x.detail)
+        self.assertFalse(net_calls, f'Unexpected network event in offline OCR paths: {net_calls}')
+
+        # 6) Optional AI Vision High-Precision mode (mocked client + missing config validation)
+        r_missing_v = ocr_ops.ocr_file_to_excel(str(tbl_img), {
+            'out_dir': str(out_dir), 'use_ai_vision': True, 'ai_config': {},
+        })
+        self.assertEqual(r_missing_v.status, 'fail')
+        self.assertIn('AI', r_missing_v.detail)
+
+        vcfg = {'base_url': 'http://127.0.0.1:11434/v1', 'model': 'qwen2.5vl'}
+        r_vx = ocr_ops.ocr_file_to_excel(str(tbl_img), {
+            'out_dir': str(out_dir),
+            'use_ai_vision': True,
+            'ai_config': vcfg,
+            'vision_client_fn': lambda _c, _m: json.dumps({
+                'tables': [{
+                    'title': '手写报销单',
+                    'rows': [['报销单据', ''], ['类别', '金额'], ['差旅费', '1250']],
+                    'merges': [[0, 0, 0, 1]],
+                }],
+            }, ensure_ascii=False),
+        })
+        self.assertEqual(r_vx.status, 'ok', r_vx.detail)
+        wb_vx = openpyxl.load_workbook(r_vx.output)
+        ws_vx = wb_vx['手写报销单']
+        self.assertEqual(ws_vx['B3'].value, 1250)
+        self.assertGreaterEqual(len(ws_vx.merged_cells.ranges), 1)
+        wb_vx.close()
+
+        r_vw = ocr_ops.ocr_file_to_docx(str(tbl_img), {
+            'out_dir': str(out_dir),
+            'use_ai_vision': True,
+            'ai_config': vcfg,
+            'vision_client_fn': lambda _c, _m: (
+                '# 手写签批件\n同意按以下清单报销。\n'
+                '| 事项 | 金额 |\n| --- | --- |\n| 交通费 | 380 |\n'
+            ),
+        })
+        self.assertEqual(r_vw.status, 'ok', r_vw.detail)
+        wd_vw = docx.Document(r_vw.output)
+        self.assertEqual(len(wd_vw.tables), 1)
+        self.assertIn('手写签批件', '\n'.join(p.text for p in wd_vw.paragraphs))
+
+        # 7) UI wiring, triage, and zero forbidden chars
+        self.assertIn('扫描 PDF → Excel (离线 OCR)', [a[2] for a in suggest_triage_actions([str(scan_tbl_pdf)])[1]])
+        self.assertIn('图片 → Excel (离线 OCR)', [a[2] for a in suggest_triage_actions([str(tbl_img)])[1]])
+
+        win = MainWindow()
+        try:
+            cp = next(p for p in win.pages if isinstance(p, ConvertPage))
+            op_cb = cp._widgets['op']
+            op_items = [op_cb.itemText(i) for i in range(op_cb.count())]
+            self.assertIn('图片 → Excel (离线 OCR)', op_items)
+            self.assertIn('扫描 PDF → Excel (离线 OCR)', op_items)
+
+            op_cb.setCurrentText('Office → PDF')
+            self.assertTrue(cp._widgets['auto_ocr'].isHidden())
+            self.assertTrue(cp._widgets['use_ai_vision'].isHidden())
+
+            op_cb.setCurrentText('扫描 PDF → Excel (离线 OCR)')
+            self.assertFalse(cp._widgets['ocr_preprocess'].isHidden())
+            self.assertFalse(cp._widgets['ocr_table_mode'].isHidden())
+            self.assertFalse(cp._widgets['ocr_merge_pages'].isHidden())
+            self.assertFalse(cp._widgets['use_ai_vision'].isHidden())
+
+            opts = cp.collect_options()
+            self.assertEqual(opts['convert'], 'pdf_ocr_excel')
+            self.assertTrue(opts['auto_ocr'])
+            self.assertTrue(opts['ocr_preprocess'])
+            self.assertFalse(opts['ocr_merge_pages'])
+            self.assertFalse(opts['use_ai_vision'])
+            self.assertNotIn('ai_config', opts)
+        finally:
+            win.close()
+            win.deleteLater()
+
+        root_dir = Path(__file__).resolve().parent
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        for rel in (
+            'app/pages/convert_page.py',
+            'app/home_workspace.py',
+            'app/main.py',
+            'engine/ocr_layout.py',
+            'engine/ocr_ops.py',
+        ):
+            txt = (root_dir / rel).read_text(encoding='utf-8')
+            bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
+            self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

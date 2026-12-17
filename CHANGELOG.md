@@ -1,5 +1,15 @@
 # 更新记录
 
+## 5.10.0 — 2026-12-17
+
+- **扫描件 PDF/图片高精度转 Excel 与版面还原 Word（方案 A + B，操作总数扩展至 198 项）**：
+  - **新建 `engine/ocr_layout.py` 与图像增强管线**：离线引入自动轻微纠偏（OpenCV ±12° 霍夫线段加权中位角检测）与 LAB 底灰光照均衡/局部对比度增强（保留文字灰度边缘不做破坏性二值化），并调优 RapidOCR 阈值提升表格孤立 1–2 位数字召回。
+  - **新增「图片 → Excel (离线 OCR)」与「扫描 PDF → Excel (离线 OCR)」（`engine/ocr_ops.py`、`app/pages/convert_page.py`、`engine/convert_modules/dispatch.py`、`engine/ai_agent.py`）**：基于 OpenCV 形态学网格线检测与连通域壁检还原有框线表格（含横纵**合并单元格**），无框线/三线表自动切换 1D 水平投影聚类分列；数值自动转为可求和真数字，支持表头加粗、列宽匹配及**跨页同表头表格合并**选项。
+  - **升级「图片 / 扫描 PDF → Word (离线 OCR)」版面与表格还原**：同一页按从上到下阅读顺序拆分为正文与表格，自动重建可编辑带边框 Word 表格（含合并单元格）、居中/分级标题及按行距缩进合并的自然段。
+  - **普通 `PDF → Word / Excel` 扫描件自动 OCR 兜底（`engine/convert_modules/pdf_export.py`）**：`ConvertPage` 默认启用 `auto_ocr` 开关，检测到纯图片无文字/无矢量表 PDF 时自动无感衔接离线 OCR 重建（直调引擎未开启 `auto_ocr` 时保持原有显式失败契约）。
+  - **可选「AI 视觉大模型高精度模式」（默认关闭）**：面对潦草手写体、盖章遮挡或极复杂合并表时，可一键勾选复用「AI 智能工作台」配置的视觉模型（支持本地 Ollama `Qwen2.5-VL` 或兼容多模态接口）直出结构化 JSON/Markdown 表格与文档，未勾选时保持严格零联网。
+- **验证覆盖**：`test_regress.py` 同步校验 `198` 项操作，`test_v40.py` 新增 `test_v510_scan_pdf_ocr_to_word_excel_and_vision` 全面验证有线/合并格/跨页合并/无线分列/纠偏去灰/混排版面还原 Word/自动兜底及 AI 视觉模式。
+
 ## 5.9.0 — 2026-12-17
 
 - **所见即所得打印内容预览、队列重排/旋转与直出 PDF（`engine/print_ops.py`、`app/print_preview_dialog.py`、`app/pages/print_page.py`）**：

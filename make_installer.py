@@ -22,7 +22,7 @@ import zipfile
 
 APP_NAME = '青雁批量工具箱'
 APP_DIR = '青雁批量工具箱'
-VERSION = '5.9.0'
+VERSION = '5.10.0'
 
 
 def _run(cmd, **kw):
