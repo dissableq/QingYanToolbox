@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -30,7 +32,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.pages.base import FunctionPage, make_combo as _combo
+from app import icons
+from app.pages.base import (
+    FunctionPage,
+    install_scroll_wheel_guard,
+    make_combo as _combo,
+)
 from engine.print_ops import (
     IMG_PRINT_EXTS,
     OFFICE_EXTS,
@@ -142,6 +149,17 @@ class _PrintLayoutPreview(QFrame):
         text_col.addWidget(self.extra_lbl)
         text_col.addStretch(1)
         row.addLayout(text_col, 1)
+
+        th = getattr(self._page.main, 'theme', None)
+        clr = getattr(th, 'ACCENT_BRIGHT', '#0F6B6B') if th else '#0F6B6B'
+        self.open_preview_btn = QPushButton('内容预览与调序', self)
+        self.open_preview_btn.setObjectName('printOpenPreviewCardBtn')
+        self.open_preview_btn.setProperty('chip', True)
+        self.open_preview_btn.setIcon(icons.get_icon('search', 14, clr))
+        self.open_preview_btn.setCursor(Qt.PointingHandCursor)
+        self.open_preview_btn.setToolTip('查看真实出纸内容效果、拖动调整文件顺序、旋转单页及导出合并 PDF')
+        self.open_preview_btn.clicked.connect(self._page.do_preview)
+        row.addWidget(self.open_preview_btn, 0, Qt.AlignVCenter)
         self.set_options(self._opts)
 
     def set_options(self, opts: dict) -> None:
@@ -326,7 +344,15 @@ class PrintPage(FunctionPage):
     REQUIRED_FIELDS = {'批量打印': (('printer', '打印机'),)}
     EXPECTED_EXTS = ()
 
+    def _build_ui(self):
+        super()._build_ui()
+        if hasattr(self, 'preview_btn'):
+            self.preview_btn.setText('内容预览与调序')
+            self.preview_btn.setToolTip('打开所见即所得打印内容预览、文件排序与样式微调')
+
     def build_options(self, form):
+        self._file_rotations: dict[str, int] = {}
+        self._syncing_preview = False
         self._field(form, 'op', '操作', _combo(self.OPS))
 
         # 实时排版预览卡片
@@ -391,6 +417,7 @@ class PrintPage(FunctionPage):
         cp.setRange(1, 99)
         cp.setValue(1)
         cp.setToolTip('每个打印作业输出的份数')
+        install_scroll_wheel_guard(cp)
         collate_cb = QCheckBox('逐份打印 (1-2-3, 1-2-3)', c_row)
         collate_cb.setChecked(True)
         collate_cb.setToolTip('取消勾选则为逐页连打 (1-1, 2-2)')
@@ -456,6 +483,8 @@ class PrintPage(FunctionPage):
             rng.textChanged.connect(self._update_layout_preview)
 
     def _update_layout_preview(self, *_args):
+        if getattr(self, '_syncing_preview', False):
+            return
         preview = getattr(self, '_layout_preview', None)
         if preview is not None:
             preview.set_options(self.collect_options())
@@ -463,6 +492,10 @@ class PrintPage(FunctionPage):
     def refresh_theme_icons(self):
         super().refresh_theme_icons()
         if hasattr(self, '_layout_preview'):
+            if hasattr(self._layout_preview, 'open_preview_btn'):
+                th = getattr(self.main, 'theme', None)
+                clr = getattr(th, 'ACCENT_BRIGHT', '#0F6B6B') if th else '#0F6B6B'
+                self._layout_preview.open_preview_btn.setIcon(icons.get_icon('search', 14, clr))
             self._layout_preview.update()
 
     def _reload_printers(self):
@@ -513,14 +546,166 @@ class PrintPage(FunctionPage):
             'collate': self._widgets['collate'].isChecked(),
             'text_font_size': self._widgets['text_font_size'].value(),
             'pdf_out_dir': self._widgets['pdf_out_dir'].text().strip(),
+            'file_rotations': dict(getattr(self, '_file_rotations', {})),
             'op_name': '批量打印',
         }
+
+    def apply_options_from_preview(self, opts: dict) -> None:
+        """从预览窗口同步样式调整到当前表单并刷新排版卡片。"""
+        norm = normalize_print_options(opts)
+        mapping = (
+            ('orientation', ORIENT_OPTIONS, norm['orientation']),
+            ('paper_size', PAPER_OPTIONS, norm['paper_size']),
+            ('pages_per_sheet', NUP_OPTIONS, norm['pages_per_sheet']),
+            ('combine_mode', COMBINE_OPTIONS, norm['combine_mode']),
+            ('scale_mode', SCALE_OPTIONS, norm['scale_mode']),
+            ('margin_mode', MARGIN_OPTIONS, 'auto' if norm.get('margin_auto', True) else norm['margin_mm']),
+            ('color_mode', COLOR_OPTIONS, norm['color_mode']),
+            ('page_parity', PARITY_OPTIONS, norm['page_parity']),
+        )
+        self._syncing_preview = True
+        try:
+            for attr, pairs, val in mapping:
+                cb = self._widgets.get(attr)
+                if cb is None:
+                    continue
+                label = next((lbl for lbl, v in pairs if v == val), None)
+                if label is not None:
+                    pos = cb.findText(label)
+                    if pos >= 0:
+                        cb.setCurrentIndex(pos)
+            if 'draw_border' in self._widgets:
+                self._widgets['draw_border'].setChecked(bool(norm['draw_border']))
+            if 'print_label' in self._widgets:
+                self._widgets['print_label'].setChecked(bool(norm['print_label']))
+            if 'page_range' in self._widgets:
+                self._widgets['page_range'].setText(norm['page_range'])
+            if 'text_font_size' in self._widgets:
+                self._widgets['text_font_size'].setValue(int(norm['text_font_size']))
+        finally:
+            self._syncing_preview = False
+        self._update_layout_preview()
+
+    def apply_queue_changes(self, ordered_files: list[str], rotations: dict[str, int]) -> None:
+        """从预览窗口同步调整后的文件顺序、移除项与逐文件旋转角度。"""
+        cleaned_rot: dict[str, int] = {}
+        for k, v in (rotations or {}).items():
+            if not k:
+                continue
+            try:
+                deg = (round(float(v) / 90.0) * 90) % 360
+            except Exception:
+                continue
+            if deg:
+                cleaned_rot[os.path.normcase(os.path.abspath(str(k)))] = deg
+        self._file_rotations = cleaned_rot
+
+        clean_list = [str(p) for p in (ordered_files or ()) if p]
+        if clean_list != self.current_files():
+            self._excluded_selection = ('', set())
+            self._files_immediate = True
+            try:
+                self.file_edit.setText('||'.join(clean_list))
+            finally:
+                self._files_immediate = False
+            self._refresh_file_stats()
+        elif self.expand_btn.isChecked():
+            self._refresh_file_list()
+
+    def _file_rotation_deg(self, path: str) -> int:
+        key = os.path.normcase(os.path.abspath(path))
+        return int(getattr(self, '_file_rotations', {}).get(key, 0) or 0)
+
+    def _refresh_file_list(self):
+        self.file_list.clear()
+        try:
+            files = self.current_files()
+        except Exception:
+            files = []
+        for idx, f in enumerate(files, 1):
+            try:
+                size = os.path.getsize(f)
+                text = f'{idx}. {os.path.basename(f)}   ({size / 1024:.0f} KB)'
+            except OSError:
+                text = f'{idx}. {os.path.basename(f)}'
+            rot = self._file_rotation_deg(f)
+            if rot:
+                text += f'  [旋转{rot}°]'
+            item = QListWidgetItem(text)
+            item.setToolTip(f)
+            self.file_list.addItem(item)
+
+    def _reorder_single_file(self, path: str, delta: int):
+        files = self.current_files()
+        target = os.path.normcase(os.path.abspath(path))
+        idx = next((i for i, p in enumerate(files) if os.path.normcase(os.path.abspath(p)) == target), -1)
+        if idx < 0:
+            return
+        new_idx = idx + delta
+        if not (0 <= new_idx < len(files)):
+            return
+        files[idx], files[new_idx] = files[new_idx], files[idx]
+        self.apply_queue_changes(files, getattr(self, '_file_rotations', {}))
+        if 0 <= new_idx < self.file_list.count():
+            self.file_list.setCurrentRow(new_idx)
+
+    def _rotate_single_file(self, path: str):
+        key = os.path.normcase(os.path.abspath(path))
+        rot_map = dict(getattr(self, '_file_rotations', {}))
+        nxt = (rot_map.get(key, 0) + 90) % 360
+        if nxt:
+            rot_map[key] = nxt
+        else:
+            rot_map.pop(key, None)
+        self._file_rotations = rot_map
+        if self.expand_btn.isChecked():
+            cur = self.file_list.currentRow()
+            self._refresh_file_list()
+            if 0 <= cur < self.file_list.count():
+                self.file_list.setCurrentRow(cur)
+
+    def _file_menu(self, pos):
+        item = self.file_list.itemAt(pos)
+        if not item:
+            return
+        path = item.toolTip()
+        menu = QMenu(self)
+        menu.addAction('内容预览与调序…', self.do_preview)
+        menu.addAction('上移一位', lambda: self._reorder_single_file(path, -1))
+        menu.addAction('下移一位', lambda: self._reorder_single_file(path, 1))
+        menu.addAction('顺时针旋转 90°', lambda: self._rotate_single_file(path))
+        menu.addSeparator()
+        menu.addAction('打开文件', lambda: self.main.open_path(path))
+        menu.addAction('打开所在位置', lambda: self.main.open_path(os.path.dirname(path)))
+        menu.addAction('复制路径', lambda: QGuiApplication.clipboard().setText(path))
+        menu.addSeparator()
+        menu.addAction('从本次选择中移除', lambda: self._remove_selected_file(path))
+        menu.exec(self.file_list.mapToGlobal(pos))
+
+    def clear_files(self):
+        if hasattr(self, '_file_rotations'):
+            self._file_rotations.clear()
+        super().clear_files()
+
+    def do_preview(self):
+        files = self.current_files()
+        if not files:
+            QMessageBox.information(self, self.main.APP_NAME, '请先选择文件')
+            return
+        from app.print_preview_dialog import PrintPreviewDialog
+
+        dlg = PrintPreviewDialog(self, files, parent=self)
+        dlg.exec()
+        if getattr(dlg, 'start_print_requested', False):
+            QTimer.singleShot(0, self.do_run)
 
     def processor(self):
         from engine.print_ops import print_file
         return print_file
 
     def _reset_params(self):
+        if hasattr(self, '_file_rotations'):
+            self._file_rotations.clear()
         super()._reset_params()
         try:
             self._widgets['copies'].setValue(1)
@@ -528,6 +713,8 @@ class PrintPage(FunctionPage):
             self._widgets['text_font_size'].setValue(11)
         except Exception:
             pass
+        if self.expand_btn.isChecked():
+            self._refresh_file_list()
         self._reload_printers()
         self._update_layout_preview()
 

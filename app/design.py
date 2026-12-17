@@ -193,6 +193,12 @@ def stylesheet(th):
     border2 = th.c['LINE2']
     ink = th.c['INK']
     muted = th.c['MUTED']
+    scroll_track = subtle
+    try:
+        from app.theme import _mix
+        scroll_thumb = _mix(border2, muted, 0.45 if th.mode == 'light' else 0.55)
+    except Exception:
+        scroll_thumb = border2
     soft = th.ACCENT_SOFT
     accent = th.ACCENT
     accent_bright = th.ACCENT_BRIGHT
@@ -500,14 +506,16 @@ QTabBar::tab:selected {{
   border-bottom:2px solid {accent};font-weight:600;
 }}
 
-QScrollBar:vertical {{background:transparent;border:none;width:6px;margin:4px 2px;}}
-QScrollBar::handle:vertical {{background:{border2};border-radius:3px;min-height:28px;}}
+QScrollBar:vertical {{background:{scroll_track};border:none;border-radius:7px;width:14px;margin:2px 1px;padding:2px;}}
+QScrollBar::handle:vertical {{background:{scroll_thumb};border-radius:5px;min-height:44px;}}
 QScrollBar::handle:vertical:hover {{background:{muted};}}
+QScrollBar::handle:vertical:pressed {{background:{accent};}}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0;border:none;background:transparent;}}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent;}}
-QScrollBar:horizontal {{background:transparent;border:none;height:6px;margin:2px 4px;}}
-QScrollBar::handle:horizontal {{background:{border2};min-width:28px;border-radius:3px;}}
+QScrollBar:horizontal {{background:{scroll_track};border:none;border-radius:7px;height:14px;margin:1px 2px;padding:2px;}}
+QScrollBar::handle:horizontal {{background:{scroll_thumb};min-width:44px;border-radius:5px;}}
 QScrollBar::handle:horizontal:hover {{background:{muted};}}
+QScrollBar::handle:horizontal:pressed {{background:{accent};}}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{width:0;border:none;background:transparent;}}
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{background:transparent;}}
 

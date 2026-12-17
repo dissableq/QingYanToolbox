@@ -333,6 +333,40 @@ if pp is not None:
         w_600 = max((im[2] for im in _d6[0].get_images(full=True)), default=0)
         _d6.close()
     check('600 DPI ultra-sharp PDF embedded image >= 4500px', w_600 >= 4500, f'{r_600.detail} width={w_600}')
+
+    # ---- 14) 所见即所得内容预览 + 单文件旋转打印 + 导出合并预览 PDF
+    from engine.print_ops import export_print_sheets_to_pdf, render_print_preview  # noqa
+    asym = os.path.join(DOCS, 'rot_asym.png')
+    im_asym = Image.new('RGB', (400, 200), (220, 40, 40))
+    im_asym.paste(Image.new('RGB', (400, 100), (30, 80, 220)), (0, 100))
+    im_asym.save(asym, 'PNG')
+    r_rot = print_file(asym, {
+        **st_opts, 'orientation': 'portrait', 'file_rotations': {asym: 90},
+    })
+    check('virtual print rotated image ok', r_rot.status == 'ok' and os.path.exists(r_rot.output), r_rot.detail)
+
+    prev_v = render_print_preview(
+        [asym, tp, p1, wp],
+        {'pages_per_sheet': 4, 'orientation': 'landscape', 'paper_size': 'A4',
+         'combine_mode': 'across_files', 'draw_border': True, 'print_label': True,
+         'file_rotations': {asym: 90}},
+        preview_dpi=120,
+    )
+    check('render_print_preview mixed batch -> 1 landscape sheet',
+          not prev_v['cancelled'] and prev_v['total_sheets'] == 1 and len(prev_v['sheets']) == 1,
+          str(prev_v.get('warnings')))
+
+    exp_v_pdf = os.path.join(out_st, 'exported_preview_combined.pdf')
+    r_exp = export_print_sheets_to_pdf(
+        [asym, tp, p1, wp],
+        {'pages_per_sheet': 4, 'orientation': 'landscape', 'paper_size': 'A4',
+         'combine_mode': 'across_files', 'draw_border': True, 'print_label': True,
+         'file_rotations': {asym: 90}},
+        exp_v_pdf,
+        export_dpi=150,
+    )
+    exp_ok = r_exp.status == 'ok' and os.path.exists(exp_v_pdf) and len(PdfReader(exp_v_pdf).pages) == 1
+    check('export_print_sheets_to_pdf produces valid merged PDF', exp_ok, r_exp.detail)
 win.close()
 
 shutil.rmtree(B, ignore_errors=True)

@@ -2021,6 +2021,249 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         bad_chars = [ch for ch in src_txt if ch in forbidden or ord(ch) > 0xFFFF]
         self.assertEqual(bad_chars, [], f'Unexpected dingbat/emoji in print_page.py: {bad_chars[:5]}')
 
+    def test_v59_print_content_preview_reorder_and_scrollbars(self):
+        import time
+        import pymupdf
+        from reportlab.pdfgen import canvas
+        from PySide6.QtCore import QEventLoop, QPoint, QPointF, QTimer, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QScrollArea, QSpinBox, QVBoxLayout, QWidget
+        from app.design import stylesheet
+        from app.pages.base import install_scroll_wheel_guard, make_combo
+        from app.pages.print_page import PrintPage
+        from app.print_preview_dialog import PrintPreviewDialog
+        from app.theme import Theme
+        from engine import print_ops
+
+        # 1. Sample inputs: asymmetric split-color landscape image, portrait image, text, 3-page PDF
+        img1 = self.root / '01_asym.png'
+        im1 = Image.new('RGB', (240, 120), (220, 40, 40))
+        im1.paste(Image.new('RGB', (240, 60), (40, 90, 220)), (0, 60))
+        im1.save(img1, 'PNG')
+
+        img2 = self.root / '02_tall.png'
+        Image.new('RGB', (140, 260), (30, 170, 80)).save(img2, 'PNG')
+
+        note = self.root / '03_note.txt'
+        note.write_text('青雁所见即所得打印预览\n第二行测试内容\n', encoding='utf-8')
+
+        pdf_p = self.root / '04_doc.pdf'
+        c = canvas.Canvas(str(pdf_p))
+        for idx in range(3):
+            c.setFont('Helvetica', 20)
+            c.drawString(80, 700, f'PreviewDoc Page {idx + 1}')
+            c.showPage()
+        c.save()
+
+        # 2. Engine render_print_preview: across_files order, N-up, grayscale, rotation, truncation
+        prev_res = print_ops.render_print_preview(
+            [str(img1), str(note), str(pdf_p)],
+            {
+                'combine_mode': 'across_files',
+                'pages_per_sheet': 4,
+                'orientation': 'landscape',
+                'paper_size': 'A4',
+                'color_mode': 'grayscale',
+                'draw_border': True,
+                'print_label': True,
+                'file_rotations': {str(img1): 90},
+            },
+            preview_dpi=120,
+            max_sheets=12,
+        )
+        self.assertFalse(prev_res['cancelled'])
+        self.assertEqual(prev_res['total_logical_pages'], 5)
+        self.assertEqual(prev_res['total_sheets'], 2)
+        self.assertEqual(len(prev_res['sheets']), 2)
+        self.assertFalse(prev_res['truncated'])
+        self.assertGreater(prev_res['sheets'][0].width, prev_res['sheets'][0].height)
+        self.assertEqual(prev_res['sheet_meta'][0]['sources'], ['01_asym.png', '03_note.txt', '04_doc.pdf'])
+        # Confirm grayscale output
+        px = prev_res['sheets'][0].getpixel((120, 100))
+        self.assertLessEqual(max(abs(px[0] - px[1]), abs(px[1] - px[2])), 4)
+
+        # Reordering puts 04_doc.pdf pages first on sheet 1
+        prev_rev = print_ops.render_print_preview(
+            [str(pdf_p), str(note), str(img1)],
+            {'combine_mode': 'across_files', 'pages_per_sheet': 4, 'orientation': 'landscape'},
+            preview_dpi=100,
+        )
+        self.assertEqual(prev_rev['sheet_meta'][0]['sources'], ['04_doc.pdf', '03_note.txt'])
+
+        # Rotation changes cell content orientation (0 vs 90 CW on top-red/bottom-blue img1)
+        prev_r0 = print_ops.render_print_preview([str(img1)], {'orientation': 'portrait', 'pages_per_sheet': 1}, preview_dpi=100)
+        prev_r90 = print_ops.render_print_preview(
+            [str(img1)], {'orientation': 'portrait', 'pages_per_sheet': 1, 'file_rotations': {str(img1): 90}}, preview_dpi=100,
+        )
+        s0, s90 = prev_r0['sheets'][0], prev_r90['sheets'][0]
+        # Rotated 90° CW: top-red -> right half, bottom-blue -> left half
+        left_rgb = s90.getpixel((round(s90.width * 0.30), round(s90.height * 0.50)))
+        right_rgb = s90.getpixel((round(s90.width * 0.70), round(s90.height * 0.50)))
+        self.assertGreater(left_rgb[2], left_rgb[0] + 60)
+        self.assertGreater(right_rgb[0], right_rgb[2] + 60)
+        top_rgb = s0.getpixel((round(s0.width * 0.50), round(s0.height * 0.42)))
+        bot_rgb = s0.getpixel((round(s0.width * 0.50), round(s0.height * 0.58)))
+        self.assertGreater(top_rgb[0], top_rgb[2] + 60)
+        self.assertGreater(bot_rgb[2], bot_rgb[0] + 60)
+
+        # Truncation in per_file mode preserves accurate total_sheets count
+        prev_trunc = print_ops.render_print_preview(
+            [str(pdf_p), str(img2)],
+            {'combine_mode': 'per_file', 'pages_per_sheet': 1},
+            preview_dpi=96,
+            max_sheets=1,
+        )
+        self.assertTrue(prev_trunc['truncated'])
+        self.assertEqual(prev_trunc['total_sheets'], 4)
+        self.assertEqual(len(prev_trunc['sheets']), 1)
+
+        with self.assertRaises(ValueError):
+            print_ops.render_print_preview([str(img1)], {'page_range': '9-3'})
+
+        # 3. Direct merged PDF export
+        exported_pdf = self.root / 'preview_merged.pdf'
+        exp_res = print_ops.export_print_sheets_to_pdf(
+            [str(img1), str(img2), str(note)],
+            {
+                'combine_mode': 'across_files',
+                'pages_per_sheet': 2,
+                'orientation': 'landscape',
+                'paper_size': 'A4',
+                'file_rotations': {str(img1): 90},
+            },
+            str(exported_pdf),
+            export_dpi=150,
+        )
+        self.assertEqual(exp_res.status, 'ok', exp_res.detail)
+        self.assertTrue(exported_pdf.is_file())
+        with pymupdf.open(str(exported_pdf)) as out_doc:
+            self.assertEqual(len(out_doc), 2)
+            self.assertGreater(out_doc[0].rect.width, out_doc[0].rect.height)
+            self.assertGreaterEqual(len(out_doc[0].get_images(full=True)), 1)
+
+        # 4. GUI PrintPreviewDialog live sync: reorder, rotate, style update, remove & teardown
+        def wait_preview(dlg_obj, timeout=15.0):
+            deadline = time.monotonic() + timeout
+            while dlg_obj._debounce.isActive() or dlg_obj._pending_render or (
+                dlg_obj._worker is not None and dlg_obj._worker.isRunning()
+            ):
+                if time.monotonic() > deadline:
+                    raise TimeoutError('Print preview render timed out')
+                loop = QEventLoop()
+                QTimer.singleShot(15, loop.quit)
+                loop.exec()
+                APP.processEvents()
+            APP.processEvents()
+
+        win = MainWindow()
+        try:
+            pp = next(p for p in win.pages if isinstance(p, PrintPage))
+            self.assertEqual(pp.preview_btn.text(), '内容预览与调序')
+            self.assertEqual(pp._layout_preview.open_preview_btn.text(), '内容预览与调序')
+            pp.file_edit.setText('||'.join([str(img1), str(img2), str(pdf_p)]))
+
+            dlg = PrintPreviewDialog(pp, pp.current_files(), parent=pp)
+            try:
+                wait_preview(dlg)
+                self.assertEqual(dlg.queue_list.count(), 3)
+                self.assertGreaterEqual(len(dlg._sheets_pix), 1)
+                self.assertEqual(dlg._total_sheets, 5)  # per_file: 1 + 1 + 3
+
+                # Move row 0 down + rotate it
+                dlg.queue_list.setCurrentRow(0)
+                dlg._move_down()
+                wait_preview(dlg)
+                self.assertEqual(pp.current_files(), [str(img2), str(img1), str(pdf_p)])
+
+                dlg._rotate_selected()
+                wait_preview(dlg)
+                self.assertIn('[旋转90°]', dlg.queue_list.item(1).text())
+                self.assertEqual(print_ops._get_file_rotation(str(img1), pp.collect_options()), 90)
+
+                # Switch to combined 4-up landscape and check live sync back to PrintPage
+                dlg._style_widgets['combine_mode'].setCurrentText('多文件合并拼版（不同文件排进同一张纸）')
+                dlg._style_widgets['pages_per_sheet'].setCurrentText('4 合 1（2×2 网格）')
+                dlg._style_widgets['orientation'].setCurrentText('横向（横版）')
+                wait_preview(dlg)
+                self.assertEqual(dlg._total_sheets, 2)
+                opts_synced = pp.collect_options()
+                self.assertEqual(opts_synced['combine_mode'], 'across_files')
+                self.assertEqual(opts_synced['pages_per_sheet'], 4)
+                self.assertEqual(opts_synced['orientation'], 'landscape')
+
+                # Remove the 3-page PDF -> remaining 2 images -> 1 merged sheet
+                dlg.queue_list.setCurrentRow(2)
+                dlg._remove_selected()
+                wait_preview(dlg)
+                self.assertEqual(dlg.queue_list.count(), 2)
+                self.assertEqual(dlg._total_sheets, 1)
+                self.assertEqual(len(pp.current_files()), 2)
+            finally:
+                cache_dir = dlg._office_cache_dir
+                dlg.reject()
+                APP.processEvents()
+                self.assertFalse(Path(cache_dir).exists())
+        finally:
+            win.close()
+            win.deleteLater()
+
+        # 5. Global ergonomic scrollbars + wheel pass-through
+        for mode in ('light', 'dark'):
+            qss = stylesheet(Theme(mode))
+            self.assertIn('width:14px;', qss)
+            self.assertIn('height:14px;', qss)
+            self.assertIn('min-height:44px;', qss)
+            self.assertIn('min-width:44px;', qss)
+
+        cb = make_combo(['第一项', '第二项', '第三项'])
+        cb.resize(160, 32)
+        wev = QWheelEvent(
+            QPointF(20, 16), QPointF(20, 16),
+            QPoint(0, -120), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+        )
+        APP.sendEvent(cb, wev)
+        self.assertEqual(cb.currentIndex(), 0)
+        self.assertFalse(wev.isAccepted())
+
+        sa = QScrollArea()
+        sa.resize(300, 160)
+        inner = QWidget(sa)
+        iv = QVBoxLayout(inner)
+        sp = QSpinBox(inner)
+        sp.setRange(1, 50)
+        sp.setValue(10)
+        install_scroll_wheel_guard(sp)
+        iv.addWidget(sp)
+        iv.addSpacing(500)
+        sa.setWidget(inner)
+        sa.setWidgetResizable(True)
+        sa.show()
+        APP.processEvents()
+        wev2 = QWheelEvent(
+            QPointF(20, 16), QPointF(20, 16),
+            QPoint(0, -120), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+        )
+        APP.sendEvent(sp, wev2)
+        self.assertEqual(sp.value(), 10)
+        sa.close()
+        sa.deleteLater()
+        cb.deleteLater()
+
+        # 6. Zero forbidden dingbats or non-BMP emojis across updated UI files
+        root_dir = Path(__file__).resolve().parent
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        for rel in (
+            'app/print_preview_dialog.py',
+            'app/pages/print_page.py',
+            'app/pages/base.py',
+            'app/design.py',
+        ):
+            txt = (root_dir / rel).read_text(encoding='utf-8')
+            bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
+            self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

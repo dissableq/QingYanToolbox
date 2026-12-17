@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox,
+                               QComboBox, QDialog, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu,
@@ -32,9 +33,49 @@ from app.layouts import WrapRow
 from app.preview_drawer import FilePreviewDrawer
 
 
+class _WheelPassComboBox(QComboBox):
+    """未展开下拉列表时忽略滚轮事件，避免选中选项后页面滚轮被劫持。"""
+
+    def wheelEvent(self, event):
+        view = self.view()
+        if view is not None and view.isVisible():
+            super().wheelEvent(event)
+            return
+        event.ignore()
+
+
+class _WheelToScrollFilter(QObject):
+    """将表单数值框/微调框上的滚轮事件转发给外层可滚动区域。"""
+
+    def eventFilter(self, obj, event):
+        if event is not None and event.type() == QEvent.Wheel:
+            p = obj.parentWidget() if hasattr(obj, 'parentWidget') else None
+            while p is not None:
+                if isinstance(p, QScrollArea):
+                    bar = p.verticalScrollBar()
+                    if bar is not None and bar.maximum() > bar.minimum():
+                        QApplication.sendEvent(bar, event)
+                        event.accept()
+                        return True
+                p = p.parentWidget()
+            event.ignore()
+            return True
+        return False
+
+
+def install_scroll_wheel_guard(widget) -> None:
+    """防止表单内的数字微调框或下拉框劫持外层页面的鼠标滚轮。"""
+    if widget is None or widget.property('_qy_wheel_guarded'):
+        return
+    flt = _WheelToScrollFilter(widget)
+    widget.setProperty('_qy_wheel_guarded', True)
+    widget._qy_wheel_filter = flt
+    widget.installEventFilter(flt)
+
+
 def make_combo(items):
-    """创建并填充下拉框。"""
-    c = QComboBox()
+    """创建并填充支持滚轮透传的下拉框。"""
+    c = _WheelPassComboBox()
     c.addItems(list(items))
     return c
 
@@ -160,6 +201,7 @@ class FunctionPage(QWidget):
 
         row3 = QHBoxLayout()
         self.filter_min_kb = QSpinBox()
+        install_scroll_wheel_guard(self.filter_min_kb)
         self.filter_min_kb.setRange(0, 1048576)
         self.filter_min_kb.setValue(0)
         self.filter_min_kb.setToolTip('只处理大于该值的文件, 0=不限')
@@ -187,7 +229,7 @@ class FunctionPage(QWidget):
 
         self.file_list = QListWidget()
         self.file_list.setVisible(False)
-        self.file_list.setMaximumHeight(180)
+        self.file_list.setMaximumHeight(220)
         self.file_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.file_list.customContextMenuRequested.connect(self._file_menu)
         fv.addWidget(self.file_list)
@@ -639,6 +681,9 @@ class FunctionPage(QWidget):
         """注册字段控件: 页面在 build_options 中调用。"""
         widget.setObjectName(self.kind + '_' + attr)
         widget.setAccessibleName(label or attr)
+        if isinstance(widget, (QAbstractSpinBox, QSpinBox, QDoubleSpinBox)) or (
+                isinstance(widget, QComboBox) and not isinstance(widget, _WheelPassComboBox)):
+            install_scroll_wheel_guard(widget)
         self._widgets[attr] = widget
         form.addRow(label, widget)
         return widget

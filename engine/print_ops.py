@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import sys
@@ -102,6 +103,57 @@ def _pdf_output_path(options: dict, src: str):
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(src))[0] or 'print_output'
     return unique_output_path(os.path.join(out_dir, stem + '.pdf'))
+
+
+def _normalize_file_rotations(raw) -> dict[str, int]:
+    """规范化逐文件旋转角度映射（仅保留 90/180/270 度非零条目，按规范化绝对路径索引）。"""
+    out: dict[str, int] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if not k:
+            continue
+        try:
+            deg = (round(float(v) / 90.0) * 90) % 360
+        except Exception:
+            continue
+        if deg:
+            key = os.path.normcase(os.path.abspath(str(k)))
+            out[key] = deg
+    return out
+
+
+def _get_file_rotation(path: str, norm_or_opts: dict | None) -> int:
+    if not path or not isinstance(norm_or_opts, dict):
+        return 0
+    raw = norm_or_opts.get('file_rotations')
+    if not isinstance(raw, dict) or not raw:
+        return 0
+    norm_key = os.path.normcase(os.path.abspath(str(path)))
+    deg = raw.get(norm_key)
+    if deg is None:
+        deg = raw.get(str(path), 0)
+    try:
+        return (round(float(deg) / 90.0) * 90) % 360
+    except Exception:
+        return 0
+
+
+def _rotate_pil_cw(im, deg: int):
+    """顺时针旋转 PIL 位图（deg 为 0/90/180/270）。"""
+    d = int(deg or 0) % 360
+    if d == 0:
+        return im
+    from PIL import Image
+
+    trans = getattr(Image, 'Transpose', Image)
+    if d == 90:
+        return im.transpose(getattr(trans, 'ROTATE_270', Image.ROTATE_270))
+    if d == 180:
+        return im.transpose(getattr(trans, 'ROTATE_180', Image.ROTATE_180))
+    if d == 270:
+        return im.transpose(getattr(trans, 'ROTATE_90', Image.ROTATE_90))
+    return im.rotate(-d, expand=True)
 
 
 # ------------------------------------------------------- 样式规范与筛选
@@ -197,6 +249,7 @@ def normalize_print_options(options: dict | None) -> dict:
         'page_range': str(opts.get('page_range', '') or '').strip(),
         'page_parity': page_parity,
         'text_font_size': text_font_size,
+        'file_rotations': _normalize_file_rotations(opts.get('file_rotations')),
     }
 
 
@@ -914,6 +967,7 @@ def _gdi_print_pdf_streaming(
     output: str | None,
     norm: dict,
     doc_kind: str = 'pdf',
+    rotation: int = 0,
 ) -> tuple[int, str]:
     """逐页高分辨率渲染并立即输出 PDF 页面，避免 300/600 DPI 整本预渲染撑爆内存。"""
     try:
@@ -928,8 +982,12 @@ def _gdi_print_pdf_streaming(
         if not sel_idx:
             return 0, 'portrait'
         first_rect = doc[sel_idx[0]].rect
+        rw = int(round(first_rect.width))
+        rh = int(round(first_rect.height))
+        if rotation % 180 == 90:
+            rw, rh = rh, rw
         eff_orient, _, _ = resolve_orientation_and_grid(
-            1, norm['orientation'], [(int(round(first_rect.width)), int(round(first_rect.height)))],
+            1, norm['orientation'], [(rw, rh)],
         )
 
         dc = _open_printer_dc(printer, norm, eff_orient)
@@ -949,7 +1007,8 @@ def _gdi_print_pdf_streaming(
             for idx in seq:
                 if idx != last_idx or last_im is None:
                     pix = doc[idx].get_pixmap(dpi=render_dpi, colorspace=cs, alpha=False)
-                    last_im = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                    im = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                    last_im = _rotate_pil_cw(im, rotation)
                     last_idx = idx
                 dc.StartPage()
                 _configure_gdi_quality(dc)
@@ -1011,12 +1070,60 @@ def _style_summary(norm: dict, eff_orient: str | None = None) -> str:
     return '·'.join(parts)
 
 
+def _virtual_paper_canvas(
+    norm: dict,
+    eff_orientation: str,
+    dpi: int,
+) -> tuple[int, int, tuple[float, float]]:
+    """按纸张规格与方向生成离线高清画布尺寸，不依赖物理打印机 DC。"""
+    pw_mm, ph_mm = PAPER_MM_MAP.get(norm.get('paper_size', 'default'), (210.0, 297.0))
+    if eff_orientation == 'landscape':
+        pw_mm, ph_mm = max(pw_mm, ph_mm), min(pw_mm, ph_mm)
+    else:
+        pw_mm, ph_mm = min(pw_mm, ph_mm), max(pw_mm, ph_mm)
+    d = max(72, int(dpi))
+    return (
+        max(200, round(pw_mm * d / 25.4)),
+        max(200, round(ph_mm * d / 25.4)),
+        (pw_mm, ph_mm),
+    )
+
+
+def _resolve_office_pdf(
+    path: str,
+    office_pdf_cache: dict[str, str] | None = None,
+    office_cache_dir: str | None = None,
+) -> tuple[str, str | None]:
+    """解析或转换 Office 文档为 PDF，可选复用预览会话缓存避免反复启动 Office。"""
+    key = os.path.normcase(os.path.abspath(path))
+    if isinstance(office_pdf_cache, dict):
+        cached = office_pdf_cache.get(key)
+        if cached and os.path.isfile(cached):
+            return cached, None
+        if office_cache_dir:
+            os.makedirs(office_cache_dir, exist_ok=True)
+            sub = tempfile.mkdtemp(prefix='qyprev_', dir=office_cache_dir)
+            pdf_path = _office_to_pdf(path, sub)
+            office_pdf_cache[key] = pdf_path
+            return pdf_path, None
+    workdir = tempfile.mkdtemp(prefix='qyprint_')
+    try:
+        pdf_path = _office_to_pdf(path, workdir)
+        return pdf_path, workdir
+    except Exception:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+
+
 def _extract_file_page_images(
     path: str,
     norm: dict,
     printer: str,
     virtual: bool,
     src_dpi: int | None = None,
+    canvas_override: tuple[int, int, int] | None = None,
+    office_pdf_cache: dict[str, str] | None = None,
+    office_cache_dir: str | None = None,
 ) -> tuple[str, list, str]:
     """将单个输入文件解析为按页码/奇偶筛选后的 [(PIL.Image, label), ...] 列表。
 
@@ -1026,12 +1133,13 @@ def _extract_file_page_images(
     base = os.path.basename(path)
     render_dpi = int(src_dpi or norm.get('print_dpi', 300) or 300)
     grayscale = norm['color_mode'] == 'grayscale'
+    rot = _get_file_rotation(path, norm)
 
     if ext in IMG_PRINT_EXTS:
         indices = parse_page_range(norm['page_range'], 1, norm['page_parity'])
         if not indices:
             return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
-        im = _load_image_file(path)
+        im = _rotate_pil_cw(_load_image_file(path), rot)
         return 'ok', [(im, base)], ''
 
     if ext == '.pdf':
@@ -1049,7 +1157,7 @@ def _extract_file_page_images(
             return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
         sel_imgs = _pdf_to_images(path, dpi=render_dpi, grayscale=grayscale, page_indices=indices)
         items = [
-            (im, base if total == 1 else f'{base} · 第{idx + 1}页')
+            (_rotate_pil_cw(im, rot), base if total == 1 else f'{base} · 第{idx + 1}页')
             for idx, im in zip(indices, sel_imgs)
         ]
         return 'ok', items, ''
@@ -1059,9 +1167,8 @@ def _extract_file_page_images(
             import pymupdf
         except ImportError:
             raise ImportError('PyMuPDF 未安装')
-        workdir = tempfile.mkdtemp(prefix='qyprint_')
+        pdf_path, tmp_workdir = _resolve_office_pdf(path, office_pdf_cache, office_cache_dir)
         try:
-            pdf_path = _office_to_pdf(path, workdir)
             doc = pymupdf.open(pdf_path)
             try:
                 total = len(doc)
@@ -1072,21 +1179,25 @@ def _extract_file_page_images(
                 return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
             sel_imgs = _pdf_to_images(pdf_path, dpi=render_dpi, grayscale=grayscale, page_indices=indices)
             items = [
-                (im, base if total == 1 else f'{base} · 第{idx + 1}页')
+                (_rotate_pil_cw(im, rot), base if total == 1 else f'{base} · 第{idx + 1}页')
                 for idx, im in zip(indices, sel_imgs)
             ]
             return 'ok', items, ''
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            if tmp_workdir:
+                shutil.rmtree(tmp_workdir, ignore_errors=True)
 
     if ext in TXT_EXTS:
         text = read_text_auto(path)
         if not text.strip():
             return 'skipped', [], '空文件不打印'
-        est_orient, _, _ = resolve_orientation_and_grid(
-            norm['pages_per_sheet'], norm['orientation'], (),
-        )
-        cw, ch, cdpi = _probe_dc_canvas(printer, norm, est_orient)
+        if canvas_override is not None:
+            cw, ch, cdpi = canvas_override
+        else:
+            est_orient, _, _ = resolve_orientation_and_grid(
+                norm['pages_per_sheet'], norm['orientation'], (),
+            )
+            cw, ch, cdpi = _probe_dc_canvas(printer, norm, est_orient)
         is_nup = norm['pages_per_sheet'] > 1 or norm['draw_border'] or norm['print_label']
         eff_margin = _effective_margin_mm(norm, 'text', is_nup=is_nup)
         raw_imgs = _render_text_to_images(
@@ -1099,7 +1210,7 @@ def _extract_file_page_images(
         if not indices:
             return 'skipped', [], '按页码范围/奇偶页筛选后无可打印页面'
         items = [
-            (raw_imgs[idx], base if total == 1 else f'{base} · 第{idx + 1}页')
+            (_rotate_pil_cw(raw_imgs[idx], rot), base if total == 1 else f'{base} · 第{idx + 1}页')
             for idx in indices
         ]
         return 'ok', items, ''
@@ -1134,8 +1245,12 @@ def print_file(path: str, options: dict) -> FileResult:
     except AttributeError as e:
         return FileResult(path, 'fail', '打印组件不可用(pywin32): ' + str(e))
 
+    file_rot = _get_file_rotation(path, norm)
     needs_nup = (
-        norm['pages_per_sheet'] > 1 or norm['draw_border'] or norm['print_label']
+        norm['pages_per_sheet'] > 1
+        or norm['draw_border']
+        or norm['print_label']
+        or (ext in TXT_EXTS and file_rot != 0)
     )
 
     try:
@@ -1162,8 +1277,14 @@ def print_file(path: str, options: dict) -> FileResult:
                 [im.size for im, _ in items],
             )
             cw, ch, cdpi = _probe_dc_canvas(printer, norm, eff_orient)
-            doc_kind = 'pdf' if ext in ('.pdf',) or ext in OFFICE_EXTS else 'image'
-            eff_margin = _effective_margin_mm(norm, doc_kind, is_nup=True)
+            if ext in ('.pdf',) or ext in OFFICE_EXTS:
+                doc_kind = 'pdf'
+            elif ext in TXT_EXTS:
+                doc_kind = 'text'
+            else:
+                doc_kind = 'image'
+            true_nup = norm['pages_per_sheet'] > 1 or norm['draw_border'] or norm['print_label']
+            eff_margin = 0.0 if (doc_kind == 'text' and not true_nup) else _effective_margin_mm(norm, doc_kind, is_nup=True)
             sheets = compose_nup_sheets(
                 items, cw, ch, cdpi, cols, rows,
                 margin_mm=eff_margin,
@@ -1182,7 +1303,7 @@ def print_file(path: str, options: dict) -> FileResult:
 
         # 标准 1 合 1 逐文件路由
         if ext in IMG_PRINT_EXTS:
-            im = _load_image_file(path)
+            im = _rotate_pil_cw(_load_image_file(path), file_rot)
             sel = parse_page_range(norm['page_range'], 1, norm['page_parity'])
             if not sel:
                 return FileResult(path, 'skipped', '按页码范围/奇偶页筛选后无可打印页面')
@@ -1195,7 +1316,7 @@ def print_file(path: str, options: dict) -> FileResult:
         elif ext == '.pdf':
             try:
                 pages, eff_orient = _gdi_print_pdf_streaming(
-                    printer, path, doc_name, output, norm, doc_kind='pdf',
+                    printer, path, doc_name, output, norm, doc_kind='pdf', rotation=file_rot,
                 )
             except ImportError:
                 try:
@@ -1215,7 +1336,7 @@ def print_file(path: str, options: dict) -> FileResult:
             try:
                 pdf_path = _office_to_pdf(path, workdir)
                 pages, eff_orient = _gdi_print_pdf_streaming(
-                    printer, pdf_path, doc_name, output, norm, doc_kind='office',
+                    printer, pdf_path, doc_name, output, norm, doc_kind='office', rotation=file_rot,
                 )
                 if pages == 0:
                     return FileResult(path, 'skipped', '按页码范围/奇偶页筛选后无可打印页面')
@@ -1359,3 +1480,476 @@ def print_files_combined(paths: list[str], options: dict) -> FileResult:
         f'共 {pages} 张纸 ({norm["copies"]} 份){extra} → {printer}'
     )
     return FileResult(lead, 'ok', detail, output or '')
+
+
+def _probe_preview_image_size(path: str, rotation: int) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as raw:
+            w, h = raw.size
+            try:
+                if raw.getexif().get(274) in (5, 6, 7, 8):
+                    w, h = h, w
+            except Exception:
+                pass
+        if rotation % 180 == 90:
+            w, h = h, w
+        return max(1, int(w)), max(1, int(h))
+    except Exception:
+        return None
+
+
+def _extract_file_preview_pages(
+    path: str,
+    norm: dict,
+    src_dpi: int,
+    max_items: int | None = None,
+    text_canvas: tuple[int, int, int] | None = None,
+    office_pdf_cache: dict[str, str] | None = None,
+    office_cache_dir: str | None = None,
+) -> tuple[str, list, int, list[tuple[int, int]], str]:
+    """为打印内容预览解析单个文件：支持限量光栅化，同时返回精确筛选页数。
+
+    返回 (status, items, total_pages, sample_sizes, reason)。
+    """
+    ext = os.path.splitext(path)[1].lower()
+    base = os.path.basename(path)
+    grayscale = norm['color_mode'] == 'grayscale'
+    rot = _get_file_rotation(path, norm)
+    limit = None if max_items is None else max(0, int(max_items))
+
+    if ext in IMG_PRINT_EXTS:
+        indices = parse_page_range(norm['page_range'], 1, norm['page_parity'])
+        if not indices:
+            return 'skipped', [], 0, [], '按页码范围/奇偶页筛选后无可打印页面'
+        if limit == 0:
+            sz = _probe_preview_image_size(path, rot)
+            return 'ok', [], 1, [sz] if sz else [], ''
+        im = _rotate_pil_cw(_load_image_file(path), rot)
+        return 'ok', [(im, base)], 1, [im.size], ''
+
+    if ext == '.pdf':
+        try:
+            import pymupdf
+        except ImportError:
+            raise ImportError('PyMuPDF 未安装')
+        doc = pymupdf.open(path)
+        try:
+            total = len(doc)
+            indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+            if not indices:
+                return 'skipped', [], 0, [], '按页码范围/奇偶页筛选后无可打印页面'
+            r0 = doc[indices[0]].rect
+            rw, rh = max(1, int(round(r0.width))), max(1, int(round(r0.height)))
+            if rot % 180 == 90:
+                rw, rh = rh, rw
+        finally:
+            doc.close()
+        take = indices if limit is None else indices[:limit]
+        if not take:
+            return 'ok', [], len(indices), [(rw, rh)], ''
+        sel_imgs = _pdf_to_images(path, dpi=src_dpi, grayscale=grayscale, page_indices=take)
+        items = [
+            (_rotate_pil_cw(im, rot), base if total == 1 else f'{base} · 第{idx + 1}页')
+            for idx, im in zip(take, sel_imgs)
+        ]
+        return 'ok', items, len(indices), [im.size for im, _ in items] or [(rw, rh)], ''
+
+    if ext in OFFICE_EXTS:
+        try:
+            import pymupdf
+        except ImportError:
+            raise ImportError('PyMuPDF 未安装')
+        key = os.path.normcase(os.path.abspath(path))
+        cached_hit = isinstance(office_pdf_cache, dict) and os.path.isfile(office_pdf_cache.get(key, '') or '')
+        if limit == 0 and not cached_hit:
+            return 'ok', [], 1, [], '待加载（点击“加载全部”统计完整页数）'
+        pdf_path, tmp_workdir = _resolve_office_pdf(path, office_pdf_cache, office_cache_dir)
+        try:
+            doc = pymupdf.open(pdf_path)
+            try:
+                total = len(doc)
+                indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+                if not indices:
+                    return 'skipped', [], 0, [], '按页码范围/奇偶页筛选后无可打印页面'
+                r0 = doc[indices[0]].rect
+                rw, rh = max(1, int(round(r0.width))), max(1, int(round(r0.height)))
+                if rot % 180 == 90:
+                    rw, rh = rh, rw
+            finally:
+                doc.close()
+            take = indices if limit is None else indices[:limit]
+            if not take:
+                return 'ok', [], len(indices), [(rw, rh)], ''
+            sel_imgs = _pdf_to_images(pdf_path, dpi=src_dpi, grayscale=grayscale, page_indices=take)
+            items = [
+                (_rotate_pil_cw(im, rot), base if total == 1 else f'{base} · 第{idx + 1}页')
+                for idx, im in zip(take, sel_imgs)
+            ]
+            return 'ok', items, len(indices), [im.size for im, _ in items] or [(rw, rh)], ''
+        finally:
+            if tmp_workdir:
+                shutil.rmtree(tmp_workdir, ignore_errors=True)
+
+    if ext in TXT_EXTS:
+        text = read_text_auto(path)
+        if not text.strip():
+            return 'skipped', [], 0, [], '空文件不打印'
+        if text_canvas is not None:
+            cw, ch, cdpi = text_canvas
+        else:
+            est_orient, _, _ = resolve_orientation_and_grid(
+                norm['pages_per_sheet'], norm['orientation'], (),
+            )
+            cw, ch, _ = _virtual_paper_canvas(norm, est_orient, src_dpi)
+            cdpi = src_dpi
+        is_nup = norm['pages_per_sheet'] > 1 or norm['draw_border'] or norm['print_label']
+        eff_margin = _effective_margin_mm(norm, 'text', is_nup=is_nup)
+        raw_imgs = _render_text_to_images(
+            text, cw, ch, cdpi,
+            margin_mm=eff_margin,
+            font_pt=norm['text_font_size'],
+        )
+        total = len(raw_imgs)
+        indices = parse_page_range(norm['page_range'], total, norm['page_parity'])
+        if not indices:
+            return 'skipped', [], 0, [], '按页码范围/奇偶页筛选后无可打印页面'
+        take = indices if limit is None else indices[:limit]
+        items = [
+            (_rotate_pil_cw(raw_imgs[idx], rot), base if total == 1 else f'{base} · 第{idx + 1}页')
+            for idx in take
+        ]
+        sample_size = _rotate_pil_cw(raw_imgs[indices[0]], rot).size if not items else items[0][0].size
+        return 'ok', items, len(indices), [sample_size], ''
+
+    return 'skipped', [], 0, [], f'不支持的打印类型 {ext}'
+
+
+def _chunk_sources(chunk: list[tuple]) -> list[str]:
+    seen = []
+    for _im, label in chunk:
+        name = str(label or '').split(' · 第')[0].strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def render_print_preview(
+    paths: list[str],
+    options: dict | None = None,
+    preview_dpi: int = 130,
+    max_sheets: int = 12,
+    office_pdf_cache: dict[str, str] | None = None,
+    office_cache_dir: str | None = None,
+    cancel_check=None,
+) -> dict:
+    """所见即所得打印内容预览引擎（离线复用实际拼版规则，不依赖物理打印机）。"""
+    clean_paths = [p for p in (paths or ()) if p and os.path.exists(p)]
+    norm = normalize_print_options(options)
+    parse_page_range(norm['page_range'], 10000, norm['page_parity'])
+
+    dpi = max(72, int(preview_dpi or 130))
+    pps = norm['pages_per_sheet']
+    limit_sheets = max(0, int(max_sheets or 0))
+    if not clean_paths:
+        eff_orient, cols, rows = resolve_orientation_and_grid(pps, norm['orientation'], ())
+        return {
+            'cancelled': False,
+            'sheets': [],
+            'sheet_meta': [],
+            'total_sheets': 0,
+            'truncated': False,
+            'total_logical_pages': 0,
+            'file_summaries': [],
+            'warnings': ['没有找到可预览的有效文件'],
+            'effective_orientation': eff_orient,
+            'cols': cols,
+            'rows': rows,
+        }
+
+    _, est_cols, est_rows = resolve_orientation_and_grid(pps, norm['orientation'], ())
+    src_dpi = max(110, min(260, round(dpi * (1.45 if pps > 1 else 1.15))))
+    est_orient, _, _ = resolve_orientation_and_grid(pps, norm['orientation'], ())
+    tcw, tch, _ = _virtual_paper_canvas(norm, est_orient, dpi)
+
+    sheets: list = []
+    sheet_meta: list[dict] = []
+    file_summaries: list[dict] = []
+    warnings: list[str] = []
+    total_sheets = 0
+    total_logical_pages = 0
+    summary_orient, summary_cols, summary_rows = est_orient, est_cols, est_rows
+    cancelled = False
+
+    def _run_preview():
+        nonlocal total_sheets, total_logical_pages, summary_orient, summary_cols, summary_rows, cancelled
+
+        if norm['combine_mode'] == 'across_files':
+            all_items: list[tuple] = []
+            sample_sizes: list[tuple[int, int]] = []
+            budget = (limit_sheets * pps) if limit_sheets > 0 else None
+
+            for fp in clean_paths:
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    return
+                base = os.path.basename(fp)
+                rot = _get_file_rotation(fp, norm)
+                try:
+                    st, items, f_pages, f_samples, msg = _extract_file_preview_pages(
+                        fp, norm, src_dpi,
+                        max_items=budget,
+                        text_canvas=(tcw, tch, dpi),
+                        office_pdf_cache=office_pdf_cache,
+                        office_cache_dir=office_cache_dir,
+                    )
+                except Exception as exc:
+                    err = f'{base}: {exc}'
+                    warnings.append(err)
+                    file_summaries.append({
+                        'path': fp, 'name': base, 'status': 'fail',
+                        'pages': 0, 'rotation': rot, 'reason': str(exc),
+                    })
+                    continue
+
+                file_summaries.append({
+                    'path': fp, 'name': base, 'status': st,
+                    'pages': f_pages, 'rotation': rot, 'reason': msg,
+                })
+                if st == 'ok':
+                    all_items.extend(items)
+                    sample_sizes.extend(f_samples)
+                    total_logical_pages += f_pages
+                    if budget is not None:
+                        budget = max(0, budget - len(items))
+                elif st == 'skipped':
+                    warnings.append(f'{base}: {msg}')
+                else:
+                    warnings.append(f'{base}: {msg}')
+
+            if cancelled or not all_items:
+                eff_o, c, r = resolve_orientation_and_grid(pps, norm['orientation'], sample_sizes)
+                summary_orient, summary_cols, summary_rows = eff_o, c, r
+                return
+
+            eff_orient, cols, rows = resolve_orientation_and_grid(pps, norm['orientation'], sample_sizes)
+            summary_orient, summary_cols, summary_rows = eff_orient, cols, rows
+            per_sheet = cols * rows
+            total_sheets = (total_logical_pages + per_sheet - 1) // per_sheet if total_logical_pages else 0
+            cw, ch, paper_mm = _virtual_paper_canvas(norm, eff_orient, dpi)
+            eff_margin = _effective_margin_mm(norm, 'image', is_nup=True)
+            rendered = compose_nup_sheets(
+                all_items, cw, ch, dpi, cols, rows,
+                margin_mm=eff_margin,
+                scale_mode=norm['scale_mode'],
+                color_mode=norm['color_mode'],
+                draw_border=norm['draw_border'],
+                print_label=norm['print_label'],
+            )
+            if limit_sheets > 0:
+                rendered = rendered[:limit_sheets]
+            for s_idx, sheet_im in enumerate(rendered):
+                chunk = all_items[s_idx * per_sheet : (s_idx + 1) * per_sheet]
+                sources = _chunk_sources(chunk)
+                sheets.append(sheet_im)
+                sheet_meta.append({
+                    'index': len(sheets),
+                    'title': '多文件合并排布',
+                    'orientation': eff_orient,
+                    'cols': cols,
+                    'rows': rows,
+                    'paper_mm': paper_mm,
+                    'cell_count': len(chunk),
+                    'sources': sources,
+                })
+            return
+
+        # per_file 模式：每个文件独立成纸
+        remaining = limit_sheets if limit_sheets > 0 else None
+        first_file_layout_captured = False
+        for fp in clean_paths:
+            if cancel_check and cancel_check():
+                cancelled = True
+                return
+            base = os.path.basename(fp)
+            ext = os.path.splitext(fp)[1].lower()
+            rot = _get_file_rotation(fp, norm)
+            doc_kind = 'pdf' if (ext == '.pdf' or ext in OFFICE_EXTS) else ('text' if ext in TXT_EXTS else 'image')
+            item_limit = None if remaining is None else (0 if remaining <= 0 else remaining * pps)
+            try:
+                st, items, f_pages, f_samples, msg = _extract_file_preview_pages(
+                    fp, norm, src_dpi,
+                    max_items=item_limit,
+                    text_canvas=None,
+                    office_pdf_cache=office_pdf_cache,
+                    office_cache_dir=office_cache_dir,
+                )
+            except Exception as exc:
+                warnings.append(f'{base}: {exc}')
+                file_summaries.append({
+                    'path': fp, 'name': base, 'status': 'fail',
+                    'pages': 0, 'rotation': rot, 'reason': str(exc),
+                })
+                continue
+
+            file_summaries.append({
+                'path': fp, 'name': base, 'status': st,
+                'pages': f_pages, 'rotation': rot, 'reason': msg,
+            })
+            if st != 'ok':
+                warnings.append(f'{base}: {msg}')
+                continue
+
+            eff_orient, cols, rows = resolve_orientation_and_grid(pps, norm['orientation'], f_samples)
+            if not first_file_layout_captured:
+                summary_orient, summary_cols, summary_rows = eff_orient, cols, rows
+                first_file_layout_captured = True
+            per_sheet = cols * rows
+            total_logical_pages += f_pages
+            total_sheets += (f_pages + per_sheet - 1) // per_sheet if f_pages else 0
+
+            if items and (remaining is None or remaining > 0):
+                cw, ch, paper_mm = _virtual_paper_canvas(norm, eff_orient, dpi)
+                true_nup = pps > 1 or norm['draw_border'] or norm['print_label']
+                eff_margin = (
+                    0.0 if (doc_kind == 'text' and not true_nup)
+                    else _effective_margin_mm(norm, doc_kind, is_nup=true_nup)
+                )
+                f_sheets = compose_nup_sheets(
+                    items, cw, ch, dpi, cols, rows,
+                    margin_mm=eff_margin,
+                    scale_mode=norm['scale_mode'],
+                    color_mode=norm['color_mode'],
+                    draw_border=norm['draw_border'],
+                    print_label=norm['print_label'],
+                )
+                if remaining is not None:
+                    f_sheets = f_sheets[:remaining]
+                    remaining = max(0, remaining - len(f_sheets))
+                for s_idx, sheet_im in enumerate(f_sheets):
+                    chunk = items[s_idx * per_sheet : (s_idx + 1) * per_sheet]
+                    sheets.append(sheet_im)
+                    sheet_meta.append({
+                        'index': len(sheets),
+                        'title': base,
+                        'orientation': eff_orient,
+                        'cols': cols,
+                        'rows': rows,
+                        'paper_mm': paper_mm,
+                        'cell_count': len(chunk),
+                        'sources': [base],
+                    })
+
+    def _uncached_office(p: str) -> bool:
+        if os.path.splitext(p)[1].lower() not in OFFICE_EXTS:
+            return False
+        if not isinstance(office_pdf_cache, dict):
+            return True
+        k = os.path.normcase(os.path.abspath(p))
+        return not os.path.isfile(office_pdf_cache.get(k, '') or '')
+
+    uncached_office = sum(1 for fp in clean_paths if _uncached_office(fp))
+    if sys.platform == 'win32' and uncached_office >= 2:
+        from engine.convert_ops import ComOfficeSession, active_com_session
+        if active_com_session() is None:
+            with ComOfficeSession():
+                _run_preview()
+        else:
+            _run_preview()
+    else:
+        _run_preview()
+
+    if cancelled:
+        return {
+            'cancelled': True,
+            'sheets': [],
+            'sheet_meta': [],
+            'total_sheets': 0,
+            'truncated': False,
+            'total_logical_pages': 0,
+            'file_summaries': file_summaries,
+            'warnings': warnings,
+            'effective_orientation': summary_orient,
+            'cols': summary_cols,
+            'rows': summary_rows,
+        }
+
+    return {
+        'cancelled': False,
+        'sheets': sheets,
+        'sheet_meta': sheet_meta,
+        'total_sheets': total_sheets,
+        'truncated': total_sheets > len(sheets),
+        'total_logical_pages': total_logical_pages,
+        'file_summaries': file_summaries,
+        'warnings': warnings,
+        'effective_orientation': summary_orient,
+        'cols': summary_cols,
+        'rows': summary_rows,
+    }
+
+
+def export_print_sheets_to_pdf(
+    paths: list[str],
+    options: dict | None,
+    out_pdf_path: str,
+    export_dpi: int | None = None,
+    office_pdf_cache: dict[str, str] | None = None,
+    office_cache_dir: str | None = None,
+) -> FileResult:
+    """将当前打印排版/拼版/旋转后的完整纸张效果直接导出为单个 PDF 文件。"""
+    target = os.path.abspath(out_pdf_path)
+    norm = normalize_print_options(options)
+    dpi = max(120, int(export_dpi or min(norm.get('print_dpi', 300) or 300, 300)))
+
+    try:
+        import pymupdf
+    except ImportError:
+        return FileResult(target, 'fail', '导出拼版 PDF 需要内置 PyMuPDF 组件')
+
+    try:
+        res = render_print_preview(
+            paths,
+            options=norm,
+            preview_dpi=dpi,
+            max_sheets=0,
+            office_pdf_cache=office_pdf_cache,
+            office_cache_dir=office_cache_dir,
+        )
+    except Exception as exc:
+        return FileResult(target, 'fail', type(exc).__name__ + ': ' + str(exc))
+
+    sheets = res.get('sheets') or []
+    metas = res.get('sheet_meta') or []
+    if not sheets:
+        msg = '; '.join((res.get('warnings') or ['无可导出的打印页面'])[:3])
+        return FileResult(target, 'skipped', msg)
+
+    from engine.safety import atomic_save
+
+    out_doc = pymupdf.open()
+    try:
+        for sheet_im, meta in zip(sheets, metas):
+            pw_mm, ph_mm = meta.get('paper_mm', (210.0, 297.0))
+            w_pt = max(72.0, float(pw_mm) * 72.0 / 25.4)
+            h_pt = max(72.0, float(ph_mm) * 72.0 / 25.4)
+            page = out_doc.new_page(width=w_pt, height=h_pt)
+            buf = io.BytesIO()
+            rgb = sheet_im if sheet_im.mode == 'RGB' else sheet_im.convert('RGB')
+            rgb.save(buf, format='PNG', optimize=False)
+            page.insert_image(page.rect, stream=buf.getvalue())
+
+        atomic_save(lambda tmp: out_doc.save(tmp, garbage=3, deflate=True), target, close_handles=(out_doc,))
+    except Exception as exc:
+        try:
+            out_doc.close()
+        except Exception:
+            pass
+        return FileResult(target, 'fail', type(exc).__name__ + ': ' + str(exc))
+
+    return FileResult(
+        target, 'ok',
+        f'已导出 {len(sheets)} 张排布页至 PDF ({dpi} DPI)',
+        target,
+    )
