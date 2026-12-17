@@ -1830,6 +1830,125 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
 
         self.assertFalse(app_main._focus_existing_instance())
 
+    def test_v58_print_styles_and_nup(self):
+        from PIL import Image
+        from app.pages.print_page import PrintPage
+        from engine import print_ops
+
+        # 1. Option normalization & backward compatibility
+        d_def = print_ops.normalize_print_options({})
+        self.assertEqual(d_def['orientation'], 'portrait')
+        self.assertEqual(d_def['paper_size'], 'default')
+        self.assertEqual(d_def['pages_per_sheet'], 1)
+        self.assertEqual(d_def['combine_mode'], 'per_file')
+        self.assertEqual(d_def['scale_mode'], 'fit')
+        self.assertEqual(d_def['margin_mm'], 10.0)
+        self.assertEqual(d_def['text_font_size'], 11)
+        self.assertEqual(print_ops.normalize_print_options({'fit_page': False})['scale_mode'], 'actual')
+
+        # 2. Page range & odd/even parity parsing
+        self.assertEqual(print_ops.parse_page_range('1, 3-5', 6, 'all'), [0, 2, 3, 4])
+        self.assertEqual(print_ops.parse_page_range('1-6', 6, 'odd'), [0, 2, 4])
+        self.assertEqual(print_ops.parse_page_range('1-6', 6, 'even'), [1, 3, 5])
+        self.assertEqual(print_ops.parse_page_range('-2，5-', 6, 'all'), [0, 1, 4, 5])
+        for bad in ('5-2', 'abc', '0', '1-2-3'):
+            with self.assertRaises(ValueError):
+                print_ops.parse_page_range(bad, 10, 'all')
+
+        # 3. Orientation & grid resolution (including 'auto')
+        self.assertEqual(print_ops.resolve_orientation_and_grid(4, 'landscape'), ('landscape', 2, 2))
+        self.assertEqual(print_ops.resolve_orientation_and_grid(6, 'portrait'), ('portrait', 2, 3))
+        self.assertEqual(print_ops.resolve_orientation_and_grid(6, 'landscape'), ('landscape', 3, 2))
+        self.assertEqual(print_ops.resolve_orientation_and_grid(2, 'auto', [(600, 900)]), ('landscape', 2, 1))
+        self.assertEqual(print_ops.resolve_orientation_and_grid(1, 'auto', [(1200, 600)]), ('landscape', 1, 1))
+
+        # 4. N-up composition (sheet count, grayscale, border, label, fit vs fill, text bitmap)
+        imgs = [
+            (Image.new('RGB', (300, 200), (220, 40, 40)), '发票A.png'),
+            (Image.new('RGB', (300, 200), (40, 180, 70)), '发票B.png'),
+            (Image.new('RGB', (300, 200), (40, 90, 220)), '发票C.png'),
+            (Image.new('RGB', (300, 200), (220, 180, 30)), '发票D.png'),
+            (Image.new('RGB', (300, 200), (140, 40, 200)), '发票E.png'),
+        ]
+        sheets = print_ops.compose_nup_sheets(
+            imgs, 1200, 850, 150, cols=2, rows=2,
+            margin_mm=8.0, scale_mode='fit', color_mode='grayscale',
+            draw_border=True, print_label=True,
+        )
+        self.assertEqual(len(sheets), 2)
+        self.assertEqual(sheets[0].size, (1200, 850))
+        px = sheets[0].getpixel((300, 210))
+        self.assertLessEqual(max(abs(px[0] - px[1]), abs(px[1] - px[2])), 4)
+
+        t_imgs = print_ops._render_text_to_images('第一行中文\n' + '超长一行内容' * 40, 800, 1000, 150, 10.0, 12)
+        self.assertGreaterEqual(len(t_imgs), 1)
+        self.assertEqual(t_imgs[0].size, (800, 1000))
+
+        # 5. PrintPage UI controls, preview repaint, presets/reset & cleanliness
+        win = MainWindow()
+        try:
+            pp = next(p for p in win.pages if isinstance(p, PrintPage))
+            for key in ('printer', 'orientation', 'paper_size', 'pages_per_sheet',
+                        'combine_mode', 'draw_border', 'print_label', 'duplex',
+                        'color_mode', 'scale_mode', 'margin_mode', 'page_range',
+                        'page_parity', 'copies', 'collate', 'text_font_size', 'pdf_out_dir'):
+                self.assertIn(key, pp._widgets)
+
+            pp._widgets['orientation'].setCurrentText('横向（横版）')
+            pp._widgets['paper_size'].setCurrentText('A3 (297×420mm)')
+            pp._widgets['pages_per_sheet'].setCurrentText('6 合 1（2×3 网格）')
+            pp._widgets['combine_mode'].setCurrentText('多文件合并拼版（不同文件排进同一张纸）')
+            pp._widgets['draw_border'].setChecked(True)
+            pp._widgets['print_label'].setChecked(True)
+            pp._widgets['duplex'].setCurrentText('双面（长边翻页 · 书籍式）')
+            pp._widgets['color_mode'].setCurrentText('黑白 / 灰度（省彩墨）')
+            pp._widgets['scale_mode'].setCurrentText('铺满填充（居中裁切无白边）')
+            pp._widgets['margin_mode'].setCurrentText('窄边距 (5mm)')
+            pp._widgets['page_range'].setText('1-4')
+            pp._widgets['page_parity'].setCurrentText('仅奇数页')
+            pp._widgets['copies'].setValue(2)
+            pp._widgets['collate'].setChecked(False)
+            pp._widgets['text_font_size'].setValue(14)
+
+            opts = pp.collect_options()
+            self.assertEqual(opts['orientation'], 'landscape')
+            self.assertEqual(opts['paper_size'], 'A3')
+            self.assertEqual(opts['pages_per_sheet'], 6)
+            self.assertEqual(opts['combine_mode'], 'across_files')
+            self.assertTrue(opts['draw_border'])
+            self.assertTrue(opts['print_label'])
+            self.assertEqual(opts['duplex'], 'long_edge')
+            self.assertEqual(opts['color_mode'], 'grayscale')
+            self.assertEqual(opts['scale_mode'], 'fill')
+            self.assertEqual(opts['margin_mm'], 5.0)
+            self.assertEqual(opts['page_range'], '1-4')
+            self.assertEqual(opts['page_parity'], 'odd')
+            self.assertEqual(opts['copies'], 2)
+            self.assertFalse(opts['collate'])
+            self.assertEqual(opts['text_font_size'], 14)
+
+            self.assertIn('6 合 1', pp._layout_preview.title_lbl.text())
+            self.assertIn('横向', pp._layout_preview.title_lbl.text())
+            self.assertIn('A3', pp._layout_preview.title_lbl.text())
+            self.assertFalse(pp._layout_preview.grab().isNull())
+
+            prows = pp.build_preview(['a.png', 'b.pdf'], opts)
+            self.assertGreaterEqual(len(prows), 3)
+            self.assertIn('跨文件', prows[1][1])
+
+            pp._reset_params()
+            self.assertEqual(pp._widgets['copies'].value(), 1)
+            self.assertTrue(pp._widgets['collate'].isChecked())
+            self.assertEqual(pp._widgets['text_font_size'].value(), 11)
+        finally:
+            win.close()
+            win.deleteLater()
+
+        src_txt = (Path(__file__).resolve().parent / 'app' / 'pages' / 'print_page.py').read_text(encoding='utf-8')
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        bad_chars = [ch for ch in src_txt if ch in forbidden or ord(ch) > 0xFFFF]
+        self.assertEqual(bad_chars, [], f'Unexpected dingbat/emoji in print_page.py: {bad_chars[:5]}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
