@@ -219,6 +219,16 @@ class AboutPage(QWidget):
         trow.addWidget(cap)
         trow.addWidget(vpill)
         trow.addStretch(1)
+        self.check_update_btn = QPushButton('检查更新', hero)
+        self.check_update_btn.setObjectName('aboutCheckUpdateBtn')
+        self.check_update_btn.setProperty('accent', True)
+        self.check_update_btn.setIcon(icons.get_icon('refresh', 14, '#FFFFFF'))
+        self.check_update_btn.setCursor(Qt.PointingHandCursor)
+        self.check_update_btn.setToolTip('检查 GitHub 新版本（自动选择直连或国内公益加速代理）')
+        self.check_update_btn.clicked.connect(
+            lambda: self.main.check_updates() if self.main is not None and hasattr(self.main, 'check_updates') else None
+        )
+        trow.addWidget(self.check_update_btn)
         hcol.addLayout(trow)
 
         sub = QLabel('面向 Windows 的免费、离线优先桌面批量处理与 AI 自主执行工作台。')
@@ -227,7 +237,7 @@ class AboutPage(QWidget):
         hcol.addWidget(sub)
 
         pills = WrapRow()
-        for tag in ('23 个功能模块', '196 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
+        for tag in ('23 个功能模块', '198 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
             pl = QLabel(tag)
             pl.setProperty('role', 'pill')
             pills.addWidget(pl)
@@ -280,6 +290,8 @@ class AboutPage(QWidget):
             th = self.main.theme
             self._about_emblem.setPixmap(
                 icons.get_medallion_pixmap('brand', 56, 28, th.ACCENT_SOFT, th.ACCENT_BRIGHT, 16))
+        if hasattr(self, 'check_update_btn'):
+            self.check_update_btn.setIcon(icons.get_icon('refresh', 14, '#FFFFFF'))
 
 
 class OfficeTemplatesPage(QWidget):

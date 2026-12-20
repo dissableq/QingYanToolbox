@@ -63,6 +63,8 @@ class CommandPaletteDialog(QDialog):
              lambda: self.main.toggle_sidebar()),
             ('action', '打开原文件备份管理', '快捷动作', '查看或清理各目录“备份”文件',
              lambda: self.main.manage_backups()),
+            ('action', '检查软件更新', '快捷动作', '检查 GitHub 新版本（自动选择直连或国内公益加速代理）',
+             lambda: self.main.check_updates()),
             ('action', '打开扩展办公工具箱', '扩展工具', '对账合并、证照拼版、发票台账、印章增强、监控目录、批量套打、归档书签',
              lambda: self.main.open_advanced_tools(0)),
             ('action', 'Excel 两表对账 / 多表智能合并', '扩展工具', '按主键差异对比或按表头对齐合并多份 Excel',

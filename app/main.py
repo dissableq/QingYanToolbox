@@ -229,6 +229,14 @@ class MainWindow(QMainWindow):
         adv_button.clicked.connect(self.open_advanced_tools)
         self.advanced_tools_button = adv_button
         hv.addWidget(adv_button)
+        update_button = QPushButton("检查更新")
+        update_button.setObjectName("checkUpdatesBtn")
+        update_button.setProperty('headerBtn', True)
+        update_button.setCursor(Qt.PointingHandCursor)
+        update_button.setToolTip("检查 GitHub 新版本（自动选择直连或国内公益加速代理）")
+        update_button.clicked.connect(self.check_updates)
+        self.update_button = update_button
+        hv.addWidget(update_button)
         self.theme_toggle_btn = QPushButton('')
         self.theme_toggle_btn.setObjectName('themeToggleBtn')
         self.theme_toggle_btn.setProperty('iconBtn', True)
@@ -482,6 +490,13 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "扩展工具", str(exc))
 
+    def check_updates(self):
+        from app.update_dialog import UpdateDialog
+        try:
+            UpdateDialog(self).exec()
+        except Exception as exc:
+            QMessageBox.warning(self, "检查更新", str(exc))
+
     def open_command_palette(self):
         from app.command_palette import CommandPaletteDialog
         CommandPaletteDialog(self).exec()
@@ -514,6 +529,8 @@ class MainWindow(QMainWindow):
             self.backup_button.setIcon(icons.get_icon('backup', 15, muted))
         if hasattr(self, 'advanced_tools_button'):
             self.advanced_tools_button.setIcon(icons.get_icon('tools', 15, muted))
+        if hasattr(self, 'update_button'):
+            self.update_button.setIcon(icons.get_icon('refresh', 15, muted))
         if hasattr(self, 'theme_toggle_btn'):
             dark = self.theme.mode == 'dark'
             self.theme_toggle_btn.setIcon(

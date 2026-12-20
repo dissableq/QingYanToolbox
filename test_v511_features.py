@@ -476,5 +476,259 @@ class TestFluentScrollbarsAndUiIntegration(unittest.TestCase):
         finally:
             win.close()
 
+
+class TestUpdateCheckerAndDialog(unittest.TestCase):
+    SAMPLE_ATOM = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        '  <entry>'
+        '    <id>tag:github.com,2008:Repository/1/v5.11.0</id>'
+        '    <updated>2026-12-20T06:00:00Z</updated>'
+        '    <link rel="alternate" type="text/html" href="https://github.com/dissableq/QingYanToolbox/releases/tag/v5.11.0"/>'
+        '    <title>青雁批量工具箱 v5.11.0</title>'
+        '    <content type="html">&lt;ul&gt;&lt;li&gt;新增检查更新与自动选路&lt;/li&gt;&lt;li&gt;自动加粗滚动条&lt;/li&gt;&lt;/ul&gt;</content>'
+        '  </entry>'
+        '</feed>'
+    ).encode('utf-8')
+
+    def test_version_parsing_and_comparison(self):
+        from engine import update_ops
+
+        self.assertEqual(update_ops.parse_version('v5.10.0'), (5, 10, 0, 1))
+        self.assertEqual(update_ops.parse_version('5.11.0-rc1'), (5, 11, 0, 0))
+        self.assertTrue(update_ops.is_newer_version('v5.11.0', '5.10.0'))
+        self.assertTrue(update_ops.is_newer_version('5.11.0', '5.11.0-rc1'))
+        self.assertFalse(update_ops.is_newer_version('v5.10.0', '5.10.0'))
+        self.assertFalse(update_ops.is_newer_version('v5.9.9', '5.10.0'))
+
+    def test_atom_parser_sha256_and_xxe_rejection(self):
+        from engine import update_ops
+
+        info = update_ops.parse_releases_atom(self.SAMPLE_ATOM)
+        self.assertEqual(info['tag'], 'v5.11.0')
+        self.assertEqual(info['version'], '5.11.0')
+        self.assertIn('新增检查更新与自动选路', info['notes_text'])
+        self.assertNotIn('<li>', info['notes_text'])
+
+        xxe = b'<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed><entry><title>&xxe;</title></entry></feed>'
+        with self.assertRaises(ValueError):
+            update_ops.parse_releases_atom(xxe)
+
+        sha_txt = (
+            'a' * 64 + '  QingYanToolbox-5.11.0-setup.exe\n'
+            + 'B' * 64 + ' *QingYanToolbox-5.11.0-windows-x64.zip\n'
+        )
+        m = update_ops.parse_sha256sums(sha_txt)
+        self.assertEqual(m['QingYanToolbox-5.11.0-setup.exe'], 'a' * 64)
+        self.assertEqual(m['QingYanToolbox-5.11.0-windows-x64.zip'], 'b' * 64)
+
+    def test_classify_custom_proxy_and_store_roundtrip(self):
+        from engine import store, update_ops
+
+        self.assertEqual(
+            update_ops.classify_custom_proxy('http://127.0.0.1:7890'),
+            ('http_proxy', 'http://127.0.0.1:7890'),
+        )
+        self.assertEqual(
+            update_ops.classify_custom_proxy('https://gh-proxy.com'),
+            ('mirror_prefix', 'https://gh-proxy.com/'),
+        )
+        self.assertEqual(
+            update_ops.classify_custom_proxy('https://127.0.0.1:8443'),
+            ('http_proxy', 'https://127.0.0.1:8443'),
+        )
+        with self.assertRaises(ValueError):
+            update_ops.classify_custom_proxy('file:///C:/Windows')
+        with self.assertRaises(ValueError):
+            update_ops.classify_custom_proxy('')
+
+        with tempfile.TemporaryDirectory() as td:
+            ps = store.ParamStore(os.path.join(td, 'params.json'))
+            self.assertEqual(ps.load_update_config(), {'mode': 'auto', 'custom_proxy': ''})
+            ps.save_update_config({'mode': 'proxy', 'custom_proxy': 'https://gh-proxy.com/'})
+            self.assertEqual(
+                ps.load_update_config(),
+                {'mode': 'proxy', 'custom_proxy': 'https://gh-proxy.com/'},
+            )
+
+    def test_check_for_updates_auto_route_selection(self):
+        import time
+        import urllib.error
+        from unittest import mock
+        from engine import update_ops
+
+        sha_bytes = ('c' * 64 + '  QingYanToolbox-5.11.0-setup.exe\n').encode('utf-8')
+
+        # 1) Direct succeeds quickly -> must choose direct
+        def fake_direct_ok(url, route, timeout=5.5, max_bytes=512 * 1024):
+            if url.endswith('SHA256SUMS.txt'):
+                return sha_bytes, 'text/plain'
+            if route['kind'] == 'direct':
+                time.sleep(0.01)
+                return self.SAMPLE_ATOM, 'application/atom+xml'
+            time.sleep(0.05)
+            return self.SAMPLE_ATOM, 'application/atom+xml'
+
+        with mock.patch('engine.update_ops._detect_system_proxy', return_value=''), \
+             mock.patch('engine.update_ops._http_get_bytes', side_effect=fake_direct_ok):
+            res = update_ops.check_for_updates('5.10.0', mode='auto')
+        self.assertTrue(res['has_update'])
+        self.assertEqual(res['latest_version'], '5.11.0')
+        self.assertEqual(res['route']['kind'], 'direct')
+        self.assertEqual(res['assets']['setup']['sha256'], 'c' * 64)
+
+        # 2) Direct blocked -> automatically selects built-in domestic public proxy
+        def fake_direct_fail(url, route, timeout=5.5, max_bytes=512 * 1024):
+            if url.endswith('SHA256SUMS.txt'):
+                return sha_bytes, 'text/plain'
+            if route['kind'] == 'direct':
+                raise urllib.error.URLError('connection reset')
+            return self.SAMPLE_ATOM, 'application/atom+xml'
+
+        with mock.patch('engine.update_ops._detect_system_proxy', return_value=''), \
+             mock.patch('engine.update_ops._http_get_bytes', side_effect=fake_direct_fail):
+            res2 = update_ops.check_for_updates('5.10.0', mode='auto')
+        self.assertEqual(res2['route']['kind'], 'mirror')
+        self.assertIn('国内公益加速', res2['route']['label'])
+
+        # 3) Direct much slower than domestic proxy -> switches to domestic proxy
+        def fake_direct_slow(url, route, timeout=5.5, max_bytes=512 * 1024):
+            if url.endswith('SHA256SUMS.txt'):
+                return sha_bytes, 'text/plain'
+            if route['kind'] == 'direct':
+                time.sleep(1.2)
+                return self.SAMPLE_ATOM, 'application/atom+xml'
+            time.sleep(0.02)
+            return self.SAMPLE_ATOM, 'application/atom+xml'
+
+        with mock.patch('engine.update_ops._detect_system_proxy', return_value=''), \
+             mock.patch('engine.update_ops._http_get_bytes', side_effect=fake_direct_slow):
+            res3 = update_ops.check_for_updates('5.10.0', mode='auto')
+        self.assertEqual(res3['route']['kind'], 'mirror')
+
+        # 4) Custom mode without address raises ValueError
+        with self.assertRaises(ValueError):
+            update_ops.check_for_updates('5.10.0', mode='custom', custom_proxy='')
+
+    def test_download_release_asset_fallback_and_sha256_verification(self):
+        import hashlib
+        import io
+        from unittest import mock
+        from engine import update_ops
+
+        payload = b'MZ-fake-installer-binary-data-123456'
+        good_sha = hashlib.sha256(payload).hexdigest()
+
+        class FakeResp(io.BytesIO):
+            def __init__(self, data: bytes, ctype: str):
+                super().__init__(data)
+                self.headers = {'Content-Type': ctype, 'Content-Length': str(len(data))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        class FakeOpener:
+            def __init__(self, data: bytes, ctype: str):
+                self._data = data
+                self._ctype = ctype
+
+            def open(self, req, timeout=25.0):
+                return FakeResp(self._data, self._ctype)
+
+        r_bad = {'id': 'm1', 'label': 'bad-mirror', 'kind': 'mirror', 'prefix': 'https://bad.example/', 'use_system_proxy': False}
+        r_good = {'id': 'm2', 'label': 'good-mirror', 'kind': 'mirror', 'prefix': 'https://good.example/', 'use_system_proxy': False}
+
+        def fake_builder(route):
+            if route['id'] == 'm1':
+                return FakeOpener(b'<html>error</html>', 'text/html; charset=utf-8')
+            return FakeOpener(payload, 'application/octet-stream')
+
+        with tempfile.TemporaryDirectory() as td:
+            dest = os.path.join(td, 'setup.exe')
+            with mock.patch('engine.update_ops._build_opener', side_effect=fake_builder):
+                res = update_ops.download_release_asset(
+                    'https://github.com/dissableq/QingYanToolbox/releases/download/v5.11.0/setup.exe',
+                    dest,
+                    r_bad,
+                    fallback_routes=[r_good],
+                    expected_sha256=good_sha,
+                )
+            self.assertTrue(res['verified'])
+            self.assertEqual(res['route_label'], 'good-mirror')
+            self.assertEqual(Path(dest).read_bytes(), payload)
+
+            # SHA-256 mismatch must fail and clean up .part file
+            bad_dest = os.path.join(td, 'bad.exe')
+            with mock.patch('engine.update_ops._build_opener', return_value=FakeOpener(payload, 'application/octet-stream')):
+                with self.assertRaises(RuntimeError):
+                    update_ops.download_release_asset(
+                        'https://github.com/dissableq/QingYanToolbox/releases/download/v5.11.0/setup.exe',
+                        bad_dest,
+                        r_good,
+                        expected_sha256='0' * 64,
+                    )
+            self.assertFalse(os.path.exists(bad_dest))
+            self.assertFalse(os.path.exists(bad_dest + '.qingyan_dl.part'))
+
+    def test_update_dialog_and_entry_points_offline(self):
+        try:
+            os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+            from PySide6.QtWidgets import QApplication
+            from app.command_palette import CommandPaletteDialog
+            from app.main import MainWindow
+            from app.update_dialog import UpdateDialog
+        except ImportError:
+            self.skipTest('PySide6 unavailable')
+
+        app = QApplication.instance() or QApplication([])
+        win = MainWindow()
+        try:
+            self.assertTrue(hasattr(win, 'update_button'))
+            self.assertFalse(win.update_button.icon().isNull())
+
+            about = win.pages[win.page_index_by_title['关于']]
+            settings = win.pages[win.page_index_by_title['全局设置']]
+            self.assertTrue(hasattr(about, 'check_update_btn'))
+            self.assertTrue(hasattr(settings, 'check_update_btn'))
+
+            pal = CommandPaletteDialog(win)
+            try:
+                pal.search_edit.setText('更新')
+                app.processEvents()
+                self.assertGreater(pal.listw.count(), 0)
+            finally:
+                pal.close()
+
+            dlg = UpdateDialog(win, auto_check=False)
+            try:
+                dlg._apply_check_result({
+                    'current_version': '5.10.0',
+                    'latest_version': '5.11.0',
+                    'tag': 'v5.11.0',
+                    'has_update': True,
+                    'published_at': '2026-12-20T06:00:00Z',
+                    'release_url': 'https://github.com/dissableq/QingYanToolbox/releases/tag/v5.11.0',
+                    'notes_text': '测试版本说明',
+                    'route': {'id': 'mirror:gh-proxy.com', 'label': '国内公益加速 gh-proxy.com', 'kind': 'mirror', 'latency_ms': 320},
+                    'fallback_routes': [],
+                    'assets': {
+                        'setup': {'filename': 'QingYanToolbox-5.11.0-setup.exe', 'official_url': 'https://github.com/x/setup.exe', 'sha256': ''},
+                        'portable': {'filename': 'QingYanToolbox-5.11.0-windows-x64.zip', 'official_url': 'https://github.com/x/p.zip', 'sha256': ''},
+                    },
+                    'attempts': [{'label': '国内公益加速 gh-proxy.com', 'ok': True, 'latency_ms': 320, 'error': ''}],
+                    'mode': 'auto',
+                })
+                self.assertIn('5.11.0', dlg.status_title.text())
+                self.assertIn('gh-proxy.com', dlg.route_lbl.text())
+                self.assertTrue(dlg.dl_setup_btn.isEnabled())
+                self.assertTrue(dlg.dl_portable_btn.isEnabled())
+            finally:
+                dlg.close()
+        finally:
+            win.close()
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

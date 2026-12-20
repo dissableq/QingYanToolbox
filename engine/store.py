@@ -515,6 +515,31 @@ class ParamStore:
                 tpls.pop(name, None)
                 self._save_all(data)
 
+    # ------------------------------------------------------- v5.10: update config
+    def load_update_config(self) -> dict:
+        valid_modes = ('auto', 'direct', 'proxy', 'custom')
+        out = {'mode': 'auto', 'custom_proxy': ''}
+        cfg = self._load_all().get('update_config')
+        if isinstance(cfg, dict):
+            mode = str(cfg.get('mode') or 'auto').strip().lower()
+            if mode in valid_modes:
+                out['mode'] = mode
+            out['custom_proxy'] = str(cfg.get('custom_proxy') or '').strip()
+        return out
+
+    def save_update_config(self, cfg: dict) -> None:
+        valid_modes = ('auto', 'direct', 'proxy', 'custom')
+        raw_mode = str((cfg or {}).get('mode') or 'auto').strip().lower()
+        mode = raw_mode if raw_mode in valid_modes else 'auto'
+        custom_proxy = str((cfg or {}).get('custom_proxy') or '').strip()
+        with _STORE_LOCK:
+            data = self._load_all()
+            data['update_config'] = {
+                'mode': mode,
+                'custom_proxy': custom_proxy,
+            }
+            self._save_all(data)
+
     # ------------------------------------------------------- v5.4: workers
     @staticmethod
     def default_max_workers() -> int:

@@ -141,6 +141,26 @@ class SettingsPage(QWidget):
         self.context_menu_cb.toggled.connect(self._toggle_context_menu)
         form.addRow('右键菜单集成', self.context_menu_cb)
 
+        upd_row = QWidget(appear_box)
+        upd_l = QHBoxLayout(upd_row)
+        upd_l.setContentsMargins(0, 0, 0, 0)
+        upd_l.setSpacing(10)
+        cur_ver = getattr(self.main, 'APP_VERSION', '5.10.0')
+        upd_ver_lbl = QLabel(f'当前版本 v{cur_ver}（默认零联网，手动按需检查）')
+        upd_ver_lbl.setProperty('role', 'muted')
+        self.check_update_btn = QPushButton('检查更新（自动选路）', upd_row)
+        self.check_update_btn.setObjectName('settingsCheckUpdateBtn')
+        self.check_update_btn.setIcon(icons.get_icon('refresh', 14, self.main.theme.INK))
+        self.check_update_btn.setCursor(Qt.PointingHandCursor)
+        self.check_update_btn.setToolTip('自动检测网络环境，智能选择直连 GitHub 或国内公益加速代理')
+        self.check_update_btn.clicked.connect(
+            lambda: self.main.check_updates() if hasattr(self.main, 'check_updates') else None
+        )
+        upd_l.addWidget(upd_ver_lbl)
+        upd_l.addWidget(self.check_update_btn)
+        upd_l.addStretch(1)
+        form.addRow('软件更新', upd_row)
+
         appear_v.addLayout(form)
         v.addWidget(appear_box)
         self._style_swatches()
@@ -244,6 +264,8 @@ class SettingsPage(QWidget):
             btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
         if getattr(self, '_refresh_presets_btn', None) is not None:
             self._refresh_presets_btn.setIcon(icons.get_icon('refresh', 14, th.INK))
+        if hasattr(self, 'check_update_btn'):
+            self.check_update_btn.setIcon(icons.get_icon('refresh', 14, th.INK))
 
     def sync_theme_controls(self):
         th = self.main.theme
