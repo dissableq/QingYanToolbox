@@ -145,7 +145,7 @@ class SettingsPage(QWidget):
         upd_l = QHBoxLayout(upd_row)
         upd_l.setContentsMargins(0, 0, 0, 0)
         upd_l.setSpacing(10)
-        cur_ver = getattr(self.main, 'APP_VERSION', '5.10.0')
+        cur_ver = getattr(self.main, 'APP_VERSION', '5.11.0')
         upd_ver_lbl = QLabel(f'当前版本 v{cur_ver}（默认零联网，手动按需检查）')
         upd_ver_lbl.setProperty('role', 'muted')
         self.check_update_btn = QPushButton('检查更新（自动选路）', upd_row)

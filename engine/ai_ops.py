@@ -41,7 +41,7 @@ AI_PRESETS = (
 )
 
 IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
-_USER_AGENT = 'QingYanToolbox/5.10 (OpenAI-Compatible Client)'
+_USER_AGENT = 'QingYanToolbox/5.11 (OpenAI-Compatible Client)'
 _FIXED_TEMP_MODEL_RE = re.compile(r'^(?:o1|o3|o4)(?:$|-)', re.I)
 
 

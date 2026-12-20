@@ -40,7 +40,7 @@ BUILTIN_GITHUB_PROXIES = (
 )
 
 UPDATE_MODES = ('auto', 'direct', 'proxy', 'custom')
-_USER_AGENT = 'QingYanToolbox/5.10 (Update Checker)'
+_USER_AGENT = 'QingYanToolbox/5.11 (Update Checker)'
 _ATOM_NS = '{http://www.w3.org/2005/Atom}'
 _VERSION_RE = re.compile(
     r'^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-._]?([a-zA-Z0-9]+))?\s*$'

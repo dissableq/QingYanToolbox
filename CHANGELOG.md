@@ -1,5 +1,19 @@
 # 更新记录
 
+## 5.11.0 — 2026-12-20
+
+- **Windows 11 风格自动加粗全局滚动条（`app/fluent_scrollbar.py`、`app/design.py`）**：保持 `14px` 透明热区（零抖动），平时贴边绘制 `3px` 纤细圆角滑块、轨道透明；悬停约 `130ms` 平滑加粗至 `8px` 并淡入圆角轨道，拖拽切换主题强调色且锁定不缩回，移出平滑回细，全面兼容深浅主题与离屏测试。
+- **按需「检查更新」与智能网络选路（`engine/update_ops.py`、`app/update_dialog.py`、`engine/store.py`）**：
+  - 严格保持启动与日常使用零联网，仅在用户主动点击「检查更新」时请求公开 Release；
+  - 默认「自动选择」并发探测 GitHub 直连/系统代理与内置国内公益加速节点（`gh-proxy.com`、`gh-proxy.org`、`gh.llkk.cc`、`hk.gh-proxy.com`、`edgeone.gh-proxy.com`、`v6.gh-proxy.com`），支持自定义正向代理/镜像前缀、多节点回退取消下载与 `SHA256SUMS.txt` 校验；接入顶栏、「关于」页、「全局设置」页与 `Ctrl+K` 命令面板。
+- **扩展办公工具中心与 7 大离线引擎（`app/advanced_tools_dialog.py`、`engine/`）**：
+  - 新增后台异步线程防卡顿、拖放输入、底栏进度条与「打开输出目录」，集成 `Excel 对账/合并`（`reconcile_ops.py`）、`证照/票据拼版`（`imposition_ops.py`）、`发票台账/重命名`（`invoice_ops.py`）、`印章/扫描增强`（`stamp_ops.py`，先去红章再去阴影漂白 + EXIF 旋正 + 原子写盘）、`自动监控目录`（`watch_folder.py`，Qt `Signal` 跨线程安全）、`批量模板套打`（`mail_merge_ops.py`，保格式跨 run 替换正文/嵌套表/页眉页脚并转义 Windows 保留名）、`压缩包/PDF书签`（`archive_ops.py`，GB18030/UTF-8 安全解压防符号链接与 Zip Slip + 带一级书签 PDF 合并）；
+  - 同步接入 `Ctrl+K` 命令面板、`MergePage`（补齐拖放、清空列表、打开输出位置与 PDF 自动书签选项）、`engine/ops.py` UTF-8 标志位判定及 AI 沙箱白名单。
+- **AI 智能工作台与稳定性加固（`engine/web_ai_bridge.py`、`app/web_ai_dialog.py`、`app/pages/ai_page.py`、`engine/ai_ops.py`、`engine/store.py`、`engine/ocr_ops.py`、`engine/backups.py`）**：
+  - 新增 7 大国内网页 AI 免 Key 反代桥接、模型列表拉取、自定义需求模板增删预览弹窗、执行报告导出与 `Ctrl+Enter` 快捷执行；
+  - 加强存储并发锁与 Windows `PermissionError` 退避重试、OCR 线程安全与 EXIF 旋正、`o1/o3/o4` 推理模型参数保护及 `Retry-After` 退避。
+- **验证覆盖**：新增 `test_maintainability_hardening.py`（19 项）与 `test_v511_features.py`（20 项）并纳入 CI 与 `verify.py` 默认测试集。
+
 ## 5.10.0 — 2026-12-17
 
 - **扫描件 PDF/图片高精度转 Excel 与版面还原 Word（方案 A + B，操作总数扩展至 198 项）**：
