@@ -7,7 +7,7 @@ import shutil
 import zipfile
 from typing import List
 
-from engine.safety import atomic_save
+from engine.safety import atomic_save, is_zip_symlink, safe_extract_member_path
 
 
 def _decode_zip_name(info: zipfile.ZipInfo) -> str:
@@ -28,20 +28,18 @@ def extract_zip_utf8(zip_path: str, out_dir: str) -> list[str]:
     if not os.path.isfile(zip_path):
         raise FileNotFoundError(f'压缩包不存在：{zip_path}')
     dest_root = os.path.abspath(out_dir)
-    dest_norm = os.path.normcase(dest_root)
     os.makedirs(dest_root, exist_ok=True)
     extracted: list[str] = []
 
     with zipfile.ZipFile(zip_path, 'r') as zf:
         for info in zf.infolist():
-            name = _decode_zip_name(info).replace('\\', '/').lstrip('/')
-            if not name or name.endswith('/'):
+            if is_zip_symlink(info):
                 continue
-            target = os.path.abspath(os.path.join(dest_root, name))
-            target_norm = os.path.normcase(target)
+            name = _decode_zip_name(info).replace('\\', '/').lstrip('/')
+            if not name or info.is_dir() or name.endswith('/'):
+                continue
             try:
-                if os.path.commonpath([dest_norm, target_norm]) != dest_norm or target_norm == dest_norm:
-                    continue
+                target = safe_extract_member_path(dest_root, name)
             except ValueError:
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)

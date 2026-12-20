@@ -245,5 +245,236 @@ class TestMailMergeAndArchive(unittest.TestCase):
             self.assertEqual(escaped_files, [])
             self.assertFalse(os.path.exists(os.path.join(td, 'escape.txt')))
 
+    def test_mail_merge_preserves_formatting_headers_nested_tables_and_reserved_names(self):
+        import docx
+        import openpyxl
+
+        with tempfile.TemporaryDirectory() as td:
+            tpl = os.path.join(td, 'tpl.docx')
+            d = docx.Document()
+            p = d.add_paragraph()
+            r1 = p.add_run('客户：')
+            r1.bold = True
+            r2 = p.add_run('{{姓名}}')
+            r2.italic = True
+            r3 = p.add_run('（VIP）')
+            r3.bold = True
+            d.sections[0].header.paragraphs[0].text = '抬头-{{部门}}'
+            outer = d.add_table(rows=1, cols=1)
+            nested = outer.cell(0, 0).add_table(rows=1, cols=1)
+            nested.cell(0, 0).text = '嵌套-{{部门}}'
+            d.save(tpl)
+
+            xlsx = os.path.join(td, 'rows.xlsx')
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.append(['姓名', '部门'])
+            ws.append(['CON', '技术部'])
+            wb.save(xlsx)
+
+            out_dir = os.path.join(td, 'out')
+            results, outputs = mail_merge_ops.batch_mail_merge_docx(tpl, xlsx, out_dir, filename_col='姓名')
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, 'ok')
+            self.assertEqual(len(outputs), 1)
+            # Windows 保留名 CON 必须被安全前缀转义
+            self.assertEqual(os.path.basename(outputs[0]), 'tpl__CON.docx')
+
+            out_doc = docx.Document(outputs[0])
+            self.assertEqual(out_doc.paragraphs[0].text, '客户：CON（VIP）')
+            runs = out_doc.paragraphs[0].runs
+            self.assertTrue(runs[0].bold)
+            self.assertTrue(runs[1].italic)
+            self.assertTrue(runs[2].bold)
+            self.assertEqual(out_doc.sections[0].header.paragraphs[0].text, '抬头-技术部')
+            self.assertEqual(out_doc.tables[0].cell(0, 0).tables[0].cell(0, 0).text, '嵌套-技术部')
+
+    def test_archive_symlink_guard_and_pdf_merge_bookmarks(self):
+        import zipfile
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as td:
+            zpath = os.path.join(td, 'sym.zip')
+            with zipfile.ZipFile(zpath, 'w') as zf:
+                zi = zipfile.ZipInfo('evil_link')
+                zi.external_attr = 0o120777 << 16
+                zf.writestr(zi, b'/etc/passwd')
+                zf.writestr('safe.txt', b'ok')
+            out_dir = os.path.join(td, 'ext')
+            files = archive_ops.extract_zip_utf8(zpath, out_dir)
+            self.assertEqual([os.path.basename(p) for p in files], ['safe.txt'])
+            self.assertFalse(os.path.exists(os.path.join(out_dir, 'evil_link')))
+
+            p1 = os.path.join(td, '第一章.pdf')
+            p2 = os.path.join(td, '第二章.pdf')
+            for p, pages in ((p1, 1), (p2, 2)):
+                doc = pymupdf.open()
+                for _ in range(pages):
+                    doc.new_page()
+                doc.save(p)
+                doc.close()
+            merged = os.path.join(td, 'merged.pdf')
+            out_p, total = archive_ops.pdf_merge_with_bookmarks([p1, p2], merged)
+            self.assertEqual(total, 3)
+            self.assertTrue(os.path.isfile(out_p))
+            with pymupdf.open(out_p) as mdoc:
+                toc = mdoc.get_toc()
+                self.assertEqual(toc, [[1, '第一章', 1], [1, '第二章', 2]])
+
+    def test_process_zip_utf8_and_gb18030_names(self):
+        import zipfile
+        from engine import ops
+
+        with tempfile.TemporaryDirectory() as td:
+            z_utf8 = os.path.join(td, 'utf8.zip')
+            with zipfile.ZipFile(z_utf8, 'w') as zf:
+                zf.writestr('中文目录/文档.txt', '内容'.encode('utf-8'))
+            r1 = ops.process_zip(z_utf8, {'out_dir': os.path.join(td, 'o1')})
+            self.assertEqual(r1.status, 'ok')
+            self.assertTrue(os.path.isfile(os.path.join(td, 'o1', '中文目录', '文档.txt')))
+
+            z_gbk = os.path.join(td, 'gbk.zip')
+            gb_bytes = '中文旧包/测试.txt'.encode('gb18030')
+            placeholder = b'a' * (len(gb_bytes) - 4) + b'.txt'
+            with zipfile.ZipFile(z_gbk, 'w') as zf:
+                zf.writestr(placeholder.decode('ascii'), b'gbk-ok')
+            raw = Path(z_gbk).read_bytes().replace(placeholder, gb_bytes)
+            Path(z_gbk).write_bytes(raw)
+            r2 = ops.process_zip(z_gbk, {'out_dir': os.path.join(td, 'o2')})
+            self.assertEqual(r2.status, 'ok')
+            self.assertTrue(os.path.isfile(os.path.join(td, 'o2', '中文旧包', '测试.txt')))
+
+    def test_ai_sandbox_allows_new_offline_engines(self):
+        from engine import ai_sandbox
+
+        for mod in (
+            'engine.reconcile_ops',
+            'engine.imposition_ops',
+            'engine.invoice_ops',
+            'engine.mail_merge_ops',
+            'engine.stamp_ops',
+            'engine.archive_ops',
+        ):
+            ai_sandbox.validate_script_ast(f'import {mod}\n')
+
+
+class TestFluentScrollbarsAndUiIntegration(unittest.TestCase):
+    def test_fluent_scrollbar_hover_press_and_paint(self):
+        try:
+            os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+            from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
+            from PySide6.QtGui import QEnterEvent, QMouseEvent
+            from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+            from app.fluent_scrollbar import install_fluent_scrollbars
+            from app.theme import Theme
+        except ImportError:
+            self.skipTest('PySide6 unavailable')
+
+        app = QApplication.instance() or QApplication([])
+        flt = install_fluent_scrollbars(app, Theme('light', '#0F6B6B', 1.0))
+
+        area = QScrollArea()
+        area.resize(220, 160)
+        lbl = QLabel('x' * 300 + '\n' * 40)
+        lbl.setFixedSize(900, 1200)
+        area.setWidget(lbl)
+        area.show()
+        app.processEvents()
+
+        try:
+            for sb in (area.verticalScrollBar(), area.horizontalScrollBar()):
+                self.assertGreater(sb.maximum(), sb.minimum())
+                st = flt._state_for(sb)
+                self.assertEqual(st.expand, 0.0)
+                pm_idle = sb.grab()
+                self.assertFalse(pm_idle.isNull())
+
+                enter = QEnterEvent(QPointF(6, 6), QPointF(6, 6), QPointF(6, 6))
+                app.sendEvent(sb, enter)
+                app.processEvents()
+                self.assertEqual(st.expand, 1.0)
+                pm_hover = sb.grab()
+                self.assertFalse(pm_hover.isNull())
+
+                press = QMouseEvent(
+                    QEvent.MouseButtonPress, QPointF(6, 6), QPointF(6, 6),
+                    Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+                )
+                app.sendEvent(sb, press)
+                app.sendEvent(sb, QEvent(QEvent.Leave))
+                app.processEvents()
+                self.assertEqual(st.expand, 1.0)
+
+                release = QMouseEvent(
+                    QEvent.MouseButtonRelease, QPointF(6, 6), QPointF(6, 6),
+                    Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+                )
+                app.sendEvent(sb, release)
+                app.processEvents()
+                self.assertEqual(st.expand, 0.0)
+        finally:
+            area.close()
+
+    def test_ui_wiring_advanced_dialog_merge_page_and_palette(self):
+        try:
+            os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+            from PySide6.QtCore import QEventLoop, QTimer
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            from unittest import mock
+            from app.advanced_tools_dialog import AdvancedToolsDialog, _DropLineEdit
+            from app.command_palette import CommandPaletteDialog
+            from app.main import MainWindow
+        except ImportError:
+            self.skipTest('PySide6 unavailable')
+
+        app = QApplication.instance() or QApplication([])
+        win = MainWindow()
+        try:
+            self.assertFalse(win.advanced_tools_button.icon().isNull())
+
+            merge_page = win.pages[win.page_index_by_title['合并与拆分']]
+            self.assertTrue(merge_page.acceptDrops())
+            self.assertTrue(hasattr(merge_page, 'pdf_bookmarks_cb'))
+            self.assertTrue(hasattr(merge_page, 'open_out_btn'))
+            merge_page.listw.addItem('dummy.pdf')
+            merge_page.clear_list()
+            self.assertEqual(merge_page.listw.count(), 0)
+
+            pal = CommandPaletteDialog(win)
+            try:
+                for kw in ('对账', '发票'):
+                    pal.search_edit.setText(kw)
+                    app.processEvents()
+                    self.assertGreater(pal.listw.count(), 0, f'CommandPalette missing results for {kw}')
+            finally:
+                pal.close()
+
+            dlg = AdvancedToolsDialog(win)
+            try:
+                self.assertEqual(dlg.tabs.count(), 7)
+                self.assertIsInstance(dlg.rec_left, _DropLineEdit)
+                with tempfile.TemporaryDirectory() as td:
+                    out_file = os.path.join(td, 'ok.txt')
+                    Path(out_file).write_text('ok', encoding='utf-8')
+                    done_flag = {'ok': False}
+                    loop = QEventLoop()
+
+                    def _ok(path):
+                        dlg._remember_output(path)
+                        done_flag['ok'] = True
+                        loop.quit()
+
+                    with mock.patch.object(QMessageBox, 'warning'):
+                        dlg._run_async('测试中…', lambda: out_file, _ok, '测试失败')
+                        QTimer.singleShot(5000, loop.quit)
+                        loop.exec()
+                    self.assertTrue(done_flag['ok'])
+                    self.assertEqual(dlg._last_out_dir, td)
+                    self.assertFalse(dlg.open_out_btn.isHidden())
+            finally:
+                dlg.close()
+        finally:
+            win.close()
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -8,40 +8,55 @@ from typing import Callable, Optional
 
 from engine.core import FileResult
 from engine.office_ops import _uniq_path
-from engine.safety import atomic_save
+from engine.safety import atomic_save, replace_text_nodes, validate_filename
 
+_W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 _PLACEHOLDER_RE = re.compile(r'\{\{\s*([^{}]+?)\s*\}\}')
 
 
-def _replace_in_paragraph(para, mapping: dict[str, str]) -> int:
-    text = para.text or ''
-    if '{{' not in text:
+def _replace_in_paragraph_el(p_el, mapping: dict[str, str]) -> int:
+    # 仅收集当前段落直属的 <w:t> 节点，避免误扫内嵌文本框中的子段落
+    nodes = [
+        node for node in p_el.iter(f'{{{_W_NS}}}t')
+        if next((a for a in node.iterancestors() if a.tag == f'{{{_W_NS}}}p'), None) is p_el
+    ]
+    if not nodes:
         return 0
-    hits = 0
+    full = ''.join(n.text or '' for n in nodes)
+    if '{{' not in full:
+        return 0
 
-    def _sub(m):
-        nonlocal hits
+    targets: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for m in _PLACEHOLDER_RE.finditer(full):
+        raw_match = m.group(0)
         key = m.group(1).strip()
-        if key in mapping:
-            hits += 1
-            return mapping[key]
-        return m.group(0)
+        if key in mapping and raw_match not in seen:
+            seen.add(raw_match)
+            targets.append((raw_match, mapping[key]))
 
-    new_text = _PLACEHOLDER_RE.sub(_sub, text)
-    if hits == 0 or new_text == text:
-        return 0
-    if para.runs:
-        para.runs[0].text = new_text
-        for r in para.runs[1:]:
-            r.text = ''
-    else:
-        para.text = new_text
+    hits = 0
+    for raw_match, val in targets:
+        hits += replace_text_nodes(nodes, raw_match, val, regex=False)
     return hits
+
+
+def _replace_in_paragraph(para, mapping: dict[str, str]) -> int:
+    return _replace_in_paragraph_el(para._p, mapping)
 
 
 def _safe_name(raw: str, fallback: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', (raw or '').strip()).strip(' .')
-    return cleaned[:40] or fallback
+    cand = cleaned[:40] or fallback
+    try:
+        validate_filename(cand + '.docx')
+    except ValueError:
+        cand = '_' + cand
+        try:
+            validate_filename(cand + '.docx')
+        except ValueError:
+            return fallback
+    return cand
 
 
 def batch_mail_merge_docx(
@@ -99,13 +114,24 @@ def batch_mail_merge_docx(
         try:
             d = docx.Document(template_docx)
             replaced = 0
-            for p in d.paragraphs:
-                replaced += _replace_in_paragraph(p, mapping)
-            for tbl in d.tables:
-                for tr in tbl.rows:
-                    for cell in tr.cells:
-                        for p in cell.paragraphs:
-                            replaced += _replace_in_paragraph(p, mapping)
+            # 遍历所有去重后的 XML 故事部分：正文、表格/嵌套表格、文本框及全部页眉页脚
+            seen_stories = set()
+            story_parts = [d.element]
+            for sec in d.sections:
+                story_parts.extend((
+                    sec.header._element,
+                    sec.footer._element,
+                    sec.first_page_header._element,
+                    sec.first_page_footer._element,
+                    sec.even_page_header._element,
+                    sec.even_page_footer._element,
+                ))
+            for part_story in story_parts:
+                if part_story in seen_stories:
+                    continue
+                seen_stories.add(part_story)
+                for p_el in part_story.iter(f'{{{_W_NS}}}p'):
+                    replaced += _replace_in_paragraph_el(p_el, mapping)
             atomic_save(d.save, out_path)
             outputs.append(out_path)
             results.append(FileResult(excel_path, 'ok', f'第 {idx} 行生成完成（替换 {replaced} 处占位符）', out_path))

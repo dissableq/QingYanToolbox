@@ -1363,10 +1363,17 @@ def process_zip(path: str, options: dict) -> FileResult:
                 if is_zip_symlink(info):
                     raise ValueError('压缩包不支持包含符号链接: ' + str(info.filename))
                 name = info.filename
-                try:
-                    fixed = name.encode('cp437').decode('gbk')
-                except Exception:
+                if info.flag_bits & 0x800:
                     fixed = name
+                else:
+                    raw = name.encode('cp437', errors='replace')
+                    fixed = name
+                    for enc in ('gb18030', 'utf-8', 'cp437'):
+                        try:
+                            fixed = raw.decode(enc)
+                            break
+                        except UnicodeDecodeError:
+                            continue
                 stripped = fixed.rstrip('/\\')
                 if stripped in ('', '.'):
                     continue

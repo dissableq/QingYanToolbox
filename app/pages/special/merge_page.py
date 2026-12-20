@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QListWidget, QMessageBox,
                                QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
@@ -48,6 +48,8 @@ class MergePage(QWidget):
     def __init__(self, parent_main):
         super().__init__()
         self.main = parent_main
+        self._last_out_path = ''
+        self.setAcceptDrops(True)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 18, 24, 16)
         v.setSpacing(12)
@@ -76,6 +78,7 @@ class MergePage(QWidget):
         brow = WrapRow()
         for text, cb in (('添加文件', self.add_files),
                          ('移除选中', self.remove_sel),
+                         ('清空列表', self.clear_list),
                          ('上移', lambda: self.move(-1)),
                          ('下移', lambda: self.move(1))):
             b = QPushButton(text)
@@ -102,8 +105,13 @@ class MergePage(QWidget):
         self.chunk.setValue(1)
         self.chunk.setRange(1, 10000)
         form.addRow('每份页数(拆分)', self.chunk)
+        self.pdf_bookmarks_cb = QCheckBox('合并 PDF 时按原文件名自动生成一级书签目录', opt_card)
+        self.pdf_bookmarks_cb.setChecked(True)
+        form.addRow('PDF 目录书签', self.pdf_bookmarks_cb)
         ov.addLayout(form)
         v.addWidget(opt_card)
+        self.type_box.currentTextChanged.connect(self._sync_merge_options)
+        self._sync_merge_options(self.type_box.currentText())
 
         action_bar = QFrame()
         action_bar.setProperty('actionBar', True)
@@ -119,8 +127,13 @@ class MergePage(QWidget):
         self.status = QLabel('')
         self.status.setProperty('role', 'section')
         self.status.setWordWrap(True)
+        self.open_out_btn = QPushButton('打开输出位置')
+        self.open_out_btn.setCursor(Qt.PointingHandCursor)
+        self.open_out_btn.setVisible(False)
+        self.open_out_btn.clicked.connect(self._open_last_output)
         ab_l.addWidget(self.run)
         ab_l.addWidget(self.status, 1)
+        ab_l.addWidget(self.open_out_btn)
         v.addWidget(action_bar)
 
     def refresh_theme_icons(self):
@@ -146,6 +159,26 @@ class MergePage(QWidget):
                 n += 1
         if n:
             self.main.show_status(f'已从拖放加入 {n} 项')
+
+    def _sync_merge_options(self, kind: str):
+        is_pdf_merge = (kind == 'PDF 合并')
+        self.pdf_bookmarks_cb.setEnabled(is_pdf_merge)
+        self.pdf_bookmarks_cb.setVisible(is_pdf_merge)
+
+    def clear_list(self):
+        self.listw.clear()
+        self.status.setText('')
+        self._last_out_path = ''
+        if hasattr(self, 'open_out_btn'):
+            self.open_out_btn.setVisible(False)
+
+    def _open_last_output(self):
+        p = self._last_out_path
+        if not p:
+            return
+        target = p if os.path.isdir(p) else os.path.dirname(os.path.abspath(p))
+        if target and os.path.exists(target):
+            self.main.open_path(target)
 
     def remove_sel(self):
         for item in self.listw.selectedItems():
@@ -188,7 +221,9 @@ class MergePage(QWidget):
         if not out:
             return
         spec = TaskSpec('merge', self.title, [files[0]],
-                        {'files': files, 'type': kind, 'destination': out, 'chunk': self.chunk.value()})
+                        {'files': files, 'type': kind, 'destination': out,
+                         'chunk': self.chunk.value(),
+                         'pdf_bookmarks': self.pdf_bookmarks_cb.isChecked()})
         self.worker = BatchWorker(spec, merge_files, self.main.RECORDS_DIR, self.main.UNDO_MANIFEST)
         self.worker.progress.connect(self.main.on_progress)
         self.worker.finished_all.connect(self._merge_finished)
@@ -204,5 +239,13 @@ class MergePage(QWidget):
             r = results[0]
             self.status.setText(('完成 · ' if r.status == 'ok' else '未完成 · ') + r.detail +
                                 (' → ' + r.output if r.output else ''))
+            if r.status == 'ok' and r.output and os.path.exists(r.output):
+                self._last_out_path = r.output
+                self.open_out_btn.setVisible(True)
+            else:
+                self._last_out_path = ''
+                self.open_out_btn.setVisible(False)
         else:
             self.status.setText('任务已取消')
+            self._last_out_path = ''
+            self.open_out_btn.setVisible(False)

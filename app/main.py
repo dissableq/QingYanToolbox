@@ -475,10 +475,10 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def open_advanced_tools(self):
+    def open_advanced_tools(self, initial_tab: int = 0):
         from app.advanced_tools_dialog import AdvancedToolsDialog
         try:
-            AdvancedToolsDialog(self).exec()
+            AdvancedToolsDialog(self, initial_tab=initial_tab).exec()
         except Exception as exc:
             QMessageBox.warning(self, "扩展工具", str(exc))
 
@@ -512,6 +512,8 @@ class MainWindow(QMainWindow):
             self.header_search_btn.setIcon(icons.get_icon('search', 15, muted))
         if hasattr(self, 'backup_button'):
             self.backup_button.setIcon(icons.get_icon('backup', 15, muted))
+        if hasattr(self, 'advanced_tools_button'):
+            self.advanced_tools_button.setIcon(icons.get_icon('tools', 15, muted))
         if hasattr(self, 'theme_toggle_btn'):
             dark = self.theme.mode == 'dark'
             self.theme_toggle_btn.setIcon(

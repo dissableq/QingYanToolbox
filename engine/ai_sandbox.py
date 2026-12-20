@@ -38,6 +38,8 @@ ALLOWED_MODULES = frozenset({
     'engine.extra_ops', 'engine.ocr_ops', 'engine.office_ops',
     'engine.merge_ops', 'engine.ops', 'engine.convert_ops',
     'engine.safety', 'engine.ai_builders',
+    'engine.reconcile_ops', 'engine.imposition_ops', 'engine.invoice_ops',
+    'engine.mail_merge_ops', 'engine.stamp_ops', 'engine.archive_ops',
 })
 
 FORBIDDEN_NAMES = frozenset({

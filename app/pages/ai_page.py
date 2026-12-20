@@ -7,10 +7,10 @@ import re
 import threading
 
 from PySide6.QtCore import QEvent, Qt, QThread, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout,
-                               QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSplitter,
+                               QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -90,6 +90,7 @@ class AiWorkbenchPage(QWidget):
         self._session_history: list[dict] = []
         self._last_outputs: list[str] = []
         self._last_req = ''
+        self._active_web_dlg = None
         self.setAcceptDrops(True)
         self.setObjectName('aiWorkbenchPage')
 
@@ -643,11 +644,15 @@ class AiWorkbenchPage(QWidget):
         prompt_text = payload.get('prompt') or ''
         ev = payload['event']
         dlg = WebAiBridgeDialog(ch, prompt_text, parent=self)
-        if dlg.exec() == WebAiBridgeDialog.Accepted:
-            payload['reply'] = dlg.reply_text
-        else:
-            payload['cancelled'] = True
-        ev.set()
+        self._active_web_dlg = dlg
+        try:
+            if dlg.exec() == WebAiBridgeDialog.Accepted:
+                payload['reply'] = dlg.reply_text
+            else:
+                payload['cancelled'] = True
+        finally:
+            self._active_web_dlg = None
+            ev.set()
 
     def _make_client_fn(self, cfg: dict, cancel_fn):
         base_url = (cfg.get('base_url') or '').strip()
@@ -776,17 +781,92 @@ class AiWorkbenchPage(QWidget):
             self.main.show_status(f'已收藏需求模板「{name.strip()}」')
 
     def _pick_prompt_template(self):
-        tpls = ParamStore().load_ai_templates()
+        store = ParamStore()
+        tpls = store.load_ai_templates()
         if not tpls:
             QMessageBox.information(self, '我的模板', '还没有收藏过自定义需求模板，输入需求后点击「收藏当前需求」即可保存。')
             return
-        names = list(tpls.keys())
-        chosen, ok = QInputDialog.getItem(self, '我的需求模板', '选择要填入的需求模板：', names, 0, False)
-        if ok and chosen in tpls:
-            item = tpls[chosen]
-            prompt = item.get('prompt', '') if isinstance(item, dict) else str(item)
-            if prompt:
-                self._apply_example(prompt)
+        dlg = QDialog(self)
+        dlg.setWindowTitle('我的需求模板')
+        dlg.resize(600, 400)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        split = QSplitter(Qt.Horizontal)
+        lst = QListWidget()
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setPlaceholderText('选择左侧模板以预览内容…')
+        split.addWidget(lst)
+        split.addWidget(preview)
+        split.setSizes([210, 360])
+        lay.addWidget(split, 1)
+
+        def _prompt_of(name: str) -> str:
+            item = tpls.get(name)
+            return item.get('prompt', '') if isinstance(item, dict) else str(item or '')
+
+        def _reload(select_name: str = ''):
+            lst.clear()
+            for n in tpls.keys():
+                lst.addItem(n)
+            if lst.count() == 0:
+                preview.clear()
+                return
+            target = 0
+            if select_name:
+                matches = lst.findItems(select_name, Qt.MatchExactly)
+                if matches:
+                    target = lst.row(matches[0])
+            lst.setCurrentRow(target)
+
+        def _sync_preview():
+            it = lst.currentItem()
+            preview.setPlainText(_prompt_of(it.text()) if it is not None else '')
+
+        lst.currentItemChanged.connect(lambda *_: _sync_preview())
+        _reload()
+
+        brow = QHBoxLayout()
+        del_btn = QPushButton('删除选中')
+        close_btn = QPushButton('关闭')
+        use_btn = QPushButton('填入需求')
+        use_btn.setProperty('accent', True)
+        use_btn.setCursor(Qt.PointingHandCursor)
+
+        def _do_delete():
+            it = lst.currentItem()
+            if it is None:
+                return
+            name = it.text()
+            store.delete_ai_template(name)
+            tpls.pop(name, None)
+            self.main.show_status(f'已删除需求模板「{name}」')
+            if not tpls:
+                dlg.reject()
+                return
+            _reload()
+
+        def _do_use():
+            it = lst.currentItem()
+            if it is None:
+                return
+            text = _prompt_of(it.text())
+            if text:
+                self._apply_example(text)
+            dlg.accept()
+
+        del_btn.clicked.connect(_do_delete)
+        close_btn.clicked.connect(dlg.reject)
+        use_btn.clicked.connect(_do_use)
+        lst.itemDoubleClicked.connect(lambda *_: _do_use())
+        brow.addWidget(del_btn)
+        brow.addStretch(1)
+        brow.addWidget(close_btn)
+        brow.addWidget(use_btn)
+        lay.addLayout(brow)
+        dlg.exec()
 
     def _export_run_report(self):
         out_dir = self._last_out_dir or self._resolve_out_dir(self.current_files())
@@ -950,6 +1030,11 @@ class AiWorkbenchPage(QWidget):
         self.worker.start()
 
     def do_cancel(self):
+        if self._active_web_dlg is not None:
+            try:
+                self._active_web_dlg.reject()
+            except RuntimeError:
+                pass
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.result_summary.setText('正在取消…')

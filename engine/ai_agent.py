@@ -98,6 +98,7 @@ _TOOL_CATALOG_DOC = """可用步骤类型（按需组合 1~N 步，直接完成�
    - safe_copy(src, rel_dst)
    - ai_ask(prompt) -> str (脚本内需要逐段调用大模型语义判断时可用)
    - 预置模块: re, json, csv, math, statistics, datetime, collections, docx, openpyxl, Presentation, pymupdf, Image, ImageDraw, ImageFilter, ImageOps, os_path
+   - 可导入扩展离线引擎: engine.reconcile_ops (两表对账/智能合并), engine.imposition_ops (身份证/票据A4拼版), engine.invoice_ops (发票台账提取), engine.mail_merge_ops (Word+Excel批量套打), engine.stamp_ops (去阴影/去红章/电子印章), engine.archive_ops (中文ZIP安全解压/带书签PDF合并)
 """
 
 

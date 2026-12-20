@@ -26,8 +26,12 @@ def merge_files(_path, options):
         from engine.advanced_ops import pptx_merge_files
         pptx_merge_files(files, out)
     elif kind == 'PDF 合并':
-        from engine.office_ops import pdf_merge_files
-        pdf_merge_files(files, out)
+        if options.get('pdf_bookmarks'):
+            from engine.archive_ops import pdf_merge_with_bookmarks
+            pdf_merge_with_bookmarks(files, out)
+        else:
+            from engine.office_ops import pdf_merge_files
+            pdf_merge_files(files, out)
     elif kind == 'PDF 每 N 页拆分':
         from pypdf import PdfReader, PdfWriter
         outputs = []

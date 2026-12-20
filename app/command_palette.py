@@ -63,6 +63,22 @@ class CommandPaletteDialog(QDialog):
              lambda: self.main.toggle_sidebar()),
             ('action', '打开原文件备份管理', '快捷动作', '查看或清理各目录“备份”文件',
              lambda: self.main.manage_backups()),
+            ('action', '打开扩展办公工具箱', '扩展工具', '对账合并、证照拼版、发票台账、印章增强、监控目录、批量套打、归档书签',
+             lambda: self.main.open_advanced_tools(0)),
+            ('action', 'Excel 两表对账 / 多表智能合并', '扩展工具', '按主键差异对比或按表头对齐合并多份 Excel',
+             lambda: self.main.open_advanced_tools(0)),
+            ('action', '证照 1:1 / 多票据 A4 拼版', '扩展工具', '身份证正反面真实尺寸拼版或票据网格 A4 PDF',
+             lambda: self.main.open_advanced_tools(1)),
+            ('action', '发票离线识别台账与重命名', '扩展工具', '离线识别增值税发票生成 Excel 台账并支持撤销重命名',
+             lambda: self.main.open_advanced_tools(2)),
+            ('action', 'PDF 电子印章 / 扫描件去阴影去红章', '扩展工具', '叠加透明 PNG 印章或扫描件漂白去红章',
+             lambda: self.main.open_advanced_tools(3)),
+            ('action', '文件夹自动监控 (Watch Folder)', '扩展工具', '后台监听目录新落盘稳定文件',
+             lambda: self.main.open_advanced_tools(4)),
+            ('action', 'Word + Excel 批量模板套打', '扩展工具', '保格式替换 {{列名}} 生成多份独立 Word',
+             lambda: self.main.open_advanced_tools(5)),
+            ('action', 'ZIP 中文乱码修复解压 / PDF 带书签合并', '扩展工具', 'GB18030 中文解压防穿越与带目录书签 PDF 合并',
+             lambda: self.main.open_advanced_tools(6)),
         ]
         for idx, (title, _cls) in enumerate(self.main._page_defs):
             entries.append((
