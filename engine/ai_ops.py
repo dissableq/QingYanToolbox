@@ -16,17 +16,62 @@ from engine.extra_ops import _style_header_row
 from engine.office_ops import _open_docx_compat, _uniq_path
 from engine.ops import read_text_auto
 from engine.safety import atomic_save, validate_filename
+from engine.web_ai_bridge import (
+    WEB_AI_CHANNELS,
+    WEB_BRIDGE_PREFIX,
+    is_web_bridge_url,
+    resolve_web_channel,
+)
 
 AI_PRESETS = (
     ('Ollama (本地离线)', 'http://127.0.0.1:11434/v1', 'qwen2.5:7b'),
     ('LM Studio (本地离线)', 'http://127.0.0.1:1234/v1', 'local-model'),
-    ('DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+    ('本地网页反代 (Free-API / 8000)', 'http://127.0.0.1:8000/v1', 'deepseek-chat'),
+    *(
+        (ch['preset'], WEB_BRIDGE_PREFIX + ch['key'], ch['model'])
+        for ch in WEB_AI_CHANNELS
+    ),
+    ('DeepSeek API', 'https://api.deepseek.com/v1', 'deepseek-chat'),
     ('通义千问 (Qwen)', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'),
     ('智谱 GLM', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-flash'),
+    ('豆包 (火山方舟)', 'https://ark.cn-beijing.volces.com/api/v3', 'doubao-1-5-pro-32k-250115'),
+    ('Moonshot Kimi', 'https://api.moonshot.cn/v1', 'moonshot-v1-8k'),
+    ('硅基流动 (SiliconFlow)', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-7B-Instruct'),
     ('OpenAI / 自定义兼容接口', 'https://api.openai.com/v1', 'gpt-4o-mini'),
 )
 
 IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
+_USER_AGENT = 'QingYanToolbox/5.10 (OpenAI-Compatible Client)'
+_FIXED_TEMP_MODEL_RE = re.compile(r'^(?:o1|o3|o4)(?:$|-)', re.I)
+
+
+def _is_fixed_temperature_model(model: str) -> bool:
+    name = (model or '').strip().rsplit('/', 1)[-1]
+    return bool(_FIXED_TEMP_MODEL_RE.match(name))
+
+
+def _build_chat_payload(model: str, messages: list, temperature: float,
+                        stream: bool = False) -> bytes:
+    payload = {'model': model, 'messages': messages}
+    if not _is_fixed_temperature_model(model):
+        payload['temperature'] = temperature
+    if stream:
+        payload['stream'] = True
+    return json.dumps(payload, ensure_ascii=False).encode('utf-8')
+
+
+def _retry_delay(attempt: int, exc=None) -> float:
+    hdrs = getattr(exc, 'headers', None)
+    if hdrs is not None:
+        raw = hdrs.get('Retry-After')
+        if raw is not None:
+            try:
+                sec = float(str(raw).strip())
+                if sec > 0:
+                    return max(0.2, min(8.0, sec))
+            except (TypeError, ValueError):
+                pass
+    return min(4.0, 0.8 * (2 ** attempt))
 
 
 def _validate_ai_base_url(raw_url: str) -> str:
@@ -50,12 +95,11 @@ def chat_completion(config: dict, messages: list, temperature: float = 0.2,
         raise ValueError('请先填写模型名称 (Model)')
 
     url = base_url if base_url.endswith('/chat/completions') else base_url + '/chat/completions'
-    body = json.dumps({
-        'model': model,
-        'messages': messages,
-        'temperature': temperature,
-    }, ensure_ascii=False).encode('utf-8')
-    headers = {'Content-Type': 'application/json'}
+    body = _build_chat_payload(model, messages, temperature, stream=False)
+    headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': _USER_AGENT,
+    }
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
 
@@ -76,8 +120,10 @@ def chat_completion(config: dict, messages: list, temperature: float = 0.2,
                 pass
             if exc.code == 401:
                 raise RuntimeError('API Key 鉴权失败 (HTTP 401)') from exc
+            if exc.code == 403:
+                raise RuntimeError(f'API 权限被拒或接口拦截 (HTTP 403): {detail or exc.reason}') from exc
             if exc.code in retryable_http and attempt < retries:
-                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                time.sleep(_retry_delay(attempt, exc))
                 continue
             raise RuntimeError(f'模型接口返回 HTTP {exc.code}: {detail or exc.reason}') from exc
         except urllib.error.URLError as exc:
@@ -137,15 +183,11 @@ def chat_completion_stream(config: dict, messages: list, temperature: float = 0.
         raise ValueError('请先填写模型名称 (Model)')
 
     url = base_url if base_url.endswith('/chat/completions') else base_url + '/chat/completions'
-    body = json.dumps({
-        'model': model,
-        'messages': messages,
-        'temperature': temperature,
-        'stream': True,
-    }, ensure_ascii=False).encode('utf-8')
+    body = _build_chat_payload(model, messages, temperature, stream=True)
     headers = {
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream, application/json',
+        'User-Agent': _USER_AGENT,
     }
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
@@ -195,6 +237,8 @@ def chat_completion_stream(config: dict, messages: list, temperature: float = 0.
                 pass
             if exc.code == 401:
                 raise RuntimeError('API Key 鉴权失败 (HTTP 401)') from exc
+            if exc.code == 403:
+                raise RuntimeError(f'API 权限被拒或接口拦截 (HTTP 403): {detail or exc.reason}') from exc
             if exc.code in (400, 422) and not chunks:
                 res = chat_completion(
                     config, messages, temperature=temperature, timeout=timeout, max_retries=0,
@@ -206,7 +250,7 @@ def chat_completion_stream(config: dict, messages: list, temperature: float = 0.
                         pass
                 return res
             if exc.code in retryable_http and not chunks and attempt < retries:
-                time.sleep(min(4.0, 0.8 * (2 ** attempt)))
+                time.sleep(_retry_delay(attempt, exc))
                 continue
             raise RuntimeError(f'模型接口返回 HTTP {exc.code}: {detail or exc.reason}') from exc
         except urllib.error.URLError as exc:
@@ -223,7 +267,107 @@ def chat_completion_stream(config: dict, messages: list, temperature: float = 0.
     return ''.join(chunks).strip()
 
 
+def fetch_models(config: dict, timeout: int = 12) -> tuple[bool, list[str], str]:
+    """拉取 OpenAI 兼容接口（或本地 Ollama）的可用模型列表。"""
+    raw_url = (config.get('base_url') or '').strip()
+    if is_web_bridge_url(raw_url):
+        ch = resolve_web_channel(raw_url)
+        if not ch:
+            return False, [], '无法识别的网页反代通道地址'
+        return True, [ch['model']], f'网页反代通道无需拉取模型：{ch["name"]}'
+
+    base_url = _validate_ai_base_url(raw_url)
+    api_key = (config.get('api_key') or '').strip()
+    headers = {'User-Agent': _USER_AGENT, 'Accept': 'application/json'}
+    if api_key:
+        headers['Authorization'] = f'Bearer {api_key}'
+
+    candidates = [base_url + '/models']
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.path.rstrip('/').endswith('/v1'):
+        root_origin = f'{parsed.scheme}://{parsed.netloc}'
+        candidates.append(root_origin + '/api/tags')
+
+    last_err = '未能获取到模型列表'
+    for url in candidates:
+        req = urllib.request.Request(url, headers=headers, method='GET')
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode('utf-8', errors='replace')
+            payload = json.loads(raw)
+            names: list[str] = []
+            if isinstance(payload, dict):
+                if isinstance(payload.get('data'), list):
+                    for item in payload['data']:
+                        if isinstance(item, dict) and item.get('id'):
+                            names.append(str(item['id']).strip())
+                elif isinstance(payload.get('models'), list):
+                    for item in payload['models']:
+                        if isinstance(item, dict):
+                            mid = item.get('id') or item.get('name')
+                            if mid:
+                                names.append(str(mid).strip())
+            unique = sorted({n for n in names if n})
+            if unique:
+                return True, unique, f'成功获取 {len(unique)} 个可用模型'
+            last_err = '接口返回成功，但模型列表为空'
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                return False, [], 'API Key 鉴权失败 (HTTP 401)'
+            if exc.code == 403:
+                return False, [], 'API 权限被拒或被拦截 (HTTP 403)'
+            last_err = f'HTTP {exc.code}: {exc.reason}'
+        except Exception as exc:
+            last_err = str(exc)
+    return False, [], last_err
+
+
+def export_ai_run_report(out_dir: str, requirement: str, steps: list, outputs: list) -> str:
+    """将本次 AI 工作台执行过程与产出清单导出为 Markdown 报告。"""
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    out_path = _uniq_path(os.path.join(out_dir, f'AI_执行报告_{stamp}.md'))
+    lines = [
+        '# 青雁 AI 智能工作台执行报告',
+        '',
+        f'- **生成时间**：{time.strftime("%Y-%m-%d %H:%M:%S")}',
+        f'- **任务需求**：{(requirement or "").strip() or "（无）"}',
+        f'- **产出文件数**：{len(outputs or [])}',
+        '',
+        '## 执行步骤',
+    ]
+    if steps:
+        for i, st in enumerate(steps, 1):
+            title = str(st.get('title') or st.get('action') or f'步骤 {i}')
+            status = str(st.get('status') or '')
+            detail = str(st.get('detail') or '')
+            lines.append(f'{i}. **{title}** [{status}] {detail}'.rstrip())
+    else:
+        lines.append('- （无步骤明细）')
+    lines.append('')
+    lines.append('## 产出文件清单')
+    if outputs:
+        for p in outputs:
+            lines.append(f'- `{os.path.basename(p)}` — {p}')
+    else:
+        lines.append('- （无产出文件）')
+    body = '\n'.join(lines) + '\n'
+
+    def _save(dst):
+        with open(dst, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(body)
+
+    atomic_save(_save, out_path)
+    return out_path
+
+
 def test_connection(config: dict, client_fn=None) -> tuple[bool, str]:
+    base_url = (config.get('base_url') or '').strip()
+    if client_fn is None and is_web_bridge_url(base_url):
+        ch = resolve_web_channel(base_url)
+        if not ch:
+            return False, '无法识别的网页反代通道地址'
+        return True, f'网页反代通道已就绪：{ch["name"]}（免 API Key，可点击「打开网页登录」）'
     fn = client_fn or chat_completion
     try:
         reply = fn(config, [{'role': 'user', 'content': '请只回复 OK'}],
@@ -235,7 +379,7 @@ def test_connection(config: dict, client_fn=None) -> tuple[bool, str]:
 
 
 def _parse_json_obj(raw: str) -> dict:
-    txt = (raw or '').strip()
+    txt = (raw or '').lstrip('\ufeff').strip()
     m = re.search(r'```(?:json)?\s*([\s\S]*?)```', txt, re.I)
     if m:
         txt = m.group(1).strip()
@@ -243,7 +387,12 @@ def _parse_json_obj(raw: str) -> dict:
     end = txt.rfind('}')
     if start >= 0 and end > start:
         txt = txt[start:end + 1]
-    data = json.loads(txt)
+    try:
+        data = json.loads(txt)
+    except json.JSONDecodeError:
+        # 兼容部分大模型在 JSON 末尾多输出尾随逗号的情况
+        cleaned = re.sub(r',\s*([}\]])', r'\1', txt)
+        data = json.loads(cleaned)
     if not isinstance(data, dict):
         raise ValueError('模型返回不是 JSON 对象')
     return data

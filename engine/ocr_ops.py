@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from typing import List, Tuple
 
 from engine.core import FileResult
@@ -12,20 +13,23 @@ from engine.safety import atomic_save
 
 IMG_OCR_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
 _OCR_ENGINE = None
+_OCR_LOCK = threading.Lock()
 
 
 def _get_ocr():
     global _OCR_ENGINE
     if _OCR_ENGINE is None:
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-        except Exception as exc:
-            raise RuntimeError(
-                '未安装离线 OCR 组件 rapidocr-onnxruntime: ' + str(exc)) from exc
-        try:
-            _OCR_ENGINE = RapidOCR(box_thresh=0.35, unclip_ratio=1.8, text_score=0.4)
-        except TypeError:
-            _OCR_ENGINE = RapidOCR()
+        with _OCR_LOCK:
+            if _OCR_ENGINE is None:
+                try:
+                    from rapidocr_onnxruntime import RapidOCR
+                except Exception as exc:
+                    raise RuntimeError(
+                        '未安装离线 OCR 组件 rapidocr-onnxruntime: ' + str(exc)) from exc
+                try:
+                    _OCR_ENGINE = RapidOCR(box_thresh=0.35, unclip_ratio=1.8, text_score=0.4)
+                except TypeError:
+                    _OCR_ENGINE = RapidOCR()
     return _OCR_ENGINE
 
 
@@ -40,14 +44,14 @@ def _ocr_out_dir(path: str, options: dict) -> str:
 def ocr_image_boxes(img_or_path) -> List[Tuple[List[Tuple[float, float]], str, float]]:
     """Return RapidOCR text regions as [(box_pts, text, score), ...] completely offline."""
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     ocr = _get_ocr()
     if isinstance(img_or_path, Image.Image):
         img = img_or_path.convert('RGB')
     else:
         with Image.open(img_or_path) as im:
-            img = im.convert('RGB')
+            img = ImageOps.exif_transpose(im).convert('RGB')
     arr = np.asarray(img)
     result, _ = ocr(arr)
     if not result:
@@ -162,12 +166,12 @@ def ocr_file_to_searchable_pdf(path: str, options: dict) -> FileResult:
 
     try:
         import pymupdf
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         if ext in IMG_OCR_EXTS:
             with Image.open(path) as im:
-                rgb = im.convert('RGB')
                 raw_dpi = im.info.get('dpi')
+                rgb = ImageOps.exif_transpose(im).convert('RGB')
             w, h = rgb.size
             dx = dy = 96.0
             if (isinstance(raw_dpi, (tuple, list)) and len(raw_dpi) >= 2

@@ -11,15 +11,19 @@ v3 新增:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime
 
 from engine.crypto import is_protected, protect_secret, unprotect_secret
 
 APP_DIR_NAME = 'QingYanBatchToolbox'
+_LOG = logging.getLogger('qingyan.store')
 _INDEX_LOCK = threading.RLock()
+_STORE_LOCK = threading.RLock()
 
 
 def data_dir() -> str:
@@ -38,10 +42,21 @@ def _atomic_write(path: str, data) -> None:
             json.dump(data, fh, ensure_ascii=False, indent=1)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        # Windows 杀软/索引器或并发读可能短暂占用目标文件，退避重试避免误报 PermissionError
+        for attempt in range(8):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     finally:
         if os.path.exists(tmp):
-            os.remove(tmp)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 
@@ -74,22 +89,24 @@ class Favorites:
         _atomic_write(self.path, items)
 
     def add(self, name: str, page: str, op: str | None) -> None:
-        items = self.load()
-        # 同名功能可能属于不同页面(如「查找替换」在 Word/文本等),
-        # 以 (name, page) 为唯一键, 避免误判已收藏(v3 修复)
-        if not any(x.get('name') == name and x.get('page') == page
-                   for x in items):
-            items.insert(0, {'name': name, 'page': page, 'op': op})
-            self.save(items)
+        with _STORE_LOCK:
+            items = self.load()
+            # 同名功能可能属于不同页面(如「查找替换」在 Word/文本等),
+            # 以 (name, page) 为唯一键, 避免误判已收藏(v3 修复)
+            if not any(x.get('name') == name and x.get('page') == page
+                       for x in items):
+                items.insert(0, {'name': name, 'page': page, 'op': op})
+                self.save(items)
 
     def remove(self, name: str, page: str = None) -> None:
-        items = self.load()
-        if page is None:
-            items = [x for x in items if x.get('name') != name]
-        else:
-            items = [x for x in items
-                     if not (x.get('name') == name and x.get('page') == page)]
-        self.save(items)
+        with _STORE_LOCK:
+            items = self.load()
+            if page is None:
+                items = [x for x in items if x.get('name') != name]
+            else:
+                items = [x for x in items
+                         if not (x.get('name') == name and x.get('page') == page)]
+            self.save(items)
 
     def is_favorite(self, name: str, page: str = None) -> bool:
         if page is None:
@@ -187,8 +204,8 @@ def load_records_index(records_dir: str) -> list:
         if dirty:
             try:
                 _atomic_write(idx_path, cache)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.warning('更新台账索引失败 (%s): %s', idx_path, exc)
 
         out = []
         for fn in sorted(current, reverse=True):
@@ -225,8 +242,8 @@ def update_records_index(records_dir: str, filename: str, rec: dict) -> None:
         }
         try:
             _atomic_write(idx_path, cache)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning('增量写入台账索引失败 (%s): %s', idx_path, exc)
 
 
 def load_recent(records_dir: str, limit: int = 12) -> list:
@@ -272,17 +289,19 @@ class TrashManifest:
         _atomic_write(self.path, data)
 
     def record(self, trash_name: str, original_path: str) -> None:
-        data = self.load()
-        data[trash_name] = {
-            'src': original_path,
-            'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
-        self.save(data)
+        with _STORE_LOCK:
+            data = self.load()
+            data[trash_name] = {
+                'src': original_path,
+                'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            self.save(data)
 
     def remove(self, trash_name: str) -> None:
-        data = self.load()
-        data.pop(trash_name, None)
-        self.save(data)
+        with _STORE_LOCK:
+            data = self.load()
+            data.pop(trash_name, None)
+            self.save(data)
 
 
 class ParamStore:
@@ -315,12 +334,13 @@ class ParamStore:
 
     # ------------------------------------------------- auto (last params)
     def save_auto(self, page_kind: str, op: str, state: dict) -> None:
-        data = self._load_all()
-        auto = data.setdefault('auto', {})
-        if not isinstance(auto, dict):
-            auto = data['auto'] = {}
-        auto.setdefault(page_kind, {})[op or '_page'] = state
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            auto = data.setdefault('auto', {})
+            if not isinstance(auto, dict):
+                auto = data['auto'] = {}
+            auto.setdefault(page_kind, {})[op or '_page'] = state
+            self._save_all(data)
 
     def load_auto(self, page_kind: str, op: str) -> dict:
         data = self._load_all()
@@ -333,23 +353,25 @@ class ParamStore:
 
     # ------------------------------------------------------------- presets
     def save_preset(self, name: str, page_title: str, op: str, state: dict) -> None:
-        data = self._load_all()
-        data.setdefault('presets', {})[name] = {
-            'page': page_title,
-            'op': op,
-            'state': state,
-            'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            data.setdefault('presets', {})[name] = {
+                'page': page_title,
+                'op': op,
+                'state': state,
+                'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            self._save_all(data)
 
     def load_presets(self) -> dict:
         presets = self._load_all().get('presets')
         return presets if isinstance(presets, dict) else {}
 
     def delete_preset(self, name: str) -> None:
-        data = self._load_all()
-        data.get('presets', {}).pop(name, None)
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            data.get('presets', {}).pop(name, None)
+            self._save_all(data)
 
     PRESET_FILE_KEY = 'qingyan_presets'
 
@@ -369,17 +391,19 @@ class ParamStore:
             items = data.get(self.PRESET_FILE_KEY) or data.get('presets')
         if not isinstance(items, dict):
             return 0
-        all_data = self._load_all()
-        cur = all_data.setdefault('presets', {})
-        cur.update(items)
-        self._save_all(all_data)
+        with _STORE_LOCK:
+            all_data = self._load_all()
+            cur = all_data.setdefault('presets', {})
+            cur.update(items)
+            self._save_all(all_data)
         return len(items)
 
     # ------------------------------------------------------------------ ui
     def save_ui(self, geo: dict) -> None:
-        data = self._load_all()
-        data.setdefault('ui', {}).update(geo)
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            data.setdefault('ui', {}).update(geo)
+            self._save_all(data)
 
     def load_ui(self) -> dict:
         ui = self._load_all().get('ui')
@@ -396,66 +420,100 @@ class ParamStore:
 
     def set_theme(self, mode: str = None, accent: str = None,
                   font_scale: float = None) -> None:
-        data = self._load_all()
-        ui = data.setdefault('ui', {})
-        if mode is not None:
-            ui['theme_mode'] = mode
-        if accent is not None:
-            ui['accent'] = accent
-        if font_scale is not None:
-            ui['font_scale'] = font_scale
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            ui = data.setdefault('ui', {})
+            if mode is not None:
+                ui['theme_mode'] = mode
+            if accent is not None:
+                ui['accent'] = accent
+            if font_scale is not None:
+                ui['font_scale'] = font_scale
+            self._save_all(data)
 
     # ------------------------------------------------------- v3: pipelines
     def save_pipeline(self, name: str, steps: list) -> None:
-        data = self._load_all()
-        data.setdefault('pipelines', {})[name] = {
-            'steps': steps,
-            'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            data.setdefault('pipelines', {})[name] = {
+                'steps': steps,
+                'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            self._save_all(data)
 
     def load_pipelines(self) -> dict:
         ps = self._load_all().get('pipelines')
         return ps if isinstance(ps, dict) else {}
 
     def delete_pipeline(self, name: str) -> None:
-        data = self._load_all()
-        data.get('pipelines', {}).pop(name, None)
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            data.get('pipelines', {}).pop(name, None)
+            self._save_all(data)
 
     # ------------------------------------------------------- v4: ai config
     def load_ai_config(self) -> dict:
-        data = self._load_all()
-        cfg = data.get('ai_config')
-        if not isinstance(cfg, dict):
-            return {}
-        out = dict(cfg)
-        raw_key = str(out.get('api_key') or '')
-        if raw_key:
-            if is_protected(raw_key):
-                out['api_key'] = unprotect_secret(raw_key)
-            else:
-                out['api_key'] = raw_key
-                if not out.get('session_only_key'):
-                    try:
-                        enc = protect_secret(raw_key)
-                        if is_protected(enc):
-                            data['ai_config']['api_key'] = enc
-                            self._save_all(data)
-                    except Exception:
-                        pass
-        return out
+        with _STORE_LOCK:
+            data = self._load_all()
+            cfg = data.get('ai_config')
+            if not isinstance(cfg, dict):
+                return {}
+            out = dict(cfg)
+            raw_key = str(out.get('api_key') or '')
+            if raw_key:
+                if is_protected(raw_key):
+                    out['api_key'] = unprotect_secret(raw_key)
+                else:
+                    out['api_key'] = raw_key
+                    if not out.get('session_only_key'):
+                        try:
+                            enc = protect_secret(raw_key)
+                            if is_protected(enc):
+                                data['ai_config']['api_key'] = enc
+                                self._save_all(data)
+                        except Exception:
+                            pass
+            return out
 
     def save_ai_config(self, cfg: dict) -> None:
-        data = self._load_all()
-        stored = dict(cfg or {})
-        if stored.get('session_only_key'):
-            stored['api_key'] = ''
-        elif stored.get('api_key'):
-            stored['api_key'] = protect_secret(str(stored['api_key']))
-        data['ai_config'] = stored
-        self._save_all(data)
+        with _STORE_LOCK:
+            data = self._load_all()
+            stored = dict(cfg or {})
+            if stored.get('session_only_key'):
+                stored['api_key'] = ''
+            elif stored.get('api_key'):
+                stored['api_key'] = protect_secret(str(stored['api_key']))
+            data['ai_config'] = stored
+            self._save_all(data)
+
+    # ------------------------------------------------------- v5.10: ai templates
+    def load_ai_templates(self) -> dict:
+        tpls = self._load_all().get('ai_templates')
+        return dict(tpls) if isinstance(tpls, dict) else {}
+
+    def save_ai_template(self, name: str, prompt: str) -> None:
+        key = (name or '').strip()
+        body = (prompt or '').strip()
+        if not key or not body:
+            return
+        with _STORE_LOCK:
+            data = self._load_all()
+            tpls = data.setdefault('ai_templates', {})
+            if not isinstance(tpls, dict):
+                tpls = data['ai_templates'] = {}
+            tpls[key] = {
+                'prompt': body,
+                'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            self._save_all(data)
+
+    def delete_ai_template(self, name: str) -> None:
+        with _STORE_LOCK:
+            data = self._load_all()
+            tpls = data.get('ai_templates')
+            if isinstance(tpls, dict):
+                tpls.pop(name, None)
+                self._save_all(data)
 
     # ------------------------------------------------------- v5.4: workers
     @staticmethod

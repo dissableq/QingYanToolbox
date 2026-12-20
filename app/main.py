@@ -221,6 +221,14 @@ class MainWindow(QMainWindow):
         backup_button.clicked.connect(self.manage_backups)
         self.backup_button = backup_button
         hv.addWidget(backup_button)
+        adv_button = QPushButton("扩展工具")
+        adv_button.setObjectName("openAdvancedTools")
+        adv_button.setProperty('headerBtn', True)
+        adv_button.setCursor(Qt.PointingHandCursor)
+        adv_button.setToolTip("打开高级扩展工具（对账合并、证照拼版、发票台账、印章增强、监控目录、批量套打）")
+        adv_button.clicked.connect(self.open_advanced_tools)
+        self.advanced_tools_button = adv_button
+        hv.addWidget(adv_button)
         self.theme_toggle_btn = QPushButton('')
         self.theme_toggle_btn.setObjectName('themeToggleBtn')
         self.theme_toggle_btn.setProperty('iconBtn', True)
@@ -466,6 +474,13 @@ class MainWindow(QMainWindow):
             self.store.save_ui({'sidebar_collapsed': self._sidebar_collapsed})
         except Exception:
             pass
+
+    def open_advanced_tools(self):
+        from app.advanced_tools_dialog import AdvancedToolsDialog
+        try:
+            AdvancedToolsDialog(self).exec()
+        except Exception as exc:
+            QMessageBox.warning(self, "扩展工具", str(exc))
 
     def open_command_palette(self):
         from app.command_palette import CommandPaletteDialog

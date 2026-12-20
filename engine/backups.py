@@ -148,7 +148,9 @@ def without_cleaned_actions(actions,deleted_paths):
             for later in actions[i+1:]:
                 if later.get('kind','move')!='move':continue
                 old,new=later.get('src',''),later.get('dst','')
-                if src==old or src.startswith(old+os.sep):src=new+src[len(old):]
+                if not old:continue
+                norm_src,norm_old=os.path.normcase(src),os.path.normcase(old)
+                if norm_src==norm_old or norm_src.startswith(norm_old+os.sep):src=new+src[len(old):]
             if os.path.normcase(os.path.abspath(src)) in deleted:continue
         keep.append(action)
     return keep

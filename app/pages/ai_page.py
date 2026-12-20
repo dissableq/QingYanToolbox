@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 
 from PySide6.QtCore import QEvent, Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
@@ -17,7 +18,8 @@ from app import icons
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from app.preview_drawer import FilePreviewDrawer
-from engine import ai_agent, ai_ops
+from app.web_ai_dialog import WebAiBridgeDialog
+from engine import ai_agent, ai_ops, web_ai_bridge
 from engine.core import collect_files
 from engine.store import ParamStore
 from engine.undo import undo_actions
@@ -65,6 +67,8 @@ def _format_size_label(path: str) -> str:
 
 
 class AiWorkbenchPage(QWidget):
+    _web_bridge_request = Signal(object)
+
     title = 'AI 智能工作台'
     kind = 'ai'
     OPS = ('按需求直接处理并输出文件',)
@@ -134,8 +138,13 @@ class AiWorkbenchPage(QWidget):
         r1.addWidget(self.preset_combo)
         r1.addWidget(QLabel('接口地址：'))
         r1.addWidget(self.base_url_edit, 2)
+        self.fetch_models_btn = QPushButton('拉取模型')
+        self.fetch_models_btn.setCursor(Qt.PointingHandCursor)
+        self.fetch_models_btn.setToolTip('从当前接口拉取可用模型列表并快速选择')
+        self.fetch_models_btn.clicked.connect(self.do_fetch_models)
         r1.addWidget(QLabel('模型：'))
         r1.addWidget(self.model_edit, 1)
+        r1.addWidget(self.fetch_models_btn)
         cfg_v.addLayout(r1)
 
         r2 = QHBoxLayout()
@@ -146,7 +155,26 @@ class AiWorkbenchPage(QWidget):
         r2.addWidget(self.test_btn)
         r2.addWidget(self.conn_status)
         cfg_v.addLayout(r2)
+
+        self.web_ai_bar = QWidget()
+        wb_l = QHBoxLayout(self.web_ai_bar)
+        wb_l.setContentsMargins(0, 2, 0, 0)
+        wb_l.setSpacing(8)
+        self.web_ai_hint_lbl = QLabel('')
+        self.web_ai_hint_lbl.setProperty('role', 'muted')
+        self.web_login_btn = QPushButton('打开网页登录')
+        self.web_login_btn.setCursor(Qt.PointingHandCursor)
+        self.web_login_btn.clicked.connect(self._open_web_ai_login)
+        self.web_clear_btn = QPushButton('清除登录缓存')
+        self.web_clear_btn.setCursor(Qt.PointingHandCursor)
+        self.web_clear_btn.clicked.connect(self._clear_web_ai_session)
+        wb_l.addWidget(self.web_ai_hint_lbl, 1)
+        wb_l.addWidget(self.web_login_btn)
+        wb_l.addWidget(self.web_clear_btn)
+        self.web_ai_bar.setVisible(False)
+        cfg_v.addWidget(self.web_ai_bar)
         root.addWidget(cfg_box)
+        self._web_bridge_request.connect(self._handle_web_bridge_request)
 
         # ------------------------------------------------ 主分栏
         splitter = QSplitter(Qt.Horizontal)
@@ -220,11 +248,26 @@ class AiWorkbenchPage(QWidget):
             '· 把这批扫描件 PDF 先离线 OCR 识字再对手机号和身份证脱敏，最后合并输出为《归档件.docx》'
         )
         self.prompt_edit.textChanged.connect(self._on_prompt_changed)
+        self.prompt_edit.installEventFilter(self)
         rv_req.addWidget(self.prompt_edit, 1)
 
+        chips_hdr = QHBoxLayout()
+        chips_hdr.setSpacing(6)
         chips_label = QLabel('常用场景示例（点击填入，可自由改写）：')
         chips_label.setProperty('role', 'muted')
-        rv_req.addWidget(chips_label)
+        self.save_tpl_btn = QPushButton('收藏当前需求')
+        self.save_tpl_btn.setProperty('chip', True)
+        self.save_tpl_btn.setCursor(Qt.PointingHandCursor)
+        self.save_tpl_btn.clicked.connect(self._save_prompt_template)
+        self.load_tpl_btn = QPushButton('我的模板')
+        self.load_tpl_btn.setProperty('chip', True)
+        self.load_tpl_btn.setCursor(Qt.PointingHandCursor)
+        self.load_tpl_btn.clicked.connect(self._pick_prompt_template)
+        chips_hdr.addWidget(chips_label)
+        chips_hdr.addStretch(1)
+        chips_hdr.addWidget(self.save_tpl_btn)
+        chips_hdr.addWidget(self.load_tpl_btn)
+        rv_req.addLayout(chips_hdr)
         chips_wrap = WrapRow()
         self.example_chips: list[QPushButton] = []
         for idx, (label, text) in enumerate(ai_agent.QUICK_EXAMPLES):
@@ -437,6 +480,11 @@ class AiWorkbenchPage(QWidget):
         self.open_out_btn.setVisible(False)
         self.open_out_btn.clicked.connect(self._open_out)
 
+        self.export_report_btn = QPushButton('导出执行报告')
+        self.export_report_btn.setVisible(False)
+        self.export_report_btn.setCursor(Qt.PointingHandCursor)
+        self.export_report_btn.clicked.connect(self._export_run_report)
+
         self.undo_btn = QPushButton('撤销原地修改')
         self.undo_btn.setIcon(icons.get_icon('undo', 14, self.main.theme.INK))
         self.undo_btn.setEnabled(False)
@@ -446,12 +494,15 @@ class AiWorkbenchPage(QWidget):
         ab_l.addWidget(self.replan_btn)
         ab_l.addWidget(self.cancel_btn)
         ab_l.addStretch(1)
+        ab_l.addWidget(self.export_report_btn)
         ab_l.addWidget(self.open_out_btn)
         ab_l.addWidget(self.undo_btn)
         root.addWidget(action_bar)
 
         self._load_config()
         self.preset_combo.currentIndexChanged.connect(self._apply_preset)
+        self.base_url_edit.textChanged.connect(self._sync_web_ai_bar)
+        self._sync_web_ai_bar()
         self._sync_action_buttons()
         self._update_empty_overlays()
 
@@ -484,6 +535,11 @@ class AiWorkbenchPage(QWidget):
             self.preview_drawer.refresh_theme_icons(th)
 
     def eventFilter(self, obj, event):
+        if obj is getattr(self, 'prompt_edit', None) and event.type() == QEvent.KeyPress:
+            if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                    and (event.modifiers() & Qt.ControlModifier)):
+                self.do_run()
+                return True
         if event.type() == QEvent.Resize:
             try:
                 vps = [
@@ -542,7 +598,78 @@ class AiWorkbenchPage(QWidget):
             _name, url, model = ai_ops.AI_PRESETS[idx]
             self.base_url_edit.setText(url)
             self.model_edit.setText(model)
+            self._sync_web_ai_bar()
             self._save_config()
+
+    def _sync_web_ai_bar(self):
+        url = self.base_url_edit.text().strip()
+        is_web = web_ai_bridge.is_web_bridge_url(url)
+        self.web_ai_bar.setVisible(is_web)
+        self.api_key_edit.setEnabled(not is_web)
+        if is_web:
+            ch = web_ai_bridge.resolve_web_channel(url)
+            self.api_key_edit.setPlaceholderText('网页反代模式免 API Key')
+            if ch:
+                saved = web_ai_bridge.has_saved_profile(ch['key'])
+                state = '已保存独立登录会话' if saved else '首次使用请先点右侧登录'
+                self.web_ai_hint_lbl.setText(f'网页反代：{ch["name"]} · {state}（{ch["hint"]}）')
+            else:
+                self.web_ai_hint_lbl.setText('网页反代地址格式：web_bridge://deepseek-web 或 web_bridge://https://...')
+        else:
+            self.api_key_edit.setPlaceholderText('API Key（本地 Ollama 可留空）')
+
+    def _open_web_ai_login(self):
+        url = self.base_url_edit.text().strip()
+        ok, msg = web_ai_bridge.open_web_ai_window(url)
+        self.conn_status.setText(msg)
+        self.main.show_status(msg)
+        self._sync_web_ai_bar()
+        if not ok:
+            QMessageBox.warning(self, '打开网页 AI', msg)
+
+    def _clear_web_ai_session(self):
+        ch = web_ai_bridge.resolve_web_channel(self.base_url_edit.text().strip())
+        if not ch:
+            return
+        ok, msg = web_ai_bridge.clear_web_ai_profile(ch['key'])
+        self.conn_status.setText(msg)
+        self.main.show_status(msg)
+        self._sync_web_ai_bar()
+        if not ok:
+            QMessageBox.warning(self, '清除登录缓存', msg)
+
+    def _handle_web_bridge_request(self, payload: dict):
+        ch = payload.get('channel') or {}
+        prompt_text = payload.get('prompt') or ''
+        ev = payload['event']
+        dlg = WebAiBridgeDialog(ch, prompt_text, parent=self)
+        if dlg.exec() == WebAiBridgeDialog.Accepted:
+            payload['reply'] = dlg.reply_text
+        else:
+            payload['cancelled'] = True
+        ev.set()
+
+    def _make_client_fn(self, cfg: dict, cancel_fn):
+        base_url = (cfg.get('base_url') or '').strip()
+        if not web_ai_bridge.is_web_bridge_url(base_url):
+            return None
+        ch = web_ai_bridge.resolve_web_channel(base_url)
+        if not ch:
+            raise ValueError('无效的网页反代通道地址：' + base_url)
+
+        def _bridge_client(_config, messages, **_kwargs):
+            prompt_text = web_ai_bridge.format_messages_for_web_prompt(messages)
+            ev = threading.Event()
+            payload = {'channel': ch, 'prompt': prompt_text, 'event': ev, 'reply': '', 'cancelled': False}
+            self._web_bridge_request.emit(payload)
+            while not ev.wait(0.1):
+                if cancel_fn and cancel_fn():
+                    raise RuntimeError('任务已取消')
+            if payload.get('cancelled'):
+                raise RuntimeError('已取消网页 AI 反代桥接')
+            return str(payload.get('reply') or '').strip()
+
+        return _bridge_client
 
     def _current_config(self) -> dict:
         return {
@@ -602,6 +729,8 @@ class AiWorkbenchPage(QWidget):
 
     def _set_busy(self, on: bool):
         self.test_btn.setEnabled(not on)
+        if hasattr(self, 'fetch_models_btn'):
+            self.fetch_models_btn.setEnabled(not on)
         self.replan_btn.setEnabled(not on)
         self.cancel_btn.setEnabled(on)
         self.run_btn.setEnabled(not on)
@@ -624,6 +753,51 @@ class AiWorkbenchPage(QWidget):
             return ('test', ai_ops.test_connection(cfg))
 
         self._launch(_work)
+
+    def do_fetch_models(self):
+        cfg = self._current_config()
+        self._save_config()
+        self.conn_status.setText('正在拉取可用模型列表…')
+
+        def _work(_cancel, _prog, _step, _stream=None):
+            return ('models', ai_ops.fetch_models(cfg))
+
+        self._launch(_work)
+
+    def _save_prompt_template(self):
+        prompt = self.prompt_edit.toPlainText().strip()
+        if not prompt:
+            QMessageBox.information(self, self.main.APP_NAME, '请先在需求输入框填写内容后再收藏')
+            return
+        default_name = prompt.splitlines()[0][:18]
+        name, ok = QInputDialog.getText(self, '收藏常用需求', '给这条常用需求起个名字：', text=default_name)
+        if ok and name.strip():
+            ParamStore().save_ai_template(name.strip(), prompt)
+            self.main.show_status(f'已收藏需求模板「{name.strip()}」')
+
+    def _pick_prompt_template(self):
+        tpls = ParamStore().load_ai_templates()
+        if not tpls:
+            QMessageBox.information(self, '我的模板', '还没有收藏过自定义需求模板，输入需求后点击「收藏当前需求」即可保存。')
+            return
+        names = list(tpls.keys())
+        chosen, ok = QInputDialog.getItem(self, '我的需求模板', '选择要填入的需求模板：', names, 0, False)
+        if ok and chosen in tpls:
+            item = tpls[chosen]
+            prompt = item.get('prompt', '') if isinstance(item, dict) else str(item)
+            if prompt:
+                self._apply_example(prompt)
+
+    def _export_run_report(self):
+        out_dir = self._last_out_dir or self._resolve_out_dir(self.current_files())
+        try:
+            report_path = ai_ops.export_ai_run_report(
+                out_dir, self._last_req, self._step_rows, self._last_outputs,
+            )
+            self.main.show_status(f'已导出执行报告：{report_path}')
+            QMessageBox.information(self, '导出执行报告', f'已保存到：\n{report_path}')
+        except Exception as exc:
+            QMessageBox.warning(self, '导出执行报告', f'导出失败：{exc}')
 
     def _resolve_out_dir(self, files: list) -> str:
         d = self.out_dir_edit.text().strip()
@@ -667,6 +841,7 @@ class AiWorkbenchPage(QWidget):
                     allow_inplace=allow_inplace,
                     allow_sandbox=allow_sandbox,
                     use_ocr=use_ocr,
+                    client_fn=self._make_client_fn(cfg, c),
                     cancel=c, progress=p, on_stream=st,
                 ),
                 out_dir,
@@ -685,6 +860,7 @@ class AiWorkbenchPage(QWidget):
                     allow_inplace=allow_inplace,
                     allow_sandbox=allow_sandbox,
                     use_ocr=use_ocr,
+                    client_fn=self._make_client_fn(cfg, c),
                     cancel=c, progress=p, on_step=s,
                 ),
                 out_dir,
@@ -702,6 +878,7 @@ class AiWorkbenchPage(QWidget):
                 allow_inplace=allow_inplace,
                 allow_sandbox=allow_sandbox,
                 use_ocr=use_ocr,
+                client_fn=self._make_client_fn(cfg, c),
                 cancel=c, progress=p, on_step=s, on_stream=st,
             ),
             out_dir,
@@ -736,6 +913,7 @@ class AiWorkbenchPage(QWidget):
                 allow_inplace=allow_inplace,
                 allow_sandbox=allow_sandbox,
                 use_ocr=use_ocr,
+                client_fn=self._make_client_fn(cfg, c),
                 cancel=c, progress=p, on_step=s, on_stream=st,
                 history=hist, previous_outputs=prev_outs,
             ),
@@ -837,6 +1015,27 @@ class AiWorkbenchPage(QWidget):
                 QMessageBox.warning(self, '连接测试', msg)
             return
 
+        if kind == 'models':
+            ok, models, msg = payload[1]
+            self.conn_status.setText(msg if ok else '拉取失败：' + msg)
+            self.main.show_status(self.conn_status.text())
+            if not ok:
+                QMessageBox.warning(self, '拉取模型列表', msg)
+                return
+            if len(models) == 1:
+                self.model_edit.setText(models[0])
+                self._save_config()
+                return
+            cur = self.model_edit.text().strip()
+            cur_idx = models.index(cur) if cur in models else 0
+            picked, accepted = QInputDialog.getItem(
+                self, '选择可用模型', f'共获取到 {len(models)} 个模型，请选择：', models, cur_idx, False,
+            )
+            if accepted and picked:
+                self.model_edit.setText(picked)
+                self._save_config()
+            return
+
         if kind == 'plan':
             plan = payload[1]
             self._last_out_dir = payload[2]
@@ -871,7 +1070,10 @@ class AiWorkbenchPage(QWidget):
             actions = res.get('undo_actions') or []
             self.undo_actions = actions
             self.undo_btn.setEnabled(bool(actions))
-            self.open_out_btn.setVisible(bool(outputs or os.path.isdir(self._last_out_dir)))
+            has_out = bool(outputs or os.path.isdir(self._last_out_dir))
+            self.open_out_btn.setVisible(has_out)
+            if hasattr(self, 'export_report_btn'):
+                self.export_report_btn.setVisible(bool(steps or outputs))
             if res.get('ok'):
                 self._session_history.append({
                     'requirement': self._last_req or self.prompt_edit.toPlainText().strip(),

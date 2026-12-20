@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import time
@@ -20,11 +21,20 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QThread, Signal
+try:
+    from PySide6.QtCore import QThread, Signal
+except ImportError:  # 允许无 GUI 环境下独立导入 FileResult / TaskSpec / collect_files
+    class QThread:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            pass
+
+    def Signal(*args, **kwargs):  # type: ignore[no-redef]
+        return None
 from engine.store import _atomic_write, update_records_index
 from engine.backups import is_backup_path, walk_sources, remap
 from uuid import uuid4
 
+_LOG = logging.getLogger('qingyan.core')
 PARALLEL_SAFE_KINDS = frozenset({'image', 'pdf', 'text', 'word', 'excel', 'ppt'})
 _SEQUENTIAL_OP_KEYWORDS = (
     '合并', '汇总', '统计', '重命名', '删除', '移动', '整理', '打印', 'ocr', '扫描',
@@ -95,7 +105,7 @@ class BatchWorker(QThread):
 
     def _run_one(self, f: str) -> tuple[FileResult, str]:
         name = os.path.basename(f)
-        t1 = time.time()
+        t1 = time.monotonic()
         try:
             r = self.processor(f, dict(self.spec.options))
             for action in getattr(r, 'undo', []):
@@ -108,12 +118,12 @@ class BatchWorker(QThread):
                            detail=type(e).__name__ + ': ' + str(e))
         if not r.path:
             r.path = str(f)
-        r.duration_sec = round(time.time() - t1, 2)
+        r.duration_sec = round(time.monotonic() - t1, 2)
         return r, name
 
     # ------------------------------------------------------------------ run
     def run(self):
-        t0 = time.time()
+        t0 = time.monotonic()
         files = list(self.spec.files)
         total = len(files)
         done = ok = fail = skipped = 0
@@ -134,7 +144,7 @@ class BatchWorker(QThread):
                 skipped += 1
             done += 1
             self.file_done.emit(r)
-            self.progress.emit(done, total, name, time.time() - t0)
+            self.progress.emit(done, total, name, time.monotonic() - t0)
 
         def _run_batch_seq():
             for f in files:
@@ -143,7 +153,7 @@ class BatchWorker(QThread):
                 name = os.path.basename(f)
                 # 先发一次进度: 大文件(几百页 PDF)处理时长的分钟级里,
                 # 界面能显示正在处理谁, 而不是一直停在上一个文件的进度上
-                self.progress.emit(done, total, name, time.time() - t0)
+                self.progress.emit(done, total, name, time.monotonic() - t0)
                 r, name = self._run_one(f)
                 _record(r, name)
 
@@ -199,7 +209,7 @@ class BatchWorker(QThread):
                     if not self._cancel:
                         _submit_next(pool)
 
-        duration = time.time() - t0
+        duration = time.monotonic() - t0
         self._write_record(task_id, ok, fail, skipped, duration)
         if self.undo_manifest_path:
             self._write_undo_manifest(task_id)
@@ -240,15 +250,15 @@ class BatchWorker(QThread):
             path = os.path.join(self.records_dir, fname)
             _atomic_write(path, rec)
             update_records_index(self.records_dir, fname, rec)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning('写入任务台账失败 (task_id=%s): %s', task_id, exc)
 
     def _write_undo_manifest(self, task_id: str):
         try:
             manifest = {'task_id': task_id, 'actions': self.undo_actions}
             _atomic_write(self.undo_manifest_path, manifest)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning('写入撤销清单失败 (task_id=%s): %s', task_id, exc)
 
 
 def _jsonable(o):
