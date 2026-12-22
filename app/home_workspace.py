@@ -45,7 +45,7 @@ def suggest_triage_actions(paths: list) -> tuple[str, list]:
         actions = [
             ('扫描件离线 OCR 转 Word', '格式转换', '扫描 PDF → Word (离线 OCR)', 'ocr'),
             ('扫描件离线 OCR 转 Excel', '格式转换', '扫描 PDF → Excel (离线 OCR)', 'excel'),
-            ('PDF 拆分 / 水印 / 加密', 'PDF 工具', None, 'pdf'),
+            ('PDF 整理 / 拆分 / 盖章 / 脱敏', 'PDF 工具', None, 'pdf'),
             ('合并多个 PDF', '合并与拆分', None, 'merge'),
             ('交给 AI 总结或提表', 'AI 智能工作台', None, 'ai'),
         ]

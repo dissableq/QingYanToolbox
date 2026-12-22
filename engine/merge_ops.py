@@ -32,6 +32,14 @@ def merge_files(_path, options):
         else:
             from engine.office_ops import pdf_merge_files
             pdf_merge_files(files, out)
+    elif kind == 'PDF 合并(自动生成书签目录)':
+        from engine.pdf_studio_ops import pdf_merge_with_bookmarks
+        return pdf_merge_with_bookmarks(files, out, add_bookmarks=True)
+    elif kind == 'PDF 双面扫描奇偶交叉合并':
+        if len(files) < 2:
+            raise ValueError('双面扫描奇偶交叉合并至少需要 2 个 PDF（正面奇数页 + 反面偶数页）')
+        from engine.pdf_studio_ops import pdf_interleave_merge
+        return pdf_interleave_merge(files[0], files[1], out, reverse_even=bool(options.get('reverse_even', True)))
     elif kind == 'PDF 每 N 页拆分':
         from pypdf import PdfReader, PdfWriter
         outputs = []

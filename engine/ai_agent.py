@@ -68,7 +68,11 @@ _TOOL_CATALOG_DOC = """可用步骤类型（按需组合 1~N 步，直接完成�
    - "xlsx_extract_images": 提取 Excel 内嵌图片
    - "docx_merge": 合并多个 Word 文档 (options 可填 filename)
    - "pdf_merge": 合并多个 PDF (options 可填 filename)
+   - "pdf_merge_toc": 合并多个 PDF 并自动按文件名生成一级书签目录 (options 可填 filename)
    - "pdf_split": PDF 按页数拆分 (options: {"chunk": 1})
+   - "pdf_compress_strong": PDF 大图/扫描件强力瘦身压缩 (options: {"compress_level": "均衡（推荐 · 144 DPI）"})
+   - "pdf_add_page_numbers": PDF 自动添加动态页码 (options: {"pn_template": "第 {page} 页 / 共 {total} 页", "pn_skip_first": false})
+   - "pdf_redact": PDF 敏感信息(手机号/身份证/邮箱/银行卡/关键词)永久涂黑脱敏 (options: {"redact_keywords": ""})
    - "pdf_reorder": PDF 页面倒序或提取奇偶页 (options: {"reorder_mode": "页面倒序"|"仅保留奇数页"|"仅保留偶数页"})
    - "pdf_grayscale": PDF 转黑白灰度省墨
    - "pdf_extract_toc": 提取 PDF 书签目录为 TXT
@@ -433,6 +437,22 @@ def _run_toolbox_step(step: dict, orig_files: list, prev_outputs: list,
         results.append(merge_ops.merge_files(target_files[0], {
             'files': target_files, 'type': 'PDF 合并', 'destination': dst,
         }))
+    elif op == 'pdf_merge_toc':
+        dst = ai_builders.resolve_out_path(out_dir, opts.get('filename') or '合并文档_含目录.pdf', unique=True)
+        from engine import pdf_studio_ops
+        results.append(pdf_studio_ops.pdf_merge_with_bookmarks(target_files, dst, add_bookmarks=True))
+    elif op == 'pdf_compress_strong':
+        from engine import pdf_studio_ops
+        for f in target_files:
+            results.append(pdf_studio_ops.pdf_compress_strong(f, {**opts, 'out_dir': out_dir}))
+    elif op == 'pdf_add_page_numbers':
+        from engine import pdf_studio_ops
+        for f in target_files:
+            results.append(pdf_studio_ops.pdf_add_page_numbers(f, {**opts, 'out_dir': out_dir}))
+    elif op == 'pdf_redact':
+        from engine import pdf_studio_ops
+        for f in target_files:
+            results.append(pdf_studio_ops.pdf_redact_text(f, {**opts, 'out_dir': out_dir}))
     elif op == 'pdf_split':
         results.append(merge_ops.merge_files(target_files[0], {
             'files': target_files, 'type': 'PDF 每 N 页拆分',

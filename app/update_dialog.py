@@ -126,7 +126,7 @@ class UpdateDialog(QDialog):
     def __init__(self, parent=None, auto_check: bool = True):
         super().__init__(parent)
         self.main = parent
-        self.current_version = str(getattr(parent, 'APP_VERSION', '5.11.0') or '5.11.0')
+        self.current_version = str(getattr(parent, 'APP_VERSION', '5.12.0') or '5.12.0')
         self._theme = getattr(parent, 'theme', None)
         self._check_worker: Optional[_CheckUpdateWorker] = None
         self._dl_worker: Optional[_DownloadUpdateWorker] = None

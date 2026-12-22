@@ -5,13 +5,14 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QListWidget, QMessageBox,
                                QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from app import icons
 from app.design import PageHeader
 from app.layouts import WrapRow
+from app.pages.base import install_scroll_wheel_guard, make_combo
 
 
 class FileDropList(QListWidget):
@@ -85,6 +86,12 @@ class MergePage(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(cb)
             brow.addWidget(b)
+        self.org_btn = QPushButton('可视化页面整理工作台…')
+        self.org_btn.setProperty('chip', True)
+        self.org_btn.setCursor(Qt.PointingHandCursor)
+        self.org_btn.setToolTip('将列表中的 PDF 载入缩略图网格自由拖拽排序、单页旋转、插空白页或按断点拆分')
+        self.org_btn.clicked.connect(self.open_organizer)
+        brow.addWidget(self.org_btn)
         brow.addStretch(1)
         lv.addLayout(brow)
         v.addWidget(list_card, 1)
@@ -95,23 +102,30 @@ class MergePage(QWidget):
         ov.setContentsMargins(16, 12, 16, 12)
         form = QFormLayout()
         form.setSpacing(10)
-        self.type_box = QComboBox()
-        self.type_box.addItems(('PDF 合并', 'PDF 每 N 页拆分', '文本合并',
-                                'Word 合并(追加段落)', 'Excel 合并(多 Sheet)',
-                                'Excel 纵向合并(同结构单 Sheet)',
-                                'PPT 合并', '图片拼接长图', '图片合并 PDF'))
+        self.type_box = make_combo((
+            'PDF 合并', 'PDF 合并(自动生成书签目录)', 'PDF 双面扫描奇偶交叉合并',
+            'PDF 每 N 页拆分', '文本合并',
+            'Word 合并(追加段落)', 'Excel 合并(多 Sheet)',
+            'Excel 纵向合并(同结构单 Sheet)',
+            'PPT 合并', '图片拼接长图', '图片合并 PDF',
+        ))
         form.addRow('合并类型', self.type_box)
         self.chunk = QSpinBox()
         self.chunk.setValue(1)
         self.chunk.setRange(1, 10000)
+        install_scroll_wheel_guard(self.chunk)
         form.addRow('每份页数(拆分)', self.chunk)
         self.pdf_bookmarks_cb = QCheckBox('合并 PDF 时按原文件名自动生成一级书签目录', opt_card)
         self.pdf_bookmarks_cb.setChecked(True)
         form.addRow('PDF 目录书签', self.pdf_bookmarks_cb)
+        self.reverse_even_cb = QCheckBox('反面（第 2 个 PDF）为倒序扫描', opt_card)
+        self.reverse_even_cb.setChecked(True)
+        form.addRow('双面顺序', self.reverse_even_cb)
+        self._merge_form = form
         ov.addLayout(form)
         v.addWidget(opt_card)
-        self.type_box.currentTextChanged.connect(self._sync_merge_options)
-        self._sync_merge_options(self.type_box.currentText())
+        self.type_box.currentTextChanged.connect(self._sync_mode_fields)
+        self._sync_mode_fields(self.type_box.currentText())
 
         action_bar = QFrame()
         action_bar.setProperty('actionBar', True)
@@ -160,10 +174,38 @@ class MergePage(QWidget):
         if n:
             self.main.show_status(f'已从拖放加入 {n} 项')
 
-    def _sync_merge_options(self, kind: str):
+    def _sync_mode_fields(self, kind: str):
         is_pdf_merge = (kind == 'PDF 合并')
+        is_split = (kind == 'PDF 每 N 页拆分')
+        is_duplex = (kind == 'PDF 双面扫描奇偶交叉合并')
         self.pdf_bookmarks_cb.setEnabled(is_pdf_merge)
         self.pdf_bookmarks_cb.setVisible(is_pdf_merge)
+        lbl_b = self._merge_form.labelForField(self.pdf_bookmarks_cb)
+        if lbl_b is not None:
+            lbl_b.setVisible(is_pdf_merge)
+        self.chunk.setEnabled(is_split)
+        self.chunk.setVisible(is_split)
+        lbl_c = self._merge_form.labelForField(self.chunk)
+        if lbl_c is not None:
+            lbl_c.setVisible(is_split)
+        self.reverse_even_cb.setEnabled(is_duplex)
+        self.reverse_even_cb.setVisible(is_duplex)
+        lbl_r = self._merge_form.labelForField(self.reverse_even_cb)
+        if lbl_r is not None:
+            lbl_r.setVisible(is_duplex)
+
+    _sync_merge_options = _sync_mode_fields
+
+    def open_organizer(self):
+        from app.pdf_organizer_dialog import PdfOrganizerDialog
+
+        pdfs = [
+            self.listw.item(i).text()
+            for i in range(self.listw.count())
+            if self.listw.item(i).text().lower().endswith('.pdf')
+        ]
+        dlg = PdfOrganizerDialog(self.main, initial_pdfs=pdfs, parent=self)
+        dlg.exec()
 
     def clear_list(self):
         self.listw.clear()
@@ -211,7 +253,10 @@ class MergePage(QWidget):
         if kind == 'PDF 每 N 页拆分':
             out = QFileDialog.getExistingDirectory(self, '选择拆分输出目录')
         else:
-            extension = {'PDF 合并': 'pdf', '文本合并': 'txt', 'Word 合并(追加段落)': 'docx',
+            extension = {'PDF 合并': 'pdf',
+                         'PDF 合并(自动生成书签目录)': 'pdf',
+                         'PDF 双面扫描奇偶交叉合并': 'pdf',
+                         '文本合并': 'txt', 'Word 合并(追加段落)': 'docx',
                          'Excel 合并(多 Sheet)': 'xlsx',
                          'Excel 纵向合并(同结构单 Sheet)': 'xlsx',
                          'PPT 合并': 'pptx',
@@ -223,7 +268,8 @@ class MergePage(QWidget):
         spec = TaskSpec('merge', self.title, [files[0]],
                         {'files': files, 'type': kind, 'destination': out,
                          'chunk': self.chunk.value(),
-                         'pdf_bookmarks': self.pdf_bookmarks_cb.isChecked()})
+                         'pdf_bookmarks': self.pdf_bookmarks_cb.isChecked(),
+                         'reverse_even': bool(self.reverse_even_cb.isChecked())})
         self.worker = BatchWorker(spec, merge_files, self.main.RECORDS_DIR, self.main.UNDO_MANIFEST)
         self.worker.progress.connect(self.main.on_progress)
         self.worker.finished_all.connect(self._merge_finished)

@@ -2565,6 +2565,257 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
             bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
             self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
 
+    def test_v512_pdf_studio_and_organizer(self):
+        import random
+        import time
+        from PySide6.QtCore import QEventLoop, QTimer
+        from app.pages.features.pdf_page import PdfPage
+        from app.pages.special.merge_page import MergePage
+        from app.pdf_organizer_dialog import PdfOrganizerDialog
+        from engine import pdf_studio_ops
+
+        pdf_dir = self.root / 'pdf_v511'
+        out_dir = self.root / 'pdf_v511_out'
+        pdf_dir.mkdir()
+        out_dir.mkdir()
+
+        def make_text_pdf(fname: str, labels: list[str], toc_entries: list | None = None):
+            p = pdf_dir / fname
+            d = pymupdf.open()
+            for lbl in labels:
+                pg = d.new_page(width=595, height=842)
+                pg.insert_text((72, 120), lbl, fontsize=20)
+            if toc_entries:
+                d.set_toc(toc_entries)
+            d.save(p)
+            d.close()
+            return p
+
+        # 1) Merge with auto TOC bookmarks + nested child bookmark preservation
+        ch_a = make_text_pdf('chapter_alpha.pdf', ['Alpha-1', 'Alpha-2'], [[1, 'SubAlpha', 1]])
+        ch_b = make_text_pdf('chapter_beta.pdf', ['Beta-1', 'Beta-2'])
+        merged_toc = out_dir / 'merged_toc.pdf'
+        r_mt = pdf_studio_ops.pdf_merge_with_bookmarks([str(ch_a), str(ch_b)], str(merged_toc), add_bookmarks=True)
+        self.assertEqual(r_mt.status, 'ok', r_mt.detail)
+        with pymupdf.open(merged_toc) as dm:
+            self.assertEqual(len(dm), 4)
+            toc = dm.get_toc()
+            titles = [t[1] for t in toc]
+            self.assertIn('chapter_alpha', titles)
+            self.assertIn('SubAlpha', titles)
+            self.assertIn('chapter_beta', titles)
+            beta_entry = next(t for t in toc if t[1] == 'chapter_beta')
+            self.assertEqual(beta_entry[2], 3)
+
+        # 2) Duplex scan odd/even interleave merge (reversed even back scan)
+        odd_p = make_text_pdf('odd_front.pdf', ['Page-1', 'Page-3', 'Page-5'])
+        even_p = make_text_pdf('even_back_rev.pdf', ['Page-6', 'Page-4', 'Page-2'])
+        inter_p = out_dir / 'duplex_restored.pdf'
+        r_dup = pdf_studio_ops.pdf_interleave_merge(str(odd_p), str(even_p), str(inter_p), reverse_even=True)
+        self.assertEqual(r_dup.status, 'ok', r_dup.detail)
+        with pymupdf.open(inter_p) as di:
+            self.assertEqual(len(di), 6)
+            texts = [pg.get_text('text').strip() for pg in di]
+            self.assertEqual(texts, ['Page-1', 'Page-2', 'Page-3', 'Page-4', 'Page-5', 'Page-6'])
+
+        # 3) Multi-range custom split (1-2; 3-5; 6)
+        r_sr = pdf_studio_ops.pdf_split_by_ranges(str(inter_p), {
+            'split_ranges': '1-2; 3-5; 6', 'out_dir': str(out_dir / 'split_rng'),
+        })
+        self.assertEqual(r_sr.status, 'ok', r_sr.detail)
+        self.assertEqual(len(r_sr.outputs), 3)
+        counts_sr = []
+        for fp in r_sr.outputs:
+            with pymupdf.open(fp) as df:
+                counts_sr.append(len(df))
+        self.assertEqual(counts_sr, [2, 3, 1])
+
+        # 4) Bookmark/chapter split
+        r_sb = pdf_studio_ops.pdf_split_by_bookmarks(str(merged_toc), {'out_dir': str(out_dir / 'split_bm')})
+        self.assertEqual(r_sb.status, 'ok', r_sb.detail)
+        self.assertEqual(len(r_sb.outputs), 2)
+        self.assertIn('chapter_alpha', os.path.basename(r_sb.outputs[0]))
+        self.assertIn('chapter_beta', os.path.basename(r_sb.outputs[1]))
+
+        # 5) Size-limit split & Strong compression on high-entropy image PDF
+        rng = random.Random(42)
+        big_pdf = pdf_dir / 'heavy_scans.pdf'
+        db = pymupdf.open()
+        for pi in range(3):
+            arr_bytes = bytes(rng.randrange(0, 256) for _ in range(900 * 600 * 3))
+            noisy = Image.frombytes('RGB', (900, 600), arr_bytes)
+            img_fp = pdf_dir / f'heavy_{pi}.png'
+            noisy.save(img_fp, 'PNG')
+            pg = db.new_page(width=595, height=400)
+            pg.insert_text((30, 30), f'Selectable Scan Caption {pi + 1}', fontsize=14)
+            pg.insert_image(pymupdf.Rect(30, 50, 565, 380), filename=str(img_fp))
+        db.save(big_pdf)
+        db.close()
+
+        r_sz = pdf_studio_ops.pdf_split_by_size_mb(str(big_pdf), {'max_mb': 0.8, 'out_dir': str(out_dir / 'split_sz')})
+        self.assertEqual(r_sz.status, 'ok', r_sz.detail)
+        self.assertGreaterEqual(len(r_sz.outputs), 2)
+
+        orig_heavy_size = big_pdf.stat().st_size
+        r_comp = pdf_studio_ops.pdf_compress_strong(str(big_pdf), {
+            'compress_level': '极限瘦身（小体积 · 100 DPI）',
+            'out_dir': str(out_dir / 'slim'),
+        })
+        self.assertEqual(r_comp.status, 'ok', r_comp.detail)
+        slim_size = Path(r_comp.output).stat().st_size
+        self.assertLess(slim_size, orig_heavy_size * 0.65, f'{orig_heavy_size} -> {slim_size}')
+        with pymupdf.open(r_comp.output) as ds:
+            self.assertIn('Selectable Scan Caption 1', ds[0].get_text('text'))
+
+        # 6) Dynamic page numbers (skip cover page)
+        three_p = make_text_pdf('book3.pdf', ['Cover Page', 'Body Page 1', 'Body Page 2'])
+        r_pn = pdf_studio_ops.pdf_add_page_numbers(str(three_p), {
+            'pn_template': '第 {page} 页 / 共 {total} 页',
+            'pn_position': '底部居中',
+            'pn_start': 1,
+            'pn_skip_first': True,
+            'pn_font_size': 11,
+            'out_dir': str(out_dir / 'num'),
+        })
+        self.assertEqual(r_pn.status, 'ok', r_pn.detail)
+        with pymupdf.open(r_pn.output) as dp:
+            self.assertNotIn('共', dp[0].get_text('text'))
+            self.assertIn('第 1 页 / 共 2 页', dp[1].get_text('text').replace('\xa0', ' '))
+            self.assertIn('第 2 页 / 共 2 页', dp[2].get_text('text').replace('\xa0', ' '))
+
+        # 7) Single-page transparent stamp on first page only
+        stamp_img = pdf_dir / 'seal.png'
+        sim = Image.new('RGBA', (160, 160), (200, 30, 30, 190))
+        sim.save(stamp_img, 'PNG')
+        r_st = pdf_studio_ops.pdf_add_stamp(str(three_p), {
+            'stamp_image': str(stamp_img),
+            'stamp_pages': '仅首页',
+            'stamp_position': '右下角',
+            'stamp_scale_pct': 20,
+            'stamp_opacity': 80,
+            'out_dir': str(out_dir / 'stamp'),
+        })
+        self.assertEqual(r_st.status, 'ok', r_st.detail)
+        with pymupdf.open(r_st.output) as dst_doc:
+            self.assertEqual(len(dst_doc[0].get_images(full=True)), 1)
+            self.assertEqual(len(dst_doc[1].get_images(full=True)), 0)
+
+        # 8) Permanent text redaction (true removal from underlying text stream)
+        sec_pdf = pdf_dir / 'secret.pdf'
+        dsec = pymupdf.open()
+        psec = dsec.new_page()
+        psec.insert_text((72, 100), 'Tel 13812345678 ID 110101199001011234 Code QUOTATION_99K', fontsize=14)
+        psec.insert_text((72, 140), 'Public Contract Line Keep This', fontsize=14)
+        dsec.save(sec_pdf)
+        dsec.close()
+
+        r_red = pdf_studio_ops.pdf_redact_text(str(sec_pdf), {
+            'redact_preset': '手机号 + 身份证 + 邮箱 + 银行卡（全部敏感信息）',
+            'redact_keywords': 'QUOTATION_99K',
+            'redact_regex': False,
+            'out_dir': str(out_dir / 'redact'),
+        })
+        self.assertEqual(r_red.status, 'ok', r_red.detail)
+        with pymupdf.open(r_red.output) as dred:
+            red_txt = dred[0].get_text('text')
+            self.assertNotIn('13812345678', red_txt)
+            self.assertNotIn('110101199001011234', red_txt)
+            self.assertNotIn('QUOTATION_99K', red_txt)
+            self.assertIn('Public Contract Line', red_txt)
+
+        # 9) Anti-copy flatten to image PDF
+        r_fl = pdf_studio_ops.pdf_flatten_to_images(str(three_p), {
+            'flatten_dpi': 150, 'out_dir': str(out_dir / 'flat'),
+        })
+        self.assertEqual(r_fl.status, 'ok', r_fl.detail)
+        with pymupdf.open(r_fl.output) as dfl:
+            self.assertEqual(len(dfl), 3)
+            self.assertEqual(dfl[0].get_text('text').strip(), '')
+            self.assertEqual(len(dfl[0].get_images(full=True)), 1)
+
+        # 10) Annotation cleanup
+        annot_pdf = pdf_dir / 'annotated.pdf'
+        da = pymupdf.open()
+        pa = da.new_page()
+        pa.insert_text((72, 100), 'Review target sentence', fontsize=14)
+        pa.add_text_annot((200, 100), 'Please check this note')
+        da.save(annot_pdf)
+        da.close()
+        r_cl = pdf_studio_ops.pdf_clean_annots_and_forms(str(annot_pdf), {
+            'clean_mode': '仅清理批注与高亮', 'out_dir': str(out_dir / 'clean'),
+        })
+        self.assertEqual(r_cl.status, 'ok', r_cl.detail)
+        with pymupdf.open(r_cl.output) as dcl:
+            self.assertEqual(list(dcl[0].annots() or ()), [])
+
+        # 11) Visual PDF Organizer Dialog & UI wiring
+        def wait_org(dlg_obj, timeout=12.0):
+            end = time.monotonic() + timeout
+            while dlg_obj._worker is not None and dlg_obj._worker.isRunning():
+                if time.monotonic() > end:
+                    raise TimeoutError('PdfOrganizerDialog thumbnail load timed out')
+                loop = QEventLoop()
+                QTimer.singleShot(15, loop.quit)
+                loop.exec()
+                APP.processEvents()
+            APP.processEvents()
+
+        win = MainWindow()
+        try:
+            pdf_pg = next(p for p in win.pages if isinstance(p, PdfPage))
+            merge_pg = next(p for p in win.pages if isinstance(p, MergePage))
+            self.assertEqual(len(pdf_pg.OPS), 36)
+            self.assertTrue(hasattr(pdf_pg, 'organizer_btn'))
+            merge_items = [merge_pg.type_box.itemText(i) for i in range(merge_pg.type_box.count())]
+            self.assertIn('PDF 合并(自动生成书签目录)', merge_items)
+            self.assertIn('PDF 双面扫描奇偶交叉合并', merge_items)
+
+            dlg = PdfOrganizerDialog(win, initial_pdfs=[str(ch_a), str(ch_b)], parent=pdf_pg)
+            try:
+                wait_org(dlg)
+                self.assertEqual(len(dlg._pages), 4)
+                dlg.page_list.setCurrentRow(0)
+                dlg._rotate_selected(90)
+                dlg._insert_blank_page()
+                dlg._duplicate_selected()
+                # Now 6 pages total; toggle split marker after index 1
+                dlg.page_list.clearSelection()
+                dlg.page_list.setCurrentRow(1)
+                dlg._toggle_split_mark()
+                self.assertEqual(len(dlg._pages), 6)
+
+                org_out = out_dir / 'org_merged.pdf'
+                res_org = pdf_studio_ops.pdf_build_from_page_specs(dlg._pages, str(org_out))
+                self.assertEqual(res_org.status, 'ok', res_org.detail)
+                with pymupdf.open(org_out) as do:
+                    self.assertEqual(len(do), 6)
+                    self.assertEqual(do[0].rotation % 360, 90)
+
+                cut_idx = [i for i, p in enumerate(dlg._pages[:-1]) if p['uid'] in dlg._split_uids]
+                res_sp = pdf_studio_ops.pdf_split_from_page_specs(dlg._pages, cut_idx, str(out_dir / 'org_split'))
+                self.assertEqual(res_sp.status, 'ok', res_sp.detail)
+                self.assertEqual(len(res_sp.outputs), 2)
+            finally:
+                dlg.reject()
+                APP.processEvents()
+        finally:
+            win.close()
+            win.deleteLater()
+
+        # 12) Zero dingbats or non-BMP emojis across updated modules
+        root_dir = Path(__file__).resolve().parent
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        for rel in (
+            'app/pdf_organizer_dialog.py',
+            'app/pages/features/pdf_page.py',
+            'app/pages/special/merge_page.py',
+            'app/home_registry.py',
+            'engine/pdf_studio_ops.py',
+        ):
+            txt = (root_dir / rel).read_text(encoding='utf-8')
+            bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
+            self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
