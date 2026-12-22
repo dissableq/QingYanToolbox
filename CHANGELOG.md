@@ -1,5 +1,19 @@
 # 更新记录
 
+## 5.13.0 — 2026-12-22
+
+- **修复 PDF 可视化页面整理工作台打开崩溃（`crash.log` 定位）**：
+  - 修复 [pdf_page.py](app/pages/features/pdf_page.py) 中 `PdfPage.open_organizer()` 缺失 `import os` 导致的 `NameError: name 'os' is not defined`。
+  - 修复 [pdf_organizer_dialog.py](app/pdf_organizer_dialog.py) 连续队列加载 PDF 时调用不存在方法 `_start_load_pdfs` 的潜在缺陷，改为 `_start_load_worker`。
+  - 在 [test_maintainability_hardening.py](test_maintainability_hardening.py) 新增基于 `symtable` 的 `test_no_undefined_globals_in_app_and_engine()` 静态守卫，扫描 `app/` 与 `engine/` 全量拦截缺失 `import` 或未定义全局引用。
+- **PDF 可视化删除/操作预览与右侧预览抽屉多页翻页（操作总数扩展至 210 项）**：
+  - 新增 `PdfOperationPreviewDialog`（[pdf_organizer_dialog.py](app/pdf_organizer_dialog.py)）并重写 `PdfPage.build_preview()` / `do_preview()`：在「删除指定页」、「在指定页前/后插入合并 PDF」、「提取页码范围」、「批量旋转」、「插入空白页」、「页面倒序/奇偶页提取」、「每N页拆分」、「按自定义页码段拆分」、「PDF 合并(含书签目录)」及「双面扫描奇偶交叉合并」中点击「预览处理结果」即可直观查看缩略图（红色叉号=将删除、青框=新插入/合并、虚线=拆分位置，双击可放大核对，左下角可一键跳转页面整理工作台，右下角可直接确认执行）。
+  - 升级右侧「预览输出」抽屉（[preview_drawer.py](app/preview_drawer.py)、[base.py](app/pages/base.py)）：多页 PDF 新增「上一页 / 当前页 / 下一页」翻页控件；执行任务前展开预览面板会自动回退预览当前选中的待处理源文件。
+- **新增可视化与批量「在指定页前/后插入合并 PDF」（`engine/pdf_studio_ops.py`、`engine/ai_agent.py`、`app/pdf_organizer_dialog.py`、`PdfPage`）**：
+  - **工作台可视化操作**：在 `PdfOrganizerDialog` 顶部工具条新增「在选中页前插入 PDF…」「在选中页后插入 PDF…」，支持右键任意页面菜单（前后插入合并 PDF、前后插空白页、旋转、复制、删除、设/撤拆分点、放大查看）、直接拖入外部 PDF 文件到指定缩略图位置以及按 `Delete` 键快速删页。
+  - **批处理与 AI 工具联动**：新增 `pdf_insert_pdf_at_page()`（安全支持自插、口令解锁与原子写盘）及 `PdfPage`「在指定页前/后插入合并 PDF」入口（操作总数 `209 → 210`），并同步接入 AI 智能工作台（`pdf_insert_at_page`）。
+- **验证覆盖**：[test_v40.py](test_v40.py) 新增 `test_v513_pdf_insert_at_page_visual_preview_and_organizer_fixes` 全面覆盖引擎前后插/自插、工作台打开回归、队列插入与删页、操作预览弹窗标红/高亮标注与多页预览抽屉翻页。
+
 ## 5.12.0 — 2026-12-22
 
 - **PDF 可视化页面编排工作台与 11 项合并/拆分/压缩/安全精修能力（操作总数扩展至 209 项，无缝融合 `v5.11.0` 全部能力）**：

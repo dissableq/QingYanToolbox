@@ -2,6 +2,8 @@
 """青雁批量工具箱 — PDF 批量工具功能页。"""
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,12 +27,13 @@ class PdfPage(FunctionPage):
     OP_HINTS = {
         'PDF 合并(含书签目录)': '按文件清单顺序合并多个 PDF，自动生成可跳转的一级书签目录（保留原内嵌书签）',
         '双面扫描奇偶交叉合并': '把正面奇数页 PDF（第1个）和反面偶数页 PDF（第2个）交叉合并还原正常页序',
+        '在指定页前/后插入合并 PDF': '把另一份 PDF 的全部页面插入合并到目标 PDF 指定页码之前或之后（可点「预览处理结果」查看效果）',
         '每N页拆分': '把 PDF 按每 N 页拆成多个小文件',
         '按自定义页码段拆分': '用分号分隔多组页码（如 1-3; 4-7; 8-），一次性拆分成对应文件',
         '按书签目录拆分': '按顶层书签章节自动拆成每章一个 PDF，并以章节名命名',
         '按目标大小(MB)拆分': '按体积上限（MB）自动切分为多个分卷，便于应对上传大小限制',
         '提取页码范围': '只保留指定页码范围的页面另存新文件',
-        '删除指定页': '删除指定页码（如 1,3,5-7），其余保留',
+        '删除指定页': '删除指定页码（如 1,3,5-7）；点击「预览处理结果」可查看标红缩略图，或点右上角「可视化页面整理工作台」直接点击删页',
         '删除空白页': '删除没有文字、图片、印章的空白页面',
         '批量旋转': '把所有页面旋转指定角度（顺时针）',
         '插入空白页': '在指定页码前插入一页空白页',
@@ -63,7 +66,7 @@ class PdfPage(FunctionPage):
     desc = ('PDF 批量处理：可视化调页整理、含目录/双面交叉合并、按页数/区间/书签/体积拆分、'
             '强力瘦身压缩、动态页码、盖章签名、永久涂黑脱敏与防复制扁平化')
     OPS = (
-        'PDF 合并(含书签目录)', '双面扫描奇偶交叉合并',
+        'PDF 合并(含书签目录)', '双面扫描奇偶交叉合并', '在指定页前/后插入合并 PDF',
         '每N页拆分', '按自定义页码段拆分', '按书签目录拆分', '按目标大小(MB)拆分',
         '提取页码范围', '删除指定页', '删除空白页', '批量旋转',
         '插入空白页', '页面裁剪', '统一页面尺寸(A4/A3)', '删除页眉页脚(裁边)',
@@ -84,6 +87,7 @@ class PdfPage(FunctionPage):
     }
     OP_FIELDS = {
         '双面扫描奇偶交叉合并': ('reverse_even',),
+        '在指定页前/后插入合并 PDF': ('insert_pdf_edit', 'insert_pdf_btn', 'insert_at', 'insert_position'),
         '每N页拆分': ('chunk',),
         '按自定义页码段拆分': ('split_ranges',),
         '按目标大小(MB)拆分': ('max_mb',),
@@ -185,8 +189,17 @@ class PdfPage(FunctionPage):
         ia = QSpinBox()
         ia.setRange(1, 100000)
         ia.setValue(1)
-        ia.setToolTip('空白页插入位置(第N页前)')
+        ia.setToolTip('空白页插入位置(第N页前) / 插入合并 PDF 时的基准页码')
         self._field(form, 'insert_at', '插入位置', ia)
+        ip = QLineEdit()
+        ip.setPlaceholderText('选择要插入合并的另一份 PDF 文件路径')
+        self._field(form, 'insert_pdf_edit', '待插入 PDF', ip)
+        ipb = QPushButton('选插入的 PDF…')
+        ipb.setCursor(Qt.PointingHandCursor)
+        ipb.clicked.connect(self.pick_insert_pdf)
+        self._field(form, 'insert_pdf_btn', '', ipb)
+        self._field(form, 'insert_position', '插入方位',
+                    _combo(('指定页之前', '指定页之后')))
         cm = QLineEdit()
         cm.setPlaceholderText('左,上,右,下 (pt), 如 20,30,20,30')
         self._field(form, 'crop_margin', '裁剪边距', cm)
@@ -296,6 +309,8 @@ class PdfPage(FunctionPage):
         try:
             self._widgets['reverse_even'].setChecked(True)
             self._widgets['chunk'].setValue(1)
+            self._widgets['insert_at'].setValue(1)
+            self._widgets['insert_position'].setCurrentIndex(0)
             self._widgets['max_mb'].setValue(10.0)
             self._widgets['p_from'].setValue(1)
             self._widgets['pn_template'].setText('第 {page} 页 / 共 {total} 页')
@@ -307,6 +322,12 @@ class PdfPage(FunctionPage):
             self._widgets['stamp_opacity'].setValue(85)
         except Exception:
             pass
+
+    def pick_insert_pdf(self):
+        f, _ = QFileDialog.getOpenFileName(self, '选择要插入合并的 PDF', '',
+                                           'PDF 文件 (*.pdf)')
+        if f:
+            self._widgets['insert_pdf_edit'].setText(f)
 
     def pick_seal(self):
         f, _ = QFileDialog.getOpenFileName(self, '选择印章图片', '',
@@ -324,6 +345,7 @@ class PdfPage(FunctionPage):
         key_map = {
             'PDF 合并(含书签目录)': 'merge_toc',
             '双面扫描奇偶交叉合并': 'interleave',
+            '在指定页前/后插入合并 PDF': 'insert_pdf',
             '每N页拆分': 'split',
             '按自定义页码段拆分': 'split_ranges',
             '按书签目录拆分': 'split_bookmarks',
@@ -362,6 +384,10 @@ class PdfPage(FunctionPage):
         o = {'op': op, 'pdf_op': key_map.get(op, ''), 'op_name': op}
         if op == '双面扫描奇偶交叉合并':
             o['reverse_even'] = bool(self._widgets['reverse_even'].isChecked())
+        elif op == '在指定页前/后插入合并 PDF':
+            o['insert_pdf_path'] = self._widgets['insert_pdf_edit'].text().strip()
+            o['insert_at'] = self._widgets['insert_at'].value()
+            o['insert_position'] = self._widgets['insert_position'].currentText()
         elif op == '每N页拆分':
             o['chunk_size'] = self._widgets['chunk'].value()
         elif op == '按自定义页码段拆分':
@@ -436,6 +462,117 @@ class PdfPage(FunctionPage):
             o['password'] = self._widgets['pwd'].text()
         return o
 
+    def build_preview(self, files, options):
+        import pymupdf
+        from app.pdf_organizer_dialog import parse_delete_pages_1based
+
+        pdf_op = str(options.get('pdf_op') or '')
+        out_set = options.get('out_dir') or '源文件旁自动备份修改 / 另存'
+        pwd = str(options.get('password') or '')
+        rows = []
+        for fp in list(files)[:50]:
+            if os.path.splitext(str(fp))[1].lower() != '.pdf' or not os.path.isfile(fp):
+                continue
+            try:
+                doc = pymupdf.open(fp)
+                try:
+                    if doc.is_encrypted:
+                        doc.authenticate(pwd)
+                    total = len(doc)
+                finally:
+                    doc.close()
+            except Exception as exc:
+                rows.append((os.path.basename(fp), '—', f'无法读取: {exc}', out_set))
+                continue
+
+            if pdf_op == 'del_pages':
+                spec = str(options.get('pages_spec') or '').strip()
+                kill = parse_delete_pages_1based(spec, total)
+                if not spec:
+                    note = '未填页码（可点击预览缩略图查看页号）'
+                elif not kill:
+                    note = f'页码「{spec}」未命中有效页'
+                elif len(kill) >= total:
+                    note = f'危险：将删除全部 {total} 页（执行时将被拦截）'
+                else:
+                    note = f'将删除 {len(kill)} 页，剩余 {total - len(kill)} 页'
+            elif pdf_op == 'insert_pdf':
+                ins_p = str(options.get('insert_pdf_path') or '').strip()
+                ins_at = max(1, int(options.get('insert_at') or 1))
+                pos_txt = '之前' if '后' not in str(options.get('insert_position') or '指定页之前') else '之后'
+                if not ins_p or not os.path.isfile(ins_p):
+                    note = '未选择待插入的 PDF 文件'
+                else:
+                    try:
+                        idoc = pymupdf.open(ins_p)
+                        try:
+                            if idoc.is_encrypted:
+                                idoc.authenticate(pwd)
+                            ins_n = len(idoc)
+                        finally:
+                            idoc.close()
+                        ref_p = min(ins_at, max(1, total))
+                        note = f'在第 {ref_p} 页{pos_txt}插入 {ins_n} 页 → 共 {total + ins_n} 页'
+                    except Exception as exc:
+                        note = f'待插入 PDF 无法读取: {exc}'
+            elif pdf_op == 'extract':
+                pf = max(1, int(options.get('page_from') or 1))
+                pt = int(options.get('page_to') or 0)
+                hi = total if pt <= 0 else min(total, pt)
+                kept = max(0, hi - pf + 1) if pf <= hi else 0
+                note = f'提取第 {pf}–{hi} 页 → 共 {kept} 页'
+            elif pdf_op == 'split':
+                ch = max(1, int(options.get('chunk_size') or 1))
+                parts = (total + ch - 1) // ch if total else 0
+                note = f'每 {ch} 页拆为 1 份 → 预计 {parts} 份'
+            elif pdf_op == 'split_ranges':
+                raw_r = str(options.get('split_ranges') or '').replace('；', ';').strip()
+                segs = [s.strip() for s in raw_r.split(';') if s.strip()]
+                note = f'按自定义页码段拆分 → {len(segs)} 份' if segs else '未填写拆分页码段'
+            elif pdf_op == 'rotate':
+                note = f'全部页面顺时针旋转 {int(options.get("angle") or 90)}°'
+            elif pdf_op == 'insert_blank':
+                note = f'在第 {int(options.get("insert_at") or 1)} 页前插入空白页 → 共 {total + 1} 页'
+            elif pdf_op == 'reorder':
+                note = f'重排方式：{options.get("reorder_mode") or "页面倒序"}'
+            elif pdf_op == 'merge_toc':
+                note = '将按文件顺序合并并生成一级书签目录'
+            elif pdf_op == 'interleave':
+                note = f'双面交叉合并（反面{"倒序" if options.get("reverse_even", True) else "正序"}）'
+            else:
+                note = str(options.get('op') or '')
+            rows.append((os.path.basename(fp), f'{total} 页', note, out_set))
+        if not rows:
+            return None
+        return (('PDF 文件', '总页数', '预计变动说明', '输出设置'), rows)
+
+    def do_preview(self):
+        files = self.current_files()
+        if not files:
+            QMessageBox.information(self, self.main.APP_NAME, '请先选择文件')
+            return
+        options = self.collect_options()
+        visual_ops = (
+            'del_pages', 'insert_pdf', 'extract', 'rotate',
+            'insert_blank', 'reorder', 'split', 'split_ranges',
+            'merge_toc', 'interleave',
+        )
+        pdfs = [f for f in files if os.path.splitext(str(f))[1].lower() == '.pdf' and os.path.isfile(f)]
+        if options.get('pdf_op') in visual_ops and pdfs:
+            from app.pdf_organizer_dialog import PdfOperationPreviewDialog
+
+            dlg = PdfOperationPreviewDialog(
+                self.main,
+                pdfs,
+                options,
+                on_open_organizer=self.open_organizer,
+                on_confirm_run=self.do_run,
+                parent=self,
+            )
+            dlg.exec()
+            return
+        super().do_preview()
+
     def do_run(self):
         options = self.collect_options()
         if options.get('pdf_op') in ('merge_toc', 'interleave'):
@@ -465,6 +602,7 @@ class PdfPage(FunctionPage):
         return {
             'merge_toc': pdf_studio_ops.pdf_merge_toc_op,
             'interleave': pdf_studio_ops.pdf_interleave_op,
+            'insert_pdf': pdf_studio_ops.pdf_insert_pdf_at_page,
             'split': office_ops.pdf_ops,
             'split_ranges': pdf_studio_ops.pdf_split_by_ranges,
             'split_bookmarks': pdf_studio_ops.pdf_split_by_bookmarks,

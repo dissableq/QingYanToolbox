@@ -2764,7 +2764,7 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
         try:
             pdf_pg = next(p for p in win.pages if isinstance(p, PdfPage))
             merge_pg = next(p for p in win.pages if isinstance(p, MergePage))
-            self.assertEqual(len(pdf_pg.OPS), 36)
+            self.assertEqual(len(pdf_pg.OPS), 37)
             self.assertTrue(hasattr(pdf_pg, 'organizer_btn'))
             merge_items = [merge_pg.type_box.itemText(i) for i in range(merge_pg.type_box.count())]
             self.assertIn('PDF 合并(自动生成书签目录)', merge_items)
@@ -2810,6 +2810,207 @@ save_xlsx('费用分类汇总.xlsx', [{'name': '汇总', 'headers': ['类别', '
             'app/pages/features/pdf_page.py',
             'app/pages/special/merge_page.py',
             'app/home_registry.py',
+            'engine/pdf_studio_ops.py',
+        ):
+            txt = (root_dir / rel).read_text(encoding='utf-8')
+            bad = [ch for ch in txt if ch in forbidden or ord(ch) > 0xFFFF]
+            self.assertEqual(bad, [], f'Unexpected dingbat/emoji in {rel}: {bad[:5]}')
+
+    def test_v513_pdf_insert_at_page_visual_preview_and_organizer_fixes(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        from app.pages.features.pdf_page import PdfPage
+        from app.pdf_organizer_dialog import PdfOperationPreviewDialog, PdfOrganizerDialog
+        from app.preview_drawer import FilePreviewDrawer
+        from engine import pdf_studio_ops
+
+        pdf_dir = self.root / 'pdf_v513'
+        out_dir = self.root / 'pdf_v513_out'
+        pdf_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        def make_pdf(filename: str, labels: list[str]) -> Path:
+            p = pdf_dir / filename
+            doc = pymupdf.open()
+            for lbl in labels:
+                pg = doc.new_page(width=400, height=560)
+                pg.insert_text((48, 90), lbl, fontsize=18)
+            doc.save(str(p))
+            doc.close()
+            return p
+
+        def read_pages(path: str) -> list[str]:
+            with pymupdf.open(path) as d:
+                return [pg.get_text('text').strip() for pg in d]
+
+        base_p = make_pdf('base.pdf', ['B1', 'B2', 'B3'])
+        ins_p = make_pdf('ins.pdf', ['I1', 'I2'])
+
+        # 1) Engine: pdf_insert_pdf_at_page before/after/end/self/empty
+        r_skip = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {'insert_pdf_path': ''})
+        self.assertEqual(r_skip.status, 'skipped')
+
+        r_b1 = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {
+            'insert_pdf_path': str(ins_p), 'insert_at': 1, 'insert_position': '指定页之前',
+            'out_dir': str(out_dir / 'b1'),
+        })
+        self.assertEqual(r_b1.status, 'ok', r_b1.detail)
+        self.assertEqual(read_pages(r_b1.output), ['I1', 'I2', 'B1', 'B2', 'B3'])
+
+        r_a1 = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {
+            'insert_pdf_path': str(ins_p), 'insert_at': 1, 'insert_position': '指定页之后',
+            'out_dir': str(out_dir / 'a1'),
+        })
+        self.assertEqual(r_a1.status, 'ok', r_a1.detail)
+        self.assertEqual(read_pages(r_a1.output), ['B1', 'I1', 'I2', 'B2', 'B3'])
+
+        r_b3 = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {
+            'insert_pdf_path': str(ins_p), 'insert_at': 3, 'insert_position': '指定页之前',
+            'out_dir': str(out_dir / 'b3'),
+        })
+        self.assertEqual(r_b3.status, 'ok', r_b3.detail)
+        self.assertEqual(read_pages(r_b3.output), ['B1', 'B2', 'I1', 'I2', 'B3'])
+
+        r_end = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {
+            'insert_pdf_path': str(ins_p), 'insert_at': 99, 'insert_position': '指定页之后',
+            'out_dir': str(out_dir / 'end'),
+        })
+        self.assertEqual(r_end.status, 'ok', r_end.detail)
+        self.assertEqual(read_pages(r_end.output), ['B1', 'B2', 'B3', 'I1', 'I2'])
+
+        r_self = pdf_studio_ops.pdf_insert_pdf_at_page(str(base_p), {
+            'insert_pdf_path': str(base_p), 'insert_at': 2, 'insert_position': '指定页之后',
+            'out_dir': str(out_dir / 'self'),
+        })
+        self.assertEqual(r_self.status, 'ok', r_self.detail)
+        self.assertEqual(read_pages(r_self.output), ['B1', 'B2', 'B1', 'B2', 'B3', 'B3'])
+
+        # 2) FilePreviewDrawer multi-page PDF pagination
+        drawer = FilePreviewDrawer()
+        try:
+            self.assertEqual(drawer.preview_file(str(base_p)), 'pdf')
+            self.assertEqual(drawer.pdf_page_lbl.text(), '1 / 3')
+            self.assertFalse(drawer.pdf_prev_btn.isEnabled())
+            self.assertTrue(drawer.pdf_next_btn.isEnabled())
+            drawer.pdf_next_btn.click()
+            self.assertEqual(drawer.pdf_page_lbl.text(), '2 / 3')
+            self.assertTrue(drawer.pdf_prev_btn.isEnabled())
+            drawer.pdf_next_btn.click()
+            self.assertEqual(drawer.pdf_page_lbl.text(), '3 / 3')
+            self.assertFalse(drawer.pdf_next_btn.isEnabled())
+            drawer.pdf_prev_btn.click()
+            self.assertEqual(drawer.pdf_page_lbl.text(), '2 / 3')
+        finally:
+            drawer.close()
+
+        # 3) MainWindow: PdfPage.open_organizer() crash fix + pre-run preview + visual preview dialog
+        from app.main import MainWindow
+
+        def wait_for(dlg_obj, cond):
+            loop = QEventLoop()
+            timer = QTimer()
+            timer.setInterval(40)
+            elapsed = {'ms': 0}
+
+            def tick():
+                elapsed['ms'] += 40
+                if cond() or elapsed['ms'] > 8000:
+                    timer.stop()
+                    loop.quit()
+
+            timer.timeout.connect(tick)
+            timer.start()
+            loop.exec()
+            self.assertTrue(cond(), 'Timed out waiting for organizer worker')
+
+        win = MainWindow()
+        try:
+            pdf_pg = next(p for p in win.pages if isinstance(p, PdfPage))
+            pdf_pg.file_edit.setText(str(base_p))
+            pdf_pg._refresh_file_stats()
+
+            # Pre-run drawer preview falls back to selected input PDF
+            pdf_pg.preview_drawer_btn.setChecked(True)
+            APP.processEvents()
+            self.assertIn('base.pdf', pdf_pg.preview_drawer.title_lbl.text())
+            self.assertEqual(pdf_pg.preview_drawer.pdf_page_lbl.text(), '1 / 3')
+            pdf_pg.preview_drawer_btn.setChecked(False)
+
+            # PdfPage.open_organizer() no longer raises NameError: os
+            captured = {}
+
+            def fake_exec(dlg_self):
+                captured['dlg'] = dlg_self
+                wait_for(dlg_self, lambda: dlg_self._worker is None and len(dlg_self._pages) == 3)
+                return 0
+
+            with patch.object(PdfOrganizerDialog, 'exec', fake_exec):
+                pdf_pg.open_organizer()
+            self.assertIn('dlg', captured)
+            self.assertEqual(len(captured['dlg']._pages), 3)
+
+            # PdfPage.build_preview + PdfOperationPreviewDialog for delete & insert_pdf
+            del_opts = {'op': '删除指定页', 'pdf_op': 'del_pages', 'pages_spec': '2', 'out_dir': str(out_dir)}
+            hdr, rows = pdf_pg.build_preview([str(base_p)], del_opts)
+            self.assertEqual(len(rows), 1)
+            self.assertIn('删除 1 页', rows[0][2])
+            pdlg = PdfOperationPreviewDialog(win, [str(base_p)], del_opts, parent=pdf_pg)
+            try:
+                self.assertIn('删除 1 页', pdlg.summary_lbl.text())
+                self.assertEqual(pdlg.preview_list.count(), 3)
+                self.assertEqual(pdlg._cards[1]['badge'], 'delete')
+            finally:
+                pdlg.close()
+
+            ins_opts = {
+                'op': '在指定页前/后插入合并 PDF',
+                'pdf_op': 'insert_pdf',
+                'insert_pdf_path': str(ins_p),
+                'insert_at': 2,
+                'insert_position': '指定页之后',
+                'out_dir': str(out_dir),
+            }
+            idlg = PdfOperationPreviewDialog(win, [str(base_p)], ins_opts, parent=pdf_pg)
+            try:
+                self.assertEqual(idlg.preview_list.count(), 5)
+                self.assertEqual([c['badge'] for c in idlg._cards], ['', '', 'insert', 'insert', ''])
+            finally:
+                idlg.close()
+
+            # 4) PdfOrganizerDialog: insert before/after + queued worker + delete + export
+            odlg = PdfOrganizerDialog(win, initial_pdfs=[str(base_p)], parent=pdf_pg)
+            try:
+                wait_for(odlg, lambda: odlg._worker is None and len(odlg._pages) == 3)
+                # Insert ins.pdf AFTER page 2 (index 1) and BEFORE page 1 (index 0) back-to-back to exercise queue
+                uid_p2 = odlg._pages[1]['uid']
+                uid_p1 = odlg._pages[0]['uid']
+                odlg._queue_load_pdfs([str(ins_p)], anchor_uid=uid_p2, mode='after')
+                odlg._queue_load_pdfs([str(ins_p)], anchor_uid=uid_p1, mode='before')
+                wait_for(odlg, lambda: odlg._worker is None and len(odlg._pages) == 7)
+                exp_p = str(out_dir / 'org_queued.pdf')
+                res_q = pdf_studio_ops.pdf_build_from_page_specs(odlg._pages, exp_p)
+                self.assertEqual(res_q.status, 'ok', res_q.detail)
+                self.assertEqual(read_pages(exp_p), ['I1', 'I2', 'B1', 'B2', 'I1', 'I2', 'B3'])
+
+                # Delete first page (index 0 = I1) and verify remaining sequence
+                odlg.page_list.clearSelection()
+                odlg.page_list.setCurrentRow(0)
+                odlg._delete_selected()
+                self.assertEqual(len(odlg._pages), 6)
+            finally:
+                odlg.reject()
+                APP.processEvents()
+        finally:
+            win.close()
+            win.deleteLater()
+
+        # 5) Zero dingbats or non-BMP emojis across touched modules
+        root_dir = Path(__file__).resolve().parent
+        forbidden = set('✔✘⚠✕▾①②③●○')
+        for rel in (
+            'app/pdf_organizer_dialog.py',
+            'app/preview_drawer.py',
+            'app/pages/base.py',
+            'app/pages/features/pdf_page.py',
             'engine/pdf_studio_ops.py',
         ):
             txt = (root_dir / rel).read_text(encoding='utf-8')

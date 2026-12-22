@@ -232,6 +232,7 @@ class FunctionPage(QWidget):
         self.file_list.setMaximumHeight(220)
         self.file_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.file_list.customContextMenuRequested.connect(self._file_menu)
+        self.file_list.itemSelectionChanged.connect(self._on_input_file_selected)
         fv.addWidget(self.file_list)
         left.addWidget(file_box)
 
@@ -610,6 +611,9 @@ class FunctionPage(QWidget):
             self.file_list.clear()
         if hasattr(self, 'run_hint'):
             self._update_run_hint()
+        if (hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible()
+                and self.result_table.rowCount() == 0):
+            self._preview_current_result()
 
     def current_files(self):
         from engine.core import collect_files
@@ -1418,6 +1422,11 @@ class FunctionPage(QWidget):
         if hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible():
             self._preview_current_result()
 
+    def _on_input_file_selected(self):
+        if (hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible()
+                and self.result_table.rowCount() == 0):
+            self._preview_current_result()
+
     def _preview_current_result(self):
         if not hasattr(self, 'preview_drawer'):
             return
@@ -1434,6 +1443,20 @@ class FunctionPage(QWidget):
                     target = out_p
                 elif src_p and os.path.exists(src_p):
                     target = src_p
+        if not target and self.result_table.rowCount() == 0:
+            cur_in = self.file_list.currentItem() if hasattr(self, 'file_list') else None
+            if cur_in is not None:
+                in_p = cur_in.toolTip() or ''
+                if in_p and os.path.isfile(in_p):
+                    target = in_p
+            if not target:
+                try:
+                    for fp in self.current_files():
+                        if fp and os.path.isfile(fp):
+                            target = fp
+                            break
+                except Exception:
+                    pass
         self.preview_drawer.preview_file(target)
 
     def on_cancelled(self):

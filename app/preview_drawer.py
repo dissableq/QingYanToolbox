@@ -60,6 +60,9 @@ class FilePreviewDrawer(QFrame):
         self.main = main_window
         self._current_path = ''
         self._current_ext = ''
+        self._pdf_page_idx = 0
+        self._pdf_page_count = 0
+        self._pdf_sz = ''
         self.setObjectName('filePreviewDrawer')
         self.setProperty('surfaceCard', True)
         self.setMinimumHeight(130)
@@ -78,6 +81,22 @@ class FilePreviewDrawer(QFrame):
         self.meta_lbl = QLabel('')
         self.meta_lbl.setProperty('role', 'pill')
         self.meta_lbl.hide()
+        self.pdf_prev_btn = QPushButton('上一页', self)
+        self.pdf_prev_btn.setObjectName('previewPdfPrev')
+        self.pdf_prev_btn.setProperty('chip', True)
+        self.pdf_prev_btn.setCursor(Qt.PointingHandCursor)
+        self.pdf_prev_btn.clicked.connect(lambda: self._step_pdf_page(-1))
+        self.pdf_prev_btn.hide()
+        self.pdf_page_lbl = QLabel('', self)
+        self.pdf_page_lbl.setObjectName('previewPdfPageLbl')
+        self.pdf_page_lbl.setProperty('role', 'muted')
+        self.pdf_page_lbl.hide()
+        self.pdf_next_btn = QPushButton('下一页', self)
+        self.pdf_next_btn.setObjectName('previewPdfNext')
+        self.pdf_next_btn.setProperty('chip', True)
+        self.pdf_next_btn.setCursor(Qt.PointingHandCursor)
+        self.pdf_next_btn.clicked.connect(lambda: self._step_pdf_page(1))
+        self.pdf_next_btn.hide()
         self.open_btn = QPushButton('打开文件')
         self.open_btn.setProperty('compact', True)
         self.open_btn.setCursor(Qt.PointingHandCursor)
@@ -96,6 +115,9 @@ class FilePreviewDrawer(QFrame):
         hdr.addWidget(self._type_icon)
         hdr.addWidget(self.title_lbl, 1)
         hdr.addWidget(self.meta_lbl)
+        hdr.addWidget(self.pdf_prev_btn)
+        hdr.addWidget(self.pdf_page_lbl)
+        hdr.addWidget(self.pdf_next_btn)
         hdr.addWidget(self.open_btn)
         hdr.addWidget(self.close_btn)
         v.addLayout(hdr)
@@ -161,9 +183,57 @@ class FilePreviewDrawer(QFrame):
                 except OSError:
                     pass
 
+    def _set_pdf_nav_visible(self, visible: bool):
+        for w in (self.pdf_prev_btn, self.pdf_page_lbl, self.pdf_next_btn):
+            w.setVisible(bool(visible))
+
+    def _step_pdf_page(self, delta: int):
+        if self._current_ext != '.pdf' or self._pdf_page_count <= 1:
+            return
+        nxt = max(0, min(self._pdf_page_count - 1, self._pdf_page_idx + int(delta)))
+        if nxt != self._pdf_page_idx:
+            self._render_pdf_page(nxt)
+
+    def _render_pdf_page(self, page_idx: int) -> None:
+        import pymupdf
+
+        if not self._current_path or not os.path.isfile(self._current_path):
+            return
+        doc = pymupdf.open(self._current_path)
+        try:
+            if doc.is_encrypted:
+                doc.authenticate('')
+            n_pages = len(doc)
+            self._pdf_page_count = n_pages
+            if n_pages == 0:
+                self._set_pdf_nav_visible(False)
+                return
+            idx = max(0, min(n_pages - 1, int(page_idx)))
+            pix = doc[idx].get_pixmap(matrix=pymupdf.Matrix(1.35, 1.35), alpha=False)
+            qimg = QImage(bytes(pix.samples), pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+            pm = QPixmap.fromImage(qimg)
+        finally:
+            doc.close()
+        if pm.width() > 680 or pm.height() > 620:
+            pm = pm.scaled(680, 620, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._pdf_page_idx = idx
+        sz = self._pdf_sz
+        self.meta_lbl.setText(f'PDF 第 {idx + 1}/{n_pages} 页' + (f' · {sz}' if sz else ''))
+        self.meta_lbl.show()
+        self.pdf_page_lbl.setText(f'{idx + 1} / {n_pages}')
+        self.pdf_prev_btn.setEnabled(idx > 0)
+        self.pdf_next_btn.setEnabled(idx < n_pages - 1)
+        self._set_pdf_nav_visible(n_pages > 1)
+        self.img_lbl.setPixmap(pm)
+        self.stack.setCurrentIndex(1)
+
     def clear_preview(self, message: str = '点击结果表中的任意文件即可在此快速预览'):
         self._current_path = ''
         self._current_ext = ''
+        self._pdf_page_idx = 0
+        self._pdf_page_count = 0
+        self._pdf_sz = ''
+        self._set_pdf_nav_visible(False)
         self.title_lbl.setText('输出预览')
         self.meta_lbl.setText('')
         self.meta_lbl.hide()
@@ -179,6 +249,10 @@ class FilePreviewDrawer(QFrame):
     def preview_file(self, path: str) -> str:
         """Load an inline preview for the given file path and return its detected kind."""
         clean = str(path or '').strip()
+        self._set_pdf_nav_visible(False)
+        self._pdf_page_idx = 0
+        self._pdf_page_count = 0
+        self._pdf_sz = ''
         if not clean or not os.path.exists(clean):
             self.clear_preview('点击结果表中的任意文件即可在此快速预览')
             return 'empty'
@@ -255,17 +329,11 @@ class FilePreviewDrawer(QFrame):
                         self.empty_lbl.setText('空白 PDF（0 页）')
                         self.stack.setCurrentIndex(0)
                         return 'pdf'
-                    pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(1.35, 1.35), alpha=False)
-                    qimg = QImage(bytes(pix.samples), pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
-                    pm = QPixmap.fromImage(qimg)
                 finally:
                     doc.close()
-                if pm.width() > 680 or pm.height() > 620:
-                    pm = pm.scaled(680, 620, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self.meta_lbl.setText(f'PDF 第 1/{n_pages} 页' + (f' · {sz}' if sz else ''))
-                self.meta_lbl.show()
-                self.img_lbl.setPixmap(pm)
-                self.stack.setCurrentIndex(1)
+                self._pdf_page_count = n_pages
+                self._pdf_sz = sz
+                self._render_pdf_page(0)
                 return 'pdf'
 
             if ext in ('.docx', '.docm'):

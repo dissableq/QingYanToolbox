@@ -16,13 +16,16 @@ from PySide6.QtGui import (
     QColor,
     QIcon,
     QImage,
+    QKeySequence,
     QPainter,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -31,6 +34,7 @@ from PySide6.QtWidgets import (
     QListView,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -71,8 +75,14 @@ def _rotate_pil_cw(im, deg: int):
     return im.rotate(-d, expand=True)
 
 
-def _decorate_thumb(raw_im, rotation: int, split_after: bool, theme=None) -> QPixmap:
-    """生成带圆润投影纸框、实时旋转效果及右缘拆分标记的缩略图。"""
+def _decorate_thumb(
+    raw_im,
+    rotation: int,
+    split_after: bool,
+    theme=None,
+    badge: str = '',
+) -> QPixmap:
+    """生成带圆润投影纸框、实时旋转效果、操作状态角标及右缘拆分标记的缩略图。"""
     box_w, box_h = 132, 174
     pm = QPixmap(box_w, box_h)
     pm.fill(Qt.transparent)
@@ -119,8 +129,28 @@ def _decorate_thumb(raw_im, rotation: int, split_after: bool, theme=None) -> QPi
         p.setPen(muted_c)
         p.drawText(paper_rect, Qt.AlignCenter, '空白页')
 
+    border_pen = QPen(line_c, 1.0)
+    if badge == 'delete':
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(220, 38, 38, 52))
+        p.drawRect(paper_rect)
+        red_c = QColor('#DC2626')
+        p.setPen(QPen(red_c, 2.2))
+        p.drawLine(paper_rect.topLeft(), paper_rect.bottomRight())
+        p.drawLine(paper_rect.topRight(), paper_rect.bottomLeft())
+        border_pen = QPen(red_c, 2.0)
+    elif badge == 'insert':
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 107, 107, 36))
+        p.drawRect(paper_rect)
+        border_pen = QPen(accent, 2.5)
+    elif badge == 'dim':
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(240, 244, 243, 145))
+        p.drawRect(paper_rect)
+
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(line_c, 1.0))
+    p.setPen(border_pen)
     p.drawRect(paper_rect)
 
     if split_after:
@@ -129,6 +159,46 @@ def _decorate_thumb(raw_im, rotation: int, split_after: bool, theme=None) -> QPi
         p.drawLine(QPoint(round(bar_x), 8), QPoint(round(bar_x), box_h - 8))
     p.end()
     return pm
+
+
+class _OrganizerListWidget(QListWidget):
+    """支持内部拖拽排序 + 外部拖入 PDF 文件直接插入到指定位置。"""
+
+    external_pdfs_dropped = Signal(list, int)
+
+    def _external_pdf_paths(self, mime) -> list[str]:
+        if mime is None or not mime.hasUrls():
+            return []
+        out = []
+        for u in mime.urls():
+            fp = u.toLocalFile()
+            if fp and os.path.isfile(fp) and os.path.splitext(fp)[1].lower() == '.pdf':
+                out.append(fp)
+        return out
+
+    def dragEnterEvent(self, event):
+        if event.source() is not self and self._external_pdf_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.source() is not self and self._external_pdf_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if event.source() is not self:
+            pdfs = self._external_pdf_paths(event.mimeData())
+            if pdfs:
+                pos = event.position().toPoint() if hasattr(event, 'position') else event.pos()
+                it = self.itemAt(pos)
+                row = self.row(it) if it is not None else -1
+                self.external_pdfs_dropped.emit(pdfs, row)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
 
 
 class _ThumbLoaderWorker(QThread):
@@ -173,7 +243,8 @@ class PdfOrganizerDialog(QDialog):
         self._split_uids: set[int] = set()
         self._next_uid = 1
         self._worker: _ThumbLoaderWorker | None = None
-        self._pending_paths: list[str] = []
+        self._pending_jobs: list[tuple[list[str], int | None, str]] = []
+        self._active_job_target: tuple[int | None, str] = (None, 'append')
         self._req_seq = 0
         self._closing = False
         self._syncing_list = False
@@ -232,6 +303,16 @@ class PdfOrganizerDialog(QDialog):
             return b
 
         self.add_pdf_btn = _tbtn('添加 PDF…', self._pick_pdfs, '追加一个或多个 PDF 页面到工作台末尾', accent=True)
+        self.insert_before_btn = _tbtn(
+            '在选中页前插入 PDF…',
+            lambda: self._pick_insert_pdfs('before'),
+            '把另一份 PDF 的页面插入到当前选中页之前',
+        )
+        self.insert_after_btn = _tbtn(
+            '在选中页后插入 PDF…',
+            lambda: self._pick_insert_pdfs('after'),
+            '把另一份 PDF 的页面插入到当前选中页之后',
+        )
         self.rot_left_btn = _tbtn('左旋 90°', lambda: self._rotate_selected(-90), '将选中页面逆时针旋转 90°')
         self.rot_right_btn = _tbtn('右旋 90°', lambda: self._rotate_selected(90), '将选中页面顺时针旋转 90°')
         self.up_btn = _tbtn('上/前移', lambda: self._move_selected(-1), '把选中的单页向前移动一格')
@@ -254,7 +335,7 @@ class PdfOrganizerDialog(QDialog):
         gv.setContentsMargins(10, 10, 10, 10)
         gv.setSpacing(6)
 
-        self.page_list = QListWidget(gcard)
+        self.page_list = _OrganizerListWidget(gcard)
         self.page_list.setObjectName('pdfOrganizerGrid')
         self.page_list.setViewMode(QListView.IconMode)
         self.page_list.setFlow(QListView.LeftToRight)
@@ -267,12 +348,20 @@ class PdfOrganizerDialog(QDialog):
         self.page_list.setIconSize(QSize(132, 174))
         self.page_list.setGridSize(QSize(166, 224))
         self.page_list.setSpacing(8)
+        self.page_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.page_list.customContextMenuRequested.connect(self._on_grid_context_menu)
+        self.page_list.external_pdfs_dropped.connect(self._on_external_pdfs_dropped)
         self.page_list.itemSelectionChanged.connect(self._update_buttons)
         self.page_list.itemDoubleClicked.connect(lambda _it: self._inspect_selected())
         self.page_list.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self._on_rows_moved))
+        self._del_shortcut = QShortcut(QKeySequence.Delete, self.page_list, self._delete_selected)
         gv.addWidget(self.page_list, 1)
 
-        hint_lbl = QLabel('提示：支持按住 Ctrl/Shift 多选，直接拖拽缩略图调整页序，双击页面高清放大核对。右侧青色虚线代表拆文件断点。', gcard)
+        hint_lbl = QLabel(
+            '提示：按住 Ctrl/Shift 多选，直接拖拽缩略图调整页序，右键任意页面（或直接拖入外部 PDF）可在指定页前/后插入合并 PDF，'
+            '按 Delete 删除选中页，双击放大核对。右侧青色虚线代表拆文件断点。',
+            gcard,
+        )
         hint_lbl.setProperty('role', 'muted')
         gv.addWidget(hint_lbl)
         root.addWidget(gcard, 1)
@@ -306,17 +395,18 @@ class PdfOrganizerDialog(QDialog):
         self._update_buttons()
 
     # ----------------------------------------------------------- 异步加载页面
-    def _queue_load_pdfs(self, paths: list[str]):
-        if self._closing:
+    def _queue_load_pdfs(self, paths: list[str], anchor_uid: int | None = None, mode: str = 'append'):
+        if self._closing or not paths:
             return
         if self._worker is not None and self._worker.isRunning():
-            self._pending_paths.extend(paths)
+            self._pending_jobs.append((list(paths), anchor_uid, mode))
             return
-        self._start_load_worker(paths)
+        self._start_load_worker(paths, anchor_uid=anchor_uid, mode=mode)
 
-    def _start_load_worker(self, paths: list[str]):
+    def _start_load_worker(self, paths: list[str], anchor_uid: int | None = None, mode: str = 'append'):
         self._req_seq += 1
         req_id = self._req_seq
+        self._active_job_target = (anchor_uid, mode)
         self.status_lbl.setText(f'正在加载 {len(paths)} 份 PDF 页面缩略图…')
         self.add_pdf_btn.setEnabled(False)
         w = _ThumbLoaderWorker(req_id, paths, password=self._password, parent=self)
@@ -329,12 +419,30 @@ class PdfOrganizerDialog(QDialog):
     def _on_worker_loaded(self, req_id: int, items: list):
         if self._closing or req_id != self._req_seq:
             return
+        anchor_uid, mode = self._active_job_target
+        new_entries: list[dict] = []
+        new_uids: set[int] = set()
         for item in items:
             entry = dict(item)
             entry['uid'] = self._next_uid
             self._next_uid += 1
-            self._pages.append(entry)
-        self._rebuild_list()
+            new_entries.append(entry)
+            new_uids.add(entry['uid'])
+
+        inserted_at_anchor = False
+        if anchor_uid is not None and mode in ('before', 'after') and new_entries:
+            idx = next((i for i, p in enumerate(self._pages) if p['uid'] == anchor_uid), -1)
+            if idx >= 0:
+                pos = idx if mode == 'before' else idx + 1
+                self._pages[pos:pos] = new_entries
+                inserted_at_anchor = True
+        if not inserted_at_anchor:
+            self._pages.extend(new_entries)
+
+        if inserted_at_anchor:
+            self._rebuild_list(select_uids=new_uids)
+        else:
+            self._rebuild_list()
 
     def _on_worker_failed(self, req_id: int, err: str):
         if self._closing or req_id != self._req_seq:
@@ -350,10 +458,9 @@ class PdfOrganizerDialog(QDialog):
                 self._worker = None
         if not self._closing:
             self.add_pdf_btn.setEnabled(True)
-            if self._pending_paths:
-                nxt = list(self._pending_paths)
-                self._pending_paths.clear()
-                self._start_load_pdfs(nxt)
+            if self._pending_jobs:
+                nxt_paths, nxt_anchor, nxt_mode = self._pending_jobs.pop(0)
+                self._start_load_worker(nxt_paths, anchor_uid=nxt_anchor, mode=nxt_mode)
             else:
                 self._update_status()
 
@@ -403,6 +510,7 @@ class PdfOrganizerDialog(QDialog):
                         first_sel_item = it
             if first_sel_item is not None:
                 self.page_list.setCurrentItem(first_sel_item, QItemSelectionModel.NoUpdate)
+                self.page_list.scrollToItem(first_sel_item)
         finally:
             self.page_list.blockSignals(False)
             self._syncing_list = False
@@ -445,7 +553,15 @@ class PdfOrganizerDialog(QDialog):
         sel = self._selected_indices()
         has_sel = bool(sel)
         valid_cuts = sum(1 for i, p in enumerate(self._pages[:-1]) if p['uid'] in self._split_uids)
-        for b in (self.rot_left_btn, self.rot_right_btn, self.dup_btn, self.del_btn, self.extract_btn):
+        for b in (
+            self.insert_before_btn,
+            self.insert_after_btn,
+            self.rot_left_btn,
+            self.rot_right_btn,
+            self.dup_btn,
+            self.del_btn,
+            self.extract_btn,
+        ):
             b.setEnabled(has_sel)
         self.inspect_btn.setEnabled(len(sel) == 1)
         self.up_btn.setEnabled(len(sel) == 1 and sel[0] > 0)
@@ -461,6 +577,51 @@ class PdfOrganizerDialog(QDialog):
         files, _ = QFileDialog.getOpenFileNames(self, '添加 PDF 文件', '', 'PDF 文件 (*.pdf)')
         if files:
             self._queue_load_pdfs(files)
+
+    def _pick_insert_pdfs(self, mode: str):
+        sel = self._selected_indices()
+        if not sel:
+            return
+        anchor_idx = sel[0] if mode == 'before' else sel[-1]
+        anchor_uid = self._pages[anchor_idx]['uid']
+        title = '选择要插入到选中页之前的 PDF' if mode == 'before' else '选择要插入到选中页之后的 PDF'
+        files, _ = QFileDialog.getOpenFileNames(self, title, self._default_dir(), 'PDF 文件 (*.pdf)')
+        if files:
+            self._queue_load_pdfs(files, anchor_uid=anchor_uid, mode=mode)
+
+    def _on_external_pdfs_dropped(self, paths: list[str], row: int):
+        if 0 <= row < len(self._pages):
+            self._queue_load_pdfs(paths, anchor_uid=self._pages[row]['uid'], mode='after')
+        else:
+            self._queue_load_pdfs(paths, anchor_uid=None, mode='append')
+
+    def _on_grid_context_menu(self, pos: QPoint):
+        it = self.page_list.itemAt(pos)
+        if it is None:
+            return
+        row = self.page_list.row(it)
+        if row < 0 or row >= len(self._pages):
+            return
+        if not it.isSelected():
+            self.page_list.clearSelection()
+            self.page_list.setCurrentItem(it, QItemSelectionModel.SelectCurrent)
+        menu = QMenu(self)
+        menu.addAction('在此页前插入合并 PDF…', lambda: self._pick_insert_pdfs('before'))
+        menu.addAction('在此页后插入合并 PDF…', lambda: self._pick_insert_pdfs('after'))
+        menu.addSeparator()
+        menu.addAction('在此页前插入空白页', lambda: self._insert_blank_page(before=True))
+        menu.addAction('在此页后插入空白页', lambda: self._insert_blank_page(before=False))
+        menu.addSeparator()
+        menu.addAction('左旋 90°', lambda: self._rotate_selected(-90))
+        menu.addAction('右旋 90°', lambda: self._rotate_selected(90))
+        menu.addAction('复制选中页', self._duplicate_selected)
+        menu.addAction('删除选中页', self._delete_selected)
+        if len(self._pages) >= 2 and row < len(self._pages) - 1:
+            menu.addSeparator()
+            menu.addAction('在此页后设/撤拆分点', self._toggle_split_mark)
+        if len(self._selected_indices()) == 1:
+            menu.addAction('放大查看此页', self._inspect_selected)
+        menu.exec(self.page_list.viewport().mapToGlobal(pos))
 
     def _rotate_selected(self, delta_deg: int):
         sel = self._selected_indices()
@@ -500,10 +661,14 @@ class PdfOrganizerDialog(QDialog):
             offset += 1
         self._rebuild_list(select_uids=new_sel)
 
-    def _insert_blank_page(self):
+    def _insert_blank_page(self, before: bool = False):
         sel = self._selected_indices()
-        insert_at = (sel[-1] + 1) if sel else len(self._pages)
-        ref = self._pages[sel[-1]] if sel else (self._pages[-1] if self._pages else {})
+        if sel:
+            insert_at = sel[0] if before else (sel[-1] + 1)
+            ref = self._pages[sel[0] if before else sel[-1]]
+        else:
+            insert_at = 0 if before else len(self._pages)
+            ref = self._pages[-1] if self._pages else {}
         blank = {
             'kind': 'blank',
             'uid': self._next_uid,
@@ -660,7 +825,7 @@ class PdfOrganizerDialog(QDialog):
         if self._closing:
             return
         self._closing = True
-        self._pending_paths.clear()
+        self._pending_jobs.clear()
         if self._worker is not None:
             self._worker.cancel_event.set()
             if self._worker.isRunning():
@@ -673,3 +838,450 @@ class PdfOrganizerDialog(QDialog):
     def closeEvent(self, event):
         self._cleanup()
         super().closeEvent(event)
+
+
+def parse_delete_pages_1based(spec: str, total: int) -> set[int]:
+    """与 engine/ops_modules/pdf_ops.py:pdf_delete_pages 保持一致的 1 基页码解析。"""
+    kill: set[int] = set()
+    clean = str(spec or '').replace('，', ',').strip()
+    if not clean or total <= 0:
+        return kill
+    for part in clean.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if '-' in part:
+            a, _, b = part.partition('-')
+            if a.strip().isdigit() and b.strip().isdigit():
+                lo = max(1, min(total, int(a)))
+                hi = max(1, min(total, int(b)))
+                kill.update(range(lo, hi + 1))
+        elif part.isdigit():
+            p = int(part)
+            if 1 <= p <= total:
+                kill.add(p)
+    return kill
+
+
+class PdfOperationPreviewDialog(QDialog):
+    """PDF 操作可视化缩略图预览弹窗（删除标红叉、插入高亮标注、拆分虚线、旋转/重排实时效果）。"""
+
+    _MAX_CARDS = 40
+
+    def __init__(
+        self,
+        main_win,
+        files: list[str],
+        options: dict,
+        on_open_organizer=None,
+        on_confirm_run=None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._main = main_win
+        self._theme = getattr(main_win, 'theme', None)
+        self._files = [
+            f for f in (files or ())
+            if f and os.path.isfile(f) and os.path.splitext(f)[1].lower() == '.pdf'
+        ]
+        self._options = dict(options or {})
+        self._password = str(self._options.get('password') or '')
+        self._on_open_organizer = on_open_organizer
+        self._on_confirm_run = on_confirm_run
+        self._cards: list[dict] = []
+
+        op_name = str(self._options.get('op') or self._options.get('op_name') or 'PDF 操作')
+        self.setObjectName('pdfOpPreviewDialog')
+        self.setWindowTitle(f'PDF 可视化预览 — {op_name}')
+        self.resize(1020, 700)
+        self.setMinimumSize(780, 500)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        title_lbl = QLabel(f'可视化预览：{op_name}', self)
+        title_lbl.setProperty('role', 'title')
+        hdr.addWidget(title_lbl)
+        hdr.addStretch(1)
+        self.file_combo = QComboBox(self)
+        self.file_combo.setMinimumWidth(240)
+        for fp in self._files:
+            self.file_combo.addItem(os.path.basename(fp), fp)
+        is_multi_single = len(self._files) > 1 and self._options.get('pdf_op') not in ('merge_toc', 'interleave')
+        self.file_combo.setVisible(is_multi_single)
+        self.file_combo.currentIndexChanged.connect(self._reload_preview)
+        hdr.addWidget(self.file_combo)
+        root.addLayout(hdr)
+
+        self.summary_lbl = QLabel('', self)
+        self.summary_lbl.setProperty('role', 'section')
+        self.summary_lbl.setWordWrap(True)
+        root.addWidget(self.summary_lbl)
+
+        gcard = QFrame(self)
+        gcard.setProperty('surfaceCard', True)
+        gv = QVBoxLayout(gcard)
+        gv.setContentsMargins(10, 10, 10, 10)
+        gv.setSpacing(6)
+
+        self.preview_list = QListWidget(gcard)
+        self.preview_list.setObjectName('pdfOpPreviewGrid')
+        self.preview_list.setViewMode(QListView.IconMode)
+        self.preview_list.setFlow(QListView.LeftToRight)
+        self.preview_list.setWrapping(True)
+        self.preview_list.setResizeMode(QListView.Adjust)
+        self.preview_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.preview_list.setMovement(QListView.Static)
+        self.preview_list.setIconSize(QSize(132, 174))
+        self.preview_list.setGridSize(QSize(166, 224))
+        self.preview_list.setSpacing(8)
+        self.preview_list.itemDoubleClicked.connect(self._inspect_card)
+        gv.addWidget(self.preview_list, 1)
+
+        tip_lbl = QLabel('提示：双击任意缩略图可放大查看清晰页面。红色叉号=将删除，青框=新插入/合并，虚线=拆分位置。', gcard)
+        tip_lbl.setProperty('role', 'muted')
+        gv.addWidget(tip_lbl)
+        root.addWidget(gcard, 1)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        self.org_btn = QPushButton('打开可视化页面整理工作台…', self)
+        self.org_btn.setProperty('chip', True)
+        self.org_btn.setCursor(Qt.PointingHandCursor)
+        self.org_btn.setVisible(callable(self._on_open_organizer))
+        self.org_btn.clicked.connect(self._jump_organizer)
+        brow.addWidget(self.org_btn)
+        brow.addStretch(1)
+
+        self.close_btn = QPushButton('关闭', self)
+        self.close_btn.clicked.connect(self.reject)
+        brow.addWidget(self.close_btn)
+
+        self.run_btn = QPushButton('确认并开始处理', self)
+        self.run_btn.setProperty('accent', True)
+        self.run_btn.setVisible(callable(self._on_confirm_run))
+        self.run_btn.clicked.connect(self._confirm_run)
+        brow.addWidget(self.run_btn)
+        root.addLayout(brow)
+
+        self._reload_preview()
+
+    def _render_thumbs(self, path: str, max_pages: int | None = None) -> tuple[list[dict], int]:
+        import pymupdf
+        from PIL import Image
+
+        doc = pymupdf.open(path)
+        try:
+            if doc.is_encrypted:
+                ok = doc.authenticate(self._password or '')
+                if not ok or doc.is_encrypted:
+                    raise RuntimeError('PDF 已加密且口令不对')
+            total = len(doc)
+            limit = total if max_pages is None else min(total, max_pages)
+            items = []
+            for i in range(limit):
+                pg = doc[i]
+                scale = 200.0 / max(1.0, float(pg.rect.height))
+                pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                im = Image.frombytes('RGB', [pix.width, pix.height], pix.samples)
+                items.append({
+                    'kind': 'page',
+                    'source': path,
+                    'page_index': i,
+                    'rotation': 0,
+                    'thumb': im,
+                })
+            return items, total
+        finally:
+            doc.close()
+
+    def _reload_preview(self):
+        self.preview_list.clear()
+        self._cards = []
+        if not self._files:
+            self.summary_lbl.setText('未选择有效的 PDF 文件')
+            return
+
+        pdf_op = str(self._options.get('pdf_op') or '')
+        cur_path = self.file_combo.currentData() or self._files[0]
+        summary_txt = ''
+        cards: list[dict] = []
+
+        try:
+            if pdf_op == 'merge_toc':
+                total_all = 0
+                for fp in self._files:
+                    rem = max(0, self._MAX_CARDS - len(cards))
+                    items, n_f = self._render_thumbs(fp, max_pages=rem if rem > 0 else 0)
+                    total_all += n_f
+                    for idx_p, it in enumerate(items):
+                        it['caption'] = f'#{len(cards) + 1} · {os.path.basename(fp)[:10]} p{idx_p + 1}'
+                        it['split_after'] = (idx_p == len(items) - 1 and fp != self._files[-1])
+                        it['badge'] = ''
+                        cards.append(it)
+                summary_txt = f'将按顺序合并 {len(self._files)} 份 PDF，预计共 {total_all} 页（并自动生成书签目录）'
+                if total_all > len(cards):
+                    summary_txt += f' · 预览显示前 {len(cards)} 页'
+
+            elif pdf_op == 'interleave':
+                if len(self._files) < 2:
+                    items, n_f = self._render_thumbs(self._files[0], max_pages=self._MAX_CARDS)
+                    for i, it in enumerate(items):
+                        it['caption'] = f'#{i + 1} · 正面 p{i + 1}'
+                        it['badge'] = ''
+                        cards.append(it)
+                    summary_txt = '双面奇偶交叉合并需要至少 2 份 PDF（正面奇数页 + 反面偶数页）'
+                else:
+                    rev_even = bool(self._options.get('reverse_even', True))
+                    odd_items, n_odd = self._render_thumbs(self._files[0], max_pages=self._MAX_CARDS)
+                    even_items, n_even = self._render_thumbs(self._files[1], max_pages=self._MAX_CARDS)
+                    if rev_even:
+                        even_items.reverse()
+                    m = max(len(odd_items), len(even_items))
+                    for i in range(m):
+                        if i < len(odd_items) and len(cards) < self._MAX_CARDS:
+                            it = dict(odd_items[i])
+                            it['caption'] = f'#{len(cards) + 1} · 正 p{it["page_index"] + 1}'
+                            it['badge'] = ''
+                            cards.append(it)
+                        if i < len(even_items) and len(cards) < self._MAX_CARDS:
+                            it = dict(even_items[i])
+                            it['caption'] = f'#{len(cards) + 1} · 反 p{it["page_index"] + 1}'
+                            it['badge'] = 'insert'
+                            cards.append(it)
+                    summary_txt = f'交叉合并：正面 {n_odd} 页 + 反面 {n_even} 页（{"倒序" if rev_even else "正序"}），预计共 {n_odd + n_even} 页'
+                    if n_odd + n_even > len(cards):
+                        summary_txt += f' · 预览显示前 {len(cards)} 页'
+
+            else:
+                items, total = self._render_thumbs(cur_path, max_pages=self._MAX_CARDS)
+                trunc = total > len(items)
+
+                if pdf_op == 'del_pages':
+                    spec = str(self._options.get('pages_spec') or '').strip()
+                    kill = parse_delete_pages_1based(spec, total)
+                    kept_seq = 0
+                    for it in items:
+                        pno = it['page_index'] + 1
+                        if pno in kill:
+                            it['badge'] = 'delete'
+                            it['caption'] = f'#{pno} · 将删除'
+                        else:
+                            kept_seq += 1
+                            it['badge'] = ''
+                            it['caption'] = f'#{pno} → 新#{kept_seq}' if kill else f'#{pno}'
+                        cards.append(it)
+                    if not spec:
+                        summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 尚未填写要删除的页码（可对照下方页号填写，或点左下角进入工作台点击删页）'
+                    elif not kill:
+                        summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 当前页码「{spec}」未命中任何有效页'
+                    elif len(kill) >= total:
+                        summary_txt = f'警告：{os.path.basename(cur_path)} 共 {total} 页，当前页码将删光全部页面，执行时会被安全拦截'
+                    else:
+                        summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 将删除 {len(kill)} 页（红叉标注），剩余 {total - len(kill)} 页'
+
+                elif pdf_op == 'insert_pdf':
+                    ins_path = str(self._options.get('insert_pdf_path') or '').strip()
+                    ins_at = max(1, int(self._options.get('insert_at') or 1))
+                    before = '后' not in str(self._options.get('insert_position') or '指定页之前')
+                    if not ins_path or not os.path.isfile(ins_path):
+                        for it in items:
+                            it['badge'] = ''
+                            it['caption'] = f'#{it["page_index"] + 1}'
+                            cards.append(it)
+                        summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 尚未选择待插入的 PDF 文件'
+                    else:
+                        ins_items, ins_total = self._render_thumbs(ins_path, max_pages=self._MAX_CARDS)
+                        pos_idx = max(0, min(total, (ins_at - 1) if before else ins_at))
+                        combined = []
+                        if pos_idx <= len(items):
+                            for it in items[:pos_idx]:
+                                combined.append((it, '', f'原#{it["page_index"] + 1}'))
+                            for it in ins_items:
+                                combined.append((it, 'insert', f'新插 p{it["page_index"] + 1}'))
+                            for it in items[pos_idx:]:
+                                combined.append((it, '', f'原#{it["page_index"] + 1}'))
+                        else:
+                            for it in items:
+                                combined.append((it, '', f'原#{it["page_index"] + 1}'))
+                            for it in ins_items:
+                                combined.append((it, 'insert', f'新插 p{it["page_index"] + 1}'))
+                        for idx_c, (it, badge, lbl) in enumerate(combined[:self._MAX_CARDS], 1):
+                            it2 = dict(it)
+                            it2['badge'] = badge
+                            it2['caption'] = f'#{idx_c} · {lbl}'
+                            cards.append(it2)
+                        ref_p = min(ins_at, max(1, total))
+                        summary_txt = (
+                            f'将在 {os.path.basename(cur_path)} 第 {ref_p} 页{"之前" if before else "之后"}'
+                            f'插入 {os.path.basename(ins_path)}（{ins_total} 页），合并后预计共 {total + ins_total} 页'
+                        )
+
+                elif pdf_op == 'extract':
+                    pf = max(1, int(self._options.get('page_from') or 1))
+                    pt = int(self._options.get('page_to') or 0)
+                    hi = total if pt <= 0 else min(total, pt)
+                    kept_cnt = max(0, hi - pf + 1) if pf <= hi else 0
+                    for it in items:
+                        pno = it['page_index'] + 1
+                        if pf <= pno <= hi:
+                            it['badge'] = ''
+                            it['caption'] = f'#{pno} · 保留'
+                        else:
+                            it['badge'] = 'dim'
+                            it['caption'] = f'#{pno} · 不保留'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 将提取第 {pf}–{hi} 页（共 {kept_cnt} 页）'
+
+                elif pdf_op == 'rotate':
+                    angle = int(self._options.get('angle') or 90) % 360
+                    for it in items:
+                        it['rotation'] = angle
+                        it['badge'] = ''
+                        it['caption'] = f'#{it["page_index"] + 1} · {angle}°'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 全部页面将顺时针旋转 {angle}°'
+
+                elif pdf_op == 'insert_blank':
+                    ins_at = max(1, min(total + 1, int(self._options.get('insert_at') or 1)))
+                    seq = []
+                    for it in items:
+                        if it['page_index'] + 1 == ins_at:
+                            seq.append({'kind': 'blank', 'source': '', 'page_index': 0, 'rotation': 0, 'thumb': None, 'badge': 'insert', 'caption': f'#{len(seq) + 1} · 空白页'})
+                        it['badge'] = ''
+                        it['caption'] = f'#{len(seq) + 1} · 原#{it["page_index"] + 1}'
+                        seq.append(it)
+                    if ins_at > total and len(seq) < self._MAX_CARDS:
+                        seq.append({'kind': 'blank', 'source': '', 'page_index': 0, 'rotation': 0, 'thumb': None, 'badge': 'insert', 'caption': f'#{len(seq) + 1} · 空白页'})
+                    cards = seq[:self._MAX_CARDS]
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 将在第 {ins_at} 页前插入空白页（共 {total + 1} 页）'
+
+                elif pdf_op == 'reorder':
+                    mode = str(self._options.get('reorder_mode') or '页面倒序')
+                    if '倒序' in mode:
+                        seq = list(reversed(items))
+                    elif '奇' in mode:
+                        seq = [it for it in items if (it['page_index'] + 1) % 2 == 1]
+                    else:
+                        seq = [it for it in items if (it['page_index'] + 1) % 2 == 0]
+                    for idx_c, it in enumerate(seq, 1):
+                        it['badge'] = ''
+                        it['caption'] = f'#{idx_c} · 原#{it["page_index"] + 1}'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 模式：{mode}'
+
+                elif pdf_op == 'split':
+                    chunk = max(1, int(self._options.get('chunk_size') or 1))
+                    parts = (total + chunk - 1) // chunk if total else 0
+                    for idx_i, it in enumerate(items):
+                        pno = it['page_index'] + 1
+                        it['split_after'] = (pno % chunk == 0 and idx_i < len(items) - 1)
+                        it['badge'] = ''
+                        it['caption'] = f'#{pno} · 第 {(pno - 1) // chunk + 1} 份'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 每 {chunk} 页拆分，预计生成 {parts} 份 PDF'
+
+                elif pdf_op == 'split_ranges':
+                    from engine.pdf_studio_ops import parse_page_indices_1based
+                    raw_r = str(self._options.get('split_ranges') or '').replace('；', ';').strip()
+                    segments = [s.strip() for s in raw_r.split(';') if s.strip()]
+                    cut_pages = set()
+                    for seg in segments:
+                        try:
+                            idxs = parse_page_indices_1based(seg, total)
+                            if idxs:
+                                cut_pages.add(idxs[-1] + 1)
+                        except ValueError:
+                            pass
+                    for idx_i, it in enumerate(items):
+                        pno = it['page_index'] + 1
+                        it['split_after'] = (pno in cut_pages and idx_i < len(items) - 1)
+                        it['badge'] = ''
+                        it['caption'] = f'#{pno}'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页 · 自定义页段数：{len(segments)} 份'
+
+                else:
+                    for it in items:
+                        it['badge'] = ''
+                        it['caption'] = f'#{it["page_index"] + 1}'
+                        cards.append(it)
+                    summary_txt = f'{os.path.basename(cur_path)} 共 {total} 页'
+
+                if trunc:
+                    summary_txt += f'（仅展示前 {self._MAX_CARDS} 页缩略图，执行时会处理全部 {total} 页）'
+        except Exception as exc:
+            summary_txt = f'预览加载失败：{exc}'
+
+        self.summary_lbl.setText(summary_txt)
+        self._cards = cards
+        for spec in cards:
+            pm = _decorate_thumb(
+                spec.get('thumb'),
+                int(spec.get('rotation') or 0),
+                bool(spec.get('split_after', False)),
+                self._theme,
+                badge=str(spec.get('badge') or ''),
+            )
+            it = QListWidgetItem(QIcon(pm), str(spec.get('caption') or ''))
+            if spec.get('kind') == 'blank':
+                it.setToolTip('插入的空白页')
+            else:
+                it.setToolTip(f'{spec.get("source")} — 第 {int(spec.get("page_index") or 0) + 1} 页')
+            self.preview_list.addItem(it)
+
+    def _inspect_card(self, item: QListWidgetItem):
+        row = self.preview_list.row(item)
+        if row < 0 or row >= len(self._cards):
+            return
+        spec = self._cards[row]
+        if spec.get('kind') == 'blank':
+            QMessageBox.information(self, '青雁批量工具箱', '此处为即将插入的空白页。')
+            return
+        import pymupdf
+        from PIL import Image
+
+        src = spec.get('source')
+        idx = int(spec.get('page_index') or 0)
+        rot = int(spec.get('rotation') or 0) % 360
+        try:
+            doc = pymupdf.open(src)
+            try:
+                if doc.is_encrypted:
+                    doc.authenticate(self._password or '')
+                pix = doc[idx].get_pixmap(dpi=150, alpha=False)
+                im = _rotate_pil_cw(Image.frombytes('RGB', [pix.width, pix.height], pix.samples), rot)
+            finally:
+                doc.close()
+        except Exception as exc:
+            QMessageBox.warning(self, '青雁批量工具箱', '放大预览失败：' + str(exc))
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'{spec.get("caption")} · {os.path.basename(src)} 第 {idx + 1} 页')
+        dlg.resize(760, 820)
+        v = QVBoxLayout(dlg)
+        sa = QScrollArea(dlg)
+        sa.setWidgetResizable(True)
+        lbl = QLabel(sa)
+        lbl.setAlignment(Qt.AlignCenter)
+        lbl.setPixmap(_pil_to_qpixmap(im))
+        sa.setWidget(lbl)
+        v.addWidget(sa, 1)
+        close_b = QPushButton('关闭', dlg)
+        close_b.clicked.connect(dlg.accept)
+        v.addWidget(close_b, 0, Qt.AlignRight)
+        dlg.exec()
+
+    def _jump_organizer(self):
+        self.accept()
+        if callable(self._on_open_organizer):
+            QTimer.singleShot(0, self._on_open_organizer)
+
+    def _confirm_run(self):
+        self.accept()
+        if callable(self._on_confirm_run):
+            QTimer.singleShot(0, self._on_confirm_run)

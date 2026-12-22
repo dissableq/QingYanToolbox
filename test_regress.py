@@ -522,8 +522,8 @@ try:
     _app.processEvents()
     _home = _win.pages[0]
 
-    check('首页按钮覆盖全部 209 个操作',
-          len(_home._buttons) == 209, str(len(_home._buttons)))
+    check('首页按钮覆盖全部 210 个操作',
+          len(_home._buttons) == 210, str(len(_home._buttons)))
     check('常用入口已收集', len(_home._common_buttons) == 10,
           str(len(_home._common_buttons)))
 
@@ -539,7 +539,7 @@ try:
           str(len(_probe('查找替换'))))
     check('无结果时清空', len(_probe('zzz不存在')) == 0,
           str(len(_probe('zzz不存在'))))
-    check('清空搜索后全部恢复', len(_probe('')) == 209,
+    check('清空搜索后全部恢复', len(_probe('')) == 210,
           str(len(_probe(''))))
 
     # 流水线可选页只应是 FunctionPage 子类(合并/台账等没有 processor)

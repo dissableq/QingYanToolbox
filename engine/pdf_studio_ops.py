@@ -1075,3 +1075,81 @@ def pdf_clean_annots_and_forms(path: str, options: dict) -> FileResult:
     if baked_widgets:
         notes.append(f'固化表单域 {baked_widgets} 个')
     return FileResult(path, 'ok', '，'.join(notes), out, undo=undo)
+
+
+def pdf_insert_pdf_at_page(path: str, options: dict) -> FileResult:
+    """在目标 PDF 指定页之前或之后插入并合并另一份 PDF 的全部页面。"""
+    import pymupdf
+
+    insert_pdf_path = str(options.get('insert_pdf_path') or '').strip()
+    if not insert_pdf_path:
+        return FileResult(path, 'skipped', '未选择要插入的 PDF 文件')
+    if not os.path.isfile(insert_pdf_path) or os.path.splitext(insert_pdf_path)[1].lower() != '.pdf':
+        return FileResult(path, 'fail', '待插入的 PDF 文件不存在或格式不支持')
+
+    try:
+        insert_at = max(1, int(options.get('insert_at') or 1))
+    except (TypeError, ValueError):
+        insert_at = 1
+    pos_label = str(options.get('insert_position') or '指定页之前')
+    before = ('后' not in pos_label)
+    password = str(options.get('password') or '')
+
+    try:
+        doc = _open_fitz(path, password)
+    except Exception as exc:
+        return FileResult(path, 'fail', str(exc))
+
+    ins_doc = None
+    try:
+        same_file = (
+            os.path.normcase(os.path.abspath(insert_pdf_path))
+            == os.path.normcase(os.path.abspath(path))
+        )
+        if same_file:
+            with open(insert_pdf_path, 'rb') as fh:
+                raw_bytes = fh.read()
+            ins_doc = pymupdf.open(stream=raw_bytes, filetype='pdf')
+            if ins_doc.is_encrypted:
+                ok = ins_doc.authenticate(password)
+                if not ok or ins_doc.is_encrypted:
+                    raise RuntimeError('待插入的 PDF 已加密且口令不对')
+        else:
+            ins_doc = _open_fitz(insert_pdf_path, password)
+
+        ins_n = len(ins_doc)
+        if ins_n <= 0:
+            doc.close()
+            ins_doc.close()
+            return FileResult(path, 'fail', '待插入的 PDF 没有有效页面')
+
+        orig_n = len(doc)
+        if before:
+            pos_idx = max(0, min(orig_n, insert_at - 1))
+        else:
+            pos_idx = max(0, min(orig_n, insert_at))
+        start_at = -1 if pos_idx >= orig_n else pos_idx
+
+        doc.insert_pdf(ins_doc, start_at=start_at)
+        out, undo = _out(path, options, '_ins')
+        atomic_save(
+            lambda tmp: doc.save(tmp, garbage=3, deflate=True),
+            out,
+            close_handles=(doc, ins_doc),
+        )
+    except Exception as exc:
+        for h in (ins_doc, doc):
+            if h is not None:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        return FileResult(path, 'fail', f'插入合并 PDF 失败: {exc}')
+
+    ref_page = min(insert_at, max(1, orig_n))
+    pos_txt = '之前' if before else '之后'
+    return FileResult(
+        path, 'ok',
+        f'已在第 {ref_page} 页{pos_txt}插入 {ins_n} 页（共 {orig_n + ins_n} 页）',
+        out, undo=undo,
+    )

@@ -210,6 +210,37 @@ class TestStaticQualityGuards(unittest.TestCase):
                 continue
             ast.parse(py.read_text(encoding='utf-8'), filename=str(py))
 
+    def test_no_undefined_globals_in_app_and_engine(self):
+        import builtins
+        import symtable
+
+        builtin_names = set(dir(builtins)) | {
+            '__file__', '__name__', '__doc__', '__package__',
+            '__spec__', '__annotations__', '__class__', 'WindowsError',
+        }
+
+        def scan(tbl, mod_assigned, rel):
+            found = []
+            for sym in tbl.get_symbols():
+                if sym.is_global() and sym.is_referenced() and not sym.is_assigned() and not sym.is_imported():
+                    name = sym.get_name()
+                    if name not in mod_assigned and name not in builtin_names:
+                        found.append(f'{rel}:{tbl.get_name()}:{name}')
+            for child in tbl.get_children():
+                found.extend(scan(child, mod_assigned, rel))
+            return found
+
+        missing = []
+        for sub in ('app', 'engine'):
+            for py in sorted((ROOT / sub).rglob('*.py')):
+                st = symtable.symtable(py.read_text(encoding='utf-8'), str(py), 'exec')
+                mod_assigned = {
+                    s.get_name() for s in st.get_symbols()
+                    if s.is_assigned() or s.is_imported() or s.is_namespace()
+                }
+                missing.extend(scan(st, mod_assigned, py.relative_to(ROOT)))
+        self.assertEqual(missing, [], msg=f'发现未定义全局引用/缺失 import: {missing}')
+
 
 
 
