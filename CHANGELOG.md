@@ -1,5 +1,12 @@
 # 更新记录
 
+## 5.14.0 — 2026-12-26
+
+- **安全、数据完整性与沙箱/归档/更新器加固（Phase 1）**：加固 AI 沙箱 AST 校验、进程级审计钩子与环境变量隔离；增强 ZIP 目录穿越/绝对路径/炸弹防护、回收备份防撞、跨盘合并与用户「备份」目录放行；完善 `ParamStore` 异常保护与损坏备份、预览批处理撤销防覆盖、更新下载镜像校验/截断拦截/权限退避与 SemVer 预发布比较；修复 Office/文本边界问题并加固安装器参数解析。
+- **界面交互升级、可搜索操作栏、响应性与引擎性能（Phase 2）**：新增可搜索操作栏（支持拼音、首字母、多音字与同义词），新增 [app/ui_utils.py](app/ui_utils.py) 统一跨平台打开与下拉体验；PDF 动态页码启用字体子集化、书签拆分保留封面/前言；OCR 推理加锁保护线程安全；WatchFolder 支持并发启停与变更重触发；PDF 导出缓存下划线并保护长编号/前导零/NaN 数值。
+- **版本单一来源、声明式注册表与更新/安装器打磨（Phase 3）**：新增 [engine/version.py](engine/version.py) 版本单一来源、[app/page_registry.py](app/page_registry.py) 页面注册表、[engine/registry.py](engine/registry.py) 操作注册表与 [engine/convert_modules/dispatch.py](engine/convert_modules/dispatch.py) 转换单一来源；更新器独立持久化自定义镜像列表（兼容既有配置契约）并优化命名 HTTPS 代理识别；安装器增强旧目录探测、防重复拼接、敏感路径拦截、静默卸载保护与旧快捷方式清理。
+- **架构拆分、无界面流水线执行器与质量守卫升级（Phase 4）**：新增 [engine/io_utils.py](engine/io_utils.py) 公共工具、打破 `comment_cleanup`/`macro_cleanup` 循环导入、抽离 UI 内嵌引擎逻辑；将 `ocr_layout`、`pdf_studio_ops`、`print_ops`、`pdf_organizer_dialog`、`app/pages/base.py` 模块化拆分并保留 100% 兼容门面；新增零 `PySide6` 依赖的 [engine/pipeline_runner.py](engine/pipeline_runner.py) 接入 CLI `--pipeline`，修复「清理行尾空格/清理批注与固化表单」在流水线中传递旧路径的缺陷；清理死代码、升级质量守卫并新增 4 组阶段测试（完整测试共 23 组，Windows CI 运行 20 组）。
+
 ## 5.13.0 — 2026-12-22
 
 - **修复 PDF 可视化页面整理工作台打开崩溃（`crash.log` 定位）**：

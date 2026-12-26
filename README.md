@@ -1,6 +1,6 @@
 # 青雁批量工具箱 · QingYanToolbox
 
-面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.13.0**，提供 23 个页面和 210 个操作入口。
+面向 Windows 的免费、离线优先文件批量处理工具。当前版本 **v5.14.0**，提供 23 个页面和 210 个操作入口。
 
 采用「青瓷工坊（Porcelain & Ink Atelier）」全页面设计体系重塑桌面界面与安装向导，内置 DPAPI 凭据加密、隔离超时/路径白名单 AI 沙箱、**Zip Slip 与 XXE 严格防护**、**全链路原子写盘与并发防撞输出路径**、**大文件流式预览限流**、**Office COM 转换/打印批内复用**、**扫描件离线 OCR 还原 Excel 表格与版面还原 Word（含可选 AI 视觉模式）及双层可搜索 PDF**、**PDF 可视化页面编排 · 书签目录/奇偶双面合并 · 自定义页段/目录/大小拆分 · 强力压缩 · 动态页码 · 单页盖章 · 永久物理涂黑脱敏**、**批量打印高清渲染、所见即所得内容预览与队列调序/旋转/导出 PDF**、**Windows 11 风格自动加粗全局滚动条（平时 3px 纤细、悬停平滑展开）与表单滚轮防劫持**、**滚动诊断日志**、**HKCU 右键菜单与完整 CLI 参数**（`--help` / `--version` / `--list-pipelines` / `--pipeline`）以及全模块化页面与引擎架构（支持本地 Ollama / LM Studio、7 大国内网页 AI 免 Key 反代桥接或自备 API Key，默认零联网）。
 
@@ -67,7 +67,7 @@ python scripts/release.py check
 python scripts/release.py build
 ```
 
-完整测试共 19 组，需要 Windows、本机 Office 和“Microsoft Print to PDF”。GitHub Actions 运行不依赖 Office 与打印机的 16 组测试；转换、真实设备和完整界面流程仍需本机验证。打包脚本会校验版本、构建程序与安装包、运行打包自检，并生成源码包和校验值。
+完整测试共 23 组，需要 Windows、本机 Office 和“Microsoft Print to PDF”。GitHub Actions 运行不依赖 Office 与打印机的 20 组测试；转换、真实设备和完整界面流程仍需本机验证。打包脚本会校验版本、构建程序与安装包、运行打包自检，并生成源码包和校验值。
 
 构建使用正式的中文 `青雁批量工具箱.spec`。它限制构建时的 DLL 搜索路径，避免混入其他软件的运行库。
 
