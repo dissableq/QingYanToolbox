@@ -108,11 +108,12 @@ class BatchWorker(QThread):
         t1 = time.monotonic()
         try:
             r = self.processor(f, dict(self.spec.options))
-            for action in getattr(r, 'undo', []):
-                if action.get('kind', 'move') == 'move':
-                    remap(action['src'], action['dst'])
             if not isinstance(r, FileResult):
                 r = FileResult(path=str(f), status='ok', detail=str(r))
+            if r.status != 'fail':
+                for action in getattr(r, 'undo', []):
+                    if action.get('kind', 'move') == 'move':
+                        remap(action['src'], action['dst'])
         except Exception as e:  # 单文件异常不影响后续
             r = FileResult(path=str(f), status='fail',
                            detail=type(e).__name__ + ': ' + str(e))
@@ -133,7 +134,7 @@ class BatchWorker(QThread):
 
         def _record(r: FileResult, name: str):
             nonlocal done, ok, fail, skipped
-            if r.undo:
+            if r.status != 'fail' and r.undo:
                 self.undo_actions.extend(r.undo)
             self.results.append(r)
             if r.status == 'ok':
@@ -211,7 +212,7 @@ class BatchWorker(QThread):
 
         duration = time.monotonic() - t0
         self._write_record(task_id, ok, fail, skipped, duration)
-        if self.undo_manifest_path:
+        if self.undo_manifest_path and not self.spec.preview_only:
             self._write_undo_manifest(task_id)
         if self._cancel:
             self.cancelled.emit()

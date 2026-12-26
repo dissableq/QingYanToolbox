@@ -344,59 +344,64 @@ def convert_excel_to_word(path: str, options: dict) -> FileResult:
                     run.font.underline = True
                 sz = f.size
                 if sz:
-                    run.font.size = Pt(round(float(sz.pt), 1))
+                    # openpyxl Font.size is a float/int point value (no .pt attr)
+                    pt_val = float(sz.pt) if hasattr(sz, 'pt') else float(sz)
+                    run.font.size = Pt(round(pt_val, 1))
                 col = _xl_color(f.color)
                 if col is not None:
                     run.font.color.rgb = col
             except Exception:
                 pass
 
-        for ws in wb.worksheets:
-            d.add_heading(ws.title, level=1)
-            tbl = None
-            for ri, row in enumerate(ws.iter_rows(), 1):
-                vals, fmts = [], []
-                for c in row:
-                    txt, right = _fmt_cell_val(c.value,
-                                              getattr(c, 'number_format', None))
-                    vals.append(txt)
-                    fmts.append((c, right))
-                if not any(v.strip() for v in vals):
-                    continue
+        try:
+            for ws in wb.worksheets:
+                d.add_heading(ws.title, level=1)
+                tbl = None
+                for _ri, row in enumerate(ws.iter_rows(), 1):
+                    vals, fmts = [], []
+                    for c in row:
+                        txt, right = _fmt_cell_val(c.value,
+                                                  getattr(c, 'number_format', None))
+                        vals.append(txt)
+                        fmts.append((c, right))
+                    if not any(v.strip() for v in vals):
+                        continue
+                    is_first_row = tbl is None
+                    if is_first_row:
+                        tbl = d.add_table(rows=1, cols=len(vals))
+                        tbl.style = 'Table Grid'
+                        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+                        # 列宽: 按 Excel 列宽等比映射到 16cm 可用宽
+                        widths = []
+                        for i in range(len(vals)):
+                            try:
+                                cd = ws.column_dimensions[
+                                    openpyxl.utils.get_column_letter(i + 1)]
+                                widths.append(float(cd.width or 9))
+                            except Exception:
+                                widths.append(9.0)
+                        tot = sum(widths) or 1.0
+                        scale = 16.0 / tot
+                        for i, w in enumerate(widths):
+                            for r in tbl.rows:
+                                r.cells[i].width = Cm(max(0.8, w * scale))
+                    cells = tbl.rows[0].cells if is_first_row else tbl.add_row().cells
+                    for i, (txt, right) in enumerate(fmts):
+                        if i >= len(cells):
+                            break
+                        cell_obj = row[i] if i < len(row) else None
+                        cells[i].text = ''
+                        par = cells[i].paragraphs[0]
+                        par.add_run(vals[i])
+                        if right:
+                            par.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                        if is_first_row:
+                            par.runs[0].bold = True        # 表头行加粗
+                        _apply_to_par(par, cell_obj)
                 if tbl is None:
-                    tbl = d.add_table(rows=1, cols=len(vals))
-                    tbl.style = 'Table Grid'
-                    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                    # 列宽: 按 Excel 列宽等比映射到 16cm 可用宽
-                    widths = []
-                    for i in range(len(vals)):
-                        try:
-                            cd = ws.column_dimensions[
-                                openpyxl.utils.get_column_letter(i + 1)]
-                            widths.append(float(cd.width or 9))
-                        except Exception:
-                            widths.append(9.0)
-                    tot = sum(widths) or 1.0
-                    scale = 16.0 / tot
-                    for i, w in enumerate(widths):
-                        for r in tbl.rows:
-                            r.cells[i].width = Cm(max(0.8, w * scale))
-                cells = tbl.rows[0].cells if ri == 1 else tbl.add_row().cells
-                for i, (txt, right) in enumerate(fmts):
-                    if i >= len(cells):
-                        break
-                    cell_obj = row[i] if i < len(row) else None
-                    cells[i].text = ''
-                    par = cells[i].paragraphs[0]
-                    par.add_run(vals[i])
-                    if right:
-                        par.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-                    if ri == 1:
-                        par.runs[0].bold = True        # 表头行加粗
-                    _apply_to_par(par, cell_obj)
-            if tbl is None:
-                d.add_paragraph('(本工作表无数据)')
-        wb.close()
+                    d.add_paragraph('(本工作表无数据)')
+        finally:
+            wb.close()
         atomic_save(d.save, out)
     except _NoOfficeError as e:
         return FileResult(path, 'fail', str(e))
@@ -424,26 +429,32 @@ def convert_excel_to_json(path: str, options: dict) -> FileResult:
             tmpdir = tempfile.mkdtemp(prefix='qy_xls_')
             src = _xls_to_xlsx(path, tmpdir)
         wb = openpyxl.load_workbook(src, read_only=True, data_only=True)
-        data = {}
-        for ws in wb.worksheets:
-            rows = [['' if c is None else c for c in row]
-                    for row in ws.iter_rows(values_only=True)]
-            rows = [r for r in rows if any(str(c).strip() for c in r)]
-            if not rows:
-                data[ws.title] = []
-                continue
-            header = [str(h) if str(h).strip() else f'列{i + 1}'
-                      for i, h in enumerate(rows[0])]
-            objs = []
-            for r in rows[1:]:
-                # 列数多于表头时补键, 少于则留空, 保证对象结构一致
-                padded = list(r) + [''] * (len(header) - len(r))
-                objs.append({header[i]: (padded[i] if i < len(padded) else '')
-                             for i in range(len(header))})
-            data[ws.title] = objs
-        wb.close()
-        with open(out, 'w', encoding='utf-8') as fh:
-            _json.dump(data, fh, ensure_ascii=False, indent=2)
+        try:
+            data = {}
+            for ws in wb.worksheets:
+                rows = [['' if c is None else c for c in row]
+                        for row in ws.iter_rows(values_only=True)]
+                rows = [r for r in rows if any(str(c).strip() for c in r)]
+                if not rows:
+                    data[ws.title] = []
+                    continue
+                header = [str(h) if str(h).strip() else f'列{i + 1}'
+                          for i, h in enumerate(rows[0])]
+                objs = []
+                for r in rows[1:]:
+                    # 列数多于表头时补键, 少于则留空, 保证对象结构一致
+                    padded = list(r) + [''] * (len(header) - len(r))
+                    objs.append({header[i]: (padded[i] if i < len(padded) else '')
+                                 for i in range(len(header))})
+                data[ws.title] = objs
+        finally:
+            wb.close()
+
+        def _write_json(tmp_dst: str) -> None:
+            with open(tmp_dst, 'w', encoding='utf-8') as fh:
+                _json.dump(data, fh, ensure_ascii=False, indent=2, default=str)
+
+        atomic_save(_write_json, out)
     except _NoOfficeError as e:
         return FileResult(path, 'fail', str(e))
     except Exception as e:
@@ -467,18 +478,25 @@ def convert_html_to_word(path: str, options: dict) -> FileResult:
         from html.parser import HTMLParser
 
         class _P(HTMLParser):
-            """HTML → (样式名, 文本) 序列; 只认块级标签, 不执行任何脚本。"""
+            """HTML → (样式名, [(文本, 是否加粗), ...]) 序列; 只认块级标签, 不执行任何脚本。"""
 
-            SKIP = {'script', 'style', 'head', 'meta', 'link', 'title'}
+            SKIP = {'script', 'style', 'head', 'title'}
+            VOID = {
+                'meta', 'link', 'br', 'hr', 'img', 'input', 'area',
+                'base', 'col', 'embed', 'source', 'track', 'wbr',
+            }
 
             def __init__(self):
                 super().__init__(convert_charrefs=True)
                 self.blocks = []
                 self.cur = []
                 self.skip_depth = 0
+                self.bold_depth = 0
                 self.style = 'Normal'
 
             def handle_starttag(self, tag, attrs):
+                if tag in self.VOID:
+                    return
                 if tag in self.SKIP:
                     self.skip_depth += 1
                     return
@@ -497,28 +515,47 @@ def convert_html_to_word(path: str, options: dict) -> FileResult:
                     self._flush()
                     self.style = 'List Bullet'
                 elif tag in ('strong', 'b'):
-                    self.cur.append(('bold', None))
+                    self.bold_depth += 1
+
+            def handle_startendtag(self, tag, attrs):
+                return
 
             def handle_endtag(self, tag):
+                if tag in self.VOID:
+                    return
                 if tag in self.SKIP:
                     self.skip_depth = max(0, self.skip_depth - 1)
                     return
+                if self.skip_depth:
+                    return
                 if tag in ('strong', 'b'):
-                    self.cur.append(('/bold', None))
+                    self.bold_depth = max(0, self.bold_depth - 1)
                 elif tag in ('p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li'):
                     self._flush()
 
             def handle_data(self, data):
                 # data 可能为 None(某些 CDATA/注释边界), 直接拼会 TypeError
                 if not self.skip_depth and data:
-                    self.cur.append(('text', data))
+                    self.cur.append((data, self.bold_depth > 0))
 
             def _flush(self):
-                text = ''.join(v for k, v in self.cur
-                               if v and k in ('text', 'bold', '/bold')
-                               ).strip()
-                if text:
-                    self.blocks.append((self.style, text))
+                full_text = ''.join(t for t, _b in self.cur).strip()
+                if full_text:
+                    # Trim leading/trailing whitespace across chunks while preserving bold spans
+                    merged: list[tuple[str, bool]] = []
+                    for txt, is_bold in self.cur:
+                        if not txt:
+                            continue
+                        if merged and merged[-1][1] == is_bold:
+                            merged[-1] = (merged[-1][0] + txt, is_bold)
+                        else:
+                            merged.append((txt, is_bold))
+                    if merged:
+                        merged[0] = (merged[0][0].lstrip(), merged[0][1])
+                        merged[-1] = (merged[-1][0].rstrip(), merged[-1][1])
+                    runs = [(t, b) for t, b in merged if t]
+                    if runs:
+                        self.blocks.append((self.style, runs))
                 self.cur = []
                 self.style = 'Normal'
 
@@ -531,13 +568,16 @@ def convert_html_to_word(path: str, options: dict) -> FileResult:
             d.styles['Normal'].font.name = '微软雅黑'
         except Exception:
             pass
-        for style, text in p.blocks:
+        for style, runs in p.blocks:
             par = d.add_paragraph()
             try:
                 par.style = d.styles[style]
             except Exception:
                 pass
-            par.add_run(text)
+            for txt, is_bold in runs:
+                run = par.add_run(txt)
+                if is_bold:
+                    run.bold = True
         if not p.blocks:
             return FileResult(path, 'skipped', 'HTML 无正文文本')
         atomic_save(d.save, out)
@@ -567,33 +607,40 @@ def convert_image_to_word(path: str, options: dict) -> FileResult:
         # A4 可用宽度约 16cm, 超过则等比缩到页宽内(不放大不满页的小图)
         max_w_cm = 16.0
         n = 0
-        with Image.open(path) as im:
-            try:
-                nf = getattr(im, 'n_frames', 1)
-            except Exception:
-                nf = 1
-            frames = []
-            for i in range(max(1, nf)):
-                im.seek(i)
-                frames.append(im.convert('RGB'))
-        for fr in frames:
-            w_px, h_px = fr.size
-            if w_px <= 0:
-                continue
-            w_cm = min(max_w_cm, w_px / 96 * 2.54)
-            h_cm = h_px / w_px * w_cm
-            # add_picture 直接吃文件路径; 帧对象也支持(内存图)
-            if nf == 1:
-                d.add_picture(path, width=Cm(w_cm))
-            else:
-                import io
-                buf = io.BytesIO()
-                fr.save(buf, format='PNG')
-                buf.seek(0)
-                d.add_picture(buf, width=Cm(w_cm))
-            if h_cm > 22:
-                d.add_page_break()
-            n += 1
+        frames = []
+        try:
+            with Image.open(path) as im:
+                try:
+                    nf = getattr(im, 'n_frames', 1)
+                except Exception:
+                    nf = 1
+                for i in range(max(1, nf)):
+                    im.seek(i)
+                    frames.append(im.convert('RGB'))
+            direct_ok = nf == 1 and ext in ('.png', '.jpg', '.jpeg', '.bmp', '.gif', '.tif', '.tiff')
+            for fr in frames:
+                w_px, h_px = fr.size
+                if w_px <= 0:
+                    continue
+                w_cm = min(max_w_cm, w_px / 96 * 2.54)
+                h_cm = h_px / w_px * w_cm
+                if direct_ok:
+                    d.add_picture(path, width=Cm(w_cm))
+                else:
+                    import io
+                    buf = io.BytesIO()
+                    fr.save(buf, format='PNG')
+                    buf.seek(0)
+                    d.add_picture(buf, width=Cm(w_cm))
+                if h_cm > 22:
+                    d.add_page_break()
+                n += 1
+        finally:
+            for fr in frames:
+                try:
+                    fr.close()
+                except Exception:
+                    pass
         if n == 0:
             return FileResult(path, 'skipped', '图片尺寸异常')
         atomic_save(d.save, out)

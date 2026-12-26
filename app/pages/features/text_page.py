@@ -69,12 +69,9 @@ class TextPage(FunctionPage):
         self._field(form, 'find', '查找', QLineEdit())
         self._field(form, 'replace', '替换为', QLineEdit())
         self._field(form, 'regex_cb', '', QCheckBox('使用正则表达式'))
-        re_ = QLineEdit()
-        re_.setPlaceholderText('规则 Excel(xlsx): 两列 查找|替换')
-        self._field(form, 'rules_edit', 'Excel 规则', re_)
-        rb = QPushButton('选规则表')
-        rb.clicked.connect(self.pick_rules)
-        form.addRow('', rb)
+        self._dir_field(form, 'rules_edit', 'Excel 规则',
+                        placeholder='规则 Excel(xlsx): 两列 查找|替换',
+                        btn_text='选规则表', slot=self.pick_rules)
         ls = QLineEdit()
         ls.setPlaceholderText('行号, 如 1,3,5-7 或留空按内容匹配')
         self._field(form, 'lines_spec', '行号', ls)

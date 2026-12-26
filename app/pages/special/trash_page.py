@@ -40,6 +40,7 @@ class TrashPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         v.addWidget(self.table, 1)
         brow = WrapRow()
@@ -84,10 +85,14 @@ class TrashPage(QWidget):
             self.manifest.remove(nm)
 
     def _sel_names(self):
+        sm = self.table.selectionModel()
+        if sm is not None:
+            sel_rows = {idx.row() for idx in sm.selectedRows()}
+            if sel_rows:
+                return sorted(sel_rows)
         rows = set()
-        for r in range(self.table.rowCount()):
-            if self.table.item(r, 0) and self.table.item(r, 0).isSelected():
-                rows.add(r)
+        for idx in self.table.selectedIndexes():
+            rows.add(idx.row())
         return sorted(rows)
 
     def restore_sel(self):
@@ -99,9 +104,10 @@ class TrashPage(QWidget):
             return
         okn = failn = 0
         notes = []
+        manifest_data = self.manifest.load()
         for r in rows:
             nm = self.table.item(r, 0).text()
-            meta = self.manifest.load().get(nm, {})
+            meta = manifest_data.get(nm, {})
             src = meta.get('src', '')
             dstp = os.path.join(self.main.TRASH_DIR, nm)
             # src 为空时既不算成功也不算失败, 用户只看到"成功 0, 失败 0"
@@ -130,7 +136,6 @@ class TrashPage(QWidget):
         if notes:
             msg += '\n\n' + '\n'.join(notes[:8])
         QMessageBox.information(self, self.main.APP_NAME, msg)
-        self.refresh()
 
     def purge_sel(self):
         import shutil
@@ -144,22 +149,25 @@ class TrashPage(QWidget):
             f'彻底清除 {len(rows)} 项? 此操作不可恢复。')
         if ret != QMessageBox.Yes:
             return
+        errors = []
         for r in rows:
             nm = self.table.item(r, 0).text()
             p = os.path.join(self.main.TRASH_DIR, nm)
             try:
                 if os.path.isdir(p):
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
+                    shutil.rmtree(p)
+                elif os.path.exists(p):
                     os.remove(p)
                 self.manifest.remove(nm)
-            except Exception:
-                pass
+            except Exception as exc:
+                errors.append(f'{nm}: {exc}')
         self.refresh()
+        if errors:
+            QMessageBox.warning(
+                self, self.main.APP_NAME,
+                '部分条目未能彻底清除：\n' + '\n'.join(errors[:8]),
+            )
 
     def open_trash(self):
         os.makedirs(self.main.TRASH_DIR, exist_ok=True)
-        try:
-            os.startfile(self.main.TRASH_DIR)
-        except Exception:
-            pass
+        self.main.open_path(self.main.TRASH_DIR)

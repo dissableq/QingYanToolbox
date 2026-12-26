@@ -117,6 +117,7 @@ def run_headless_pipeline(pipeline_name: str, inputs: list[str],
     from app.pages.special_pages import page_index
 
     win = MainWindow()
+    win._headless_cli = True
     try:
         pipe_idx = win.page_index_by_title.get('任务流水线', -1)
         if pipe_idx < 0:
@@ -143,6 +144,7 @@ def run_headless_pipeline(pipeline_name: str, inputs: list[str],
             })
         pipe_page._steps = steps
 
+        timed_out = False
         app_pipeline.start(pipe_page, override_files=valid_inputs, quiet=True)
         if getattr(pipe_page, '_pipeline_active', False):
             loop = QEventLoop()
@@ -152,11 +154,24 @@ def run_headless_pipeline(pipeline_name: str, inputs: list[str],
                 if not getattr(pipe_page, '_pipeline_active', False):
                     loop.quit()
 
+            def _on_timeout():
+                nonlocal timed_out
+                timed_out = True
+                app_pipeline.cancel(pipe_page)
+                w = getattr(pipe_page, 'worker', None)
+                if w is not None and w.isRunning():
+                    w.wait(2000)
+                loop.quit()
+
             poll.timeout.connect(_check)
             poll.start(25)
-            QTimer.singleShot(int(max(5.0, float(timeout_sec)) * 1000), loop.quit)
+            timeout_timer = QTimer()
+            timeout_timer.setSingleShot(True)
+            timeout_timer.timeout.connect(_on_timeout)
+            timeout_timer.start(int(max(5.0, float(timeout_sec)) * 1000))
             loop.exec()
             poll.stop()
+            timeout_timer.stop()
 
         state = getattr(pipe_page, '_pipeline_state', {}) or {}
         results = list(state.get('results') or [])
@@ -175,10 +190,13 @@ def run_headless_pipeline(pipeline_name: str, inputs: list[str],
             'ok': ok_n,
             'fail': fail_n,
             'skipped': skip_n,
+            'timed_out': timed_out,
             'outputs': outputs,
         }
         print(json.dumps(summary, ensure_ascii=False))
         app.processEvents()
-        return 0 if fail_n == 0 and ok_n > 0 else (1 if fail_n else 0)
+        if timed_out:
+            return 124
+        return 1 if fail_n > 0 else 0
     finally:
         win.close()

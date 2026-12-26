@@ -64,7 +64,8 @@ class ToolsPage(QWidget):
         self.rg_kind.addItems(('单个任意文本', '单个数字', '单个汉字',
                                '单个英文字母', '单个空白', '单个标点符号',
                                '中国大陆手机号', '邮箱',
-                               '中国大陆18位身份证号', '网址', '日期', '整数'))
+                               '中国大陆18位身份证号', '网址', '日期', '整数',
+                               '自定义文本'))
         self.rg_text = QLineEdit()
         self.rg_text.setPlaceholderText('自定义文本内容(选自定义文本时)')
         self.rg_count = QComboBox()

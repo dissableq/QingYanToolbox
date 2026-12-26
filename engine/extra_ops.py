@@ -9,9 +9,11 @@ import re
 import shutil
 
 from engine.core import FileResult
-from engine.office_ops import _W_NS, _docx_finish, _open_docx_compat, _out_or_inplace, _uniq_path
+from engine.office_ops import (_W_NS, _docx_finish, _load_xlsx, _open_docx_compat,
+                               _out_or_inplace, _real_extent, _uniq_path)
 from engine.ops import detect_encoding, read_text_auto
-from engine.safety import atomic_save, backup_file, replace_text_nodes
+from engine.safety import (atomic_save, atomic_write_pdf, backup_file,
+                           close_pdf_reader, open_pdf_reader, replace_text_nodes)
 
 
 # ============================================================ 敏感信息脱敏
@@ -253,70 +255,70 @@ def docx_word_stats(path: str, options: dict) -> FileResult:
 
 # ============================================================ Excel 新增功能
 def xlsx_desensitize(path: str, options: dict) -> FileResult:
-    import openpyxl
-
     try:
-        wb = openpyxl.load_workbook(path)
-        total = 0
-        for ws in wb.worksheets:
-            for row in ws.iter_rows():
-                for cell in row:
-                    if isinstance(cell.value, str) and not cell.value.startswith('='):
-                        masked, hits = desensitize_text(cell.value)
-                        if hits:
-                            cell.value = masked
-                            total += hits
-        if total == 0:
+        wb = _load_xlsx(path)
+        try:
+            total = 0
+            for ws in wb.worksheets:
+                for row in ws.iter_rows():
+                    for cell in row:
+                        if isinstance(cell.value, str) and cell.data_type != 'f' and not cell.value.startswith('='):
+                            masked, hits = desensitize_text(cell.value)
+                            if hits:
+                                cell.value = masked
+                                total += hits
+            if total == 0:
+                return FileResult(path, 'skipped', '未发现需脱敏的敏感信息')
+            out, undo = _out_or_inplace(path, options, '_脱敏')
+            atomic_save(wb.save, out)
+            return FileResult(path, 'ok', f'脱敏 {total} 处敏感信息', out, undo=undo)
+        finally:
             wb.close()
-            return FileResult(path, 'skipped', '未发现需脱敏的敏感信息')
-        out, undo = _out_or_inplace(path, options, '_脱敏')
-        atomic_save(wb.save, out)
-        wb.close()
-        return FileResult(path, 'ok', f'脱敏 {total} 处敏感信息', out, undo=undo)
     except Exception as exc:
         return FileResult(path, 'fail', f'Excel 脱敏失败: {exc}')
 
 
 def xlsx_beautify(path: str, options: dict) -> FileResult:
-    import openpyxl
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     try:
-        wb = openpyxl.load_workbook(path)
-        thin = Side(style='thin', color='CBD5E1')
-        border = Border(left=thin, right=thin, top=thin, bottom=thin)
-        header_fill = PatternFill('solid', fgColor='EEF2FF')
-        header_font = Font(bold=True, color='1E293B')
-        body_align = Alignment(vertical='center')
-        styled_sheets = 0
-        for ws in wb.worksheets:
-            if ws.max_row < 1 or ws.max_column < 1:
-                continue
-            styled_sheets += 1
-            ws.freeze_panes = 'A2'
-            for r_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=ws.max_column), 1):
-                for cell in row:
-                    cell.border = border
-                    cell.alignment = body_align
-                    if r_idx == 1:
-                        cell.fill = header_fill
-                        cell.font = header_font
-            for col in range(1, ws.max_column + 1):
-                max_w = 8
-                for row in ws.iter_rows(min_col=col, max_col=col, values_only=True):
-                    val = '' if row[0] is None else str(row[0])
-                    w = sum(2 if ord(ch) > 127 else 1 for ch in val)
-                    if w > max_w:
-                        max_w = w
-                ws.column_dimensions[get_column_letter(col)].width = min(max_w + 4, 52)
-        if styled_sheets == 0:
+        wb = _load_xlsx(path)
+        try:
+            thin = Side(style='thin', color='CBD5E1')
+            border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            header_fill = PatternFill('solid', fgColor='EEF2FF')
+            header_font = Font(bold=True, color='1E293B')
+            body_align = Alignment(vertical='center')
+            styled_sheets = 0
+            for ws in wb.worksheets:
+                max_r, max_c = _real_extent(ws)
+                if max_r < 1 or max_c < 1:
+                    continue
+                styled_sheets += 1
+                ws.freeze_panes = 'A2'
+                col_widths = [8] * max_c
+                for r_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=max_r, max_col=max_c), 1):
+                    for c_idx, cell in enumerate(row):
+                        cell.border = border
+                        cell.alignment = body_align
+                        if r_idx == 1:
+                            cell.fill = header_fill
+                            cell.font = header_font
+                        val = '' if cell.value is None else str(cell.value)
+                        if val:
+                            w = sum(2 if ord(ch) > 127 else 1 for ch in val)
+                            if w > col_widths[c_idx]:
+                                col_widths[c_idx] = w
+                for col_i, max_w in enumerate(col_widths, 1):
+                    ws.column_dimensions[get_column_letter(col_i)].width = min(max_w + 4, 52)
+            if styled_sheets == 0:
+                return FileResult(path, 'skipped', '工作簿无有效数据')
+            out, undo = _out_or_inplace(path, options, '_美化')
+            atomic_save(wb.save, out)
+            return FileResult(path, 'ok', f'美化 {styled_sheets} 个工作表', out, undo=undo)
+        finally:
             wb.close()
-            return FileResult(path, 'skipped', '工作簿无有效数据')
-        out, undo = _out_or_inplace(path, options, '_美化')
-        atomic_save(wb.save, out)
-        wb.close()
-        return FileResult(path, 'ok', f'美化 {styled_sheets} 个工作表', out, undo=undo)
     except Exception as exc:
         return FileResult(path, 'fail', f'Excel 美化失败: {exc}')
 
@@ -362,13 +364,14 @@ def xlsx_merge_vertical(files: list, out_path: str) -> None:
 
 # ============================================================ PDF 新增功能
 def pdf_reorder_pages(path: str, options: dict) -> FileResult:
-    from pypdf import PdfReader, PdfWriter
+    from pypdf import PdfWriter
 
     if os.path.splitext(path)[1].lower() != '.pdf':
         return FileResult(path, 'skipped', '非 PDF 文件')
     mode = options.get('reorder_mode') or '页面倒序'
+    reader = None
     try:
-        reader = PdfReader(path)
+        reader = open_pdf_reader(path, options.get('password') or '')
         total = len(reader.pages)
         if total == 0:
             return FileResult(path, 'skipped', 'PDF 无页面')
@@ -386,10 +389,13 @@ def pdf_reorder_pages(path: str, options: dict) -> FileResult:
         for i in indices:
             writer.add_page(reader.pages[i])
         out, undo = _out_or_inplace(path, options, '_重排')
-        atomic_save(writer.write, out)
+        atomic_write_pdf(writer, out, reader=reader)
+        reader = None
         return FileResult(path, 'ok', f'{mode}（保留 {len(indices)}/{total} 页）', out, undo=undo)
     except Exception as exc:
         return FileResult(path, 'fail', f'PDF 页面重排失败: {exc}')
+    finally:
+        close_pdf_reader(reader)
 
 
 def pdf_extract_toc(path: str, options: dict) -> FileResult:

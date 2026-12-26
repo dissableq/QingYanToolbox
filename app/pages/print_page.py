@@ -749,13 +749,15 @@ class PrintPage(FunctionPage):
         super().do_run()
 
     def validate_required(self):
-        """在基类必填校验之上, 追加"虚拟打印机必须填输出目录"。"""
-        missing = super().validate_required()
+        """在基类必填校验之上, 追加"未检测到可用打印机"与"虚拟打印机必须填输出目录"。"""
+        missing = list(super().validate_required())
         try:
             from engine.print_ops import is_virtual_pdf_printer
-            printer = self._widgets['printer'].currentText()
+            printer = self._widgets['printer'].currentText().strip()
+            if (not printer or printer == '未检测到打印机') and '打印机' not in missing:
+                missing.insert(0, '打印机')
             out = self._widgets['pdf_out_dir'].text().strip()
-            if printer and is_virtual_pdf_printer(printer) and not out:
+            if printer and printer != '未检测到打印机' and is_virtual_pdf_printer(printer) and not out:
                 missing.append('PDF 输出目录(虚拟打印机必填)')
         except Exception:
             pass

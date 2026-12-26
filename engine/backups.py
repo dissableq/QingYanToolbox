@@ -33,14 +33,61 @@ def _hash(path):
     return h.hexdigest()
 
 
+_MARKER = '.qingyan_backup_dir'
+
+
+def _is_marked_backup_dir(bp: Path) -> bool:
+    """Only treat a '备份' folder as app-managed when created/tracked by QingYanToolbox."""
+    try:
+        if (bp / _MARKER).is_file():
+            return True
+    except OSError:
+        pass
+    try:
+        if bp.is_dir() and any(bp.glob('*.qingyanbak')):
+            return True
+    except OSError:
+        pass
+    try:
+        rows = _load()
+        target_norm = os.path.normcase(os.path.abspath(str(bp)))
+        for row in rows:
+            rp = row.get('path', '')
+            if rp and os.path.normcase(os.path.dirname(os.path.abspath(rp))) == target_norm:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def is_backup_path(path):
     p = Path(path)
-    return '备份' in p.parts or p.name.lower().endswith('.qingyanbak') or p.name.startswith('.qingyan_')
+    low_name = p.name.lower()
+    if low_name.endswith('.qingyanbak') or p.name.startswith('.qingyan_') or p.name == _MARKER:
+        return True
+    parts = p.parts
+    for i, part in enumerate(parts):
+        if part == '备份':
+            bp = Path(*parts[:i + 1])
+            if _is_marked_backup_dir(bp):
+                return True
+    return False
 
 
-def _no_links(path):
+def _no_links(path, root=None):
+    path = Path(path)
+    checks = [path]
+    if root is not None:
+        root_abs = os.path.normcase(os.path.abspath(str(root)))
+        for parent in path.parents:
+            checks.append(parent)
+            if os.path.normcase(os.path.abspath(str(parent))) == root_abs:
+                break
+    else:
+        if path.parent != path:
+            checks.append(path.parent)
     return not any(p.is_symlink() or (hasattr(p, 'is_junction') and p.is_junction())
-                   for p in (path, *path.parents))
+                   for p in checks)
 
 
 def register(path, original='', kind='file', legacy_from=''):
@@ -59,6 +106,12 @@ def _folder(directory):
     folder = directory/'备份'
     if not _no_links(folder):raise ValueError('备份目录不能是链接或目录联接：'+str(folder))
     folder.mkdir(exist_ok=True)
+    marker = folder / _MARKER
+    if not marker.exists():
+        try:
+            marker.write_text('QingYanToolbox backup directory\n', encoding='utf-8')
+        except OSError:
+            pass
     return folder
 
 
@@ -190,8 +243,13 @@ def cleanup(ids):
                     path.unlink()
                 removed.append(row);deleted_paths.append(str(path))
                 if row.get('legacy_from'):deleted_paths.append(row['legacy_from'])
-                try:path.parent.rmdir()
-                except OSError:pass
+                try:
+                    entries = list(path.parent.iterdir())
+                    if entries == [path.parent / _MARKER]:
+                        (path.parent / _MARKER).unlink(missing_ok=True)
+                    path.parent.rmdir()
+                except OSError:
+                    pass
             except Exception as exc:
                 errors.append(str(path)+'：'+str(exc));keep.append(row)
         _atomic_write(str(_index()), keep)
@@ -204,9 +262,11 @@ def cleanup(ids):
 
 
 def walk_sources(root, **kwargs):
+    root_path = Path(root).absolute()
     for dp, dirs, files in os.walk(root, **kwargs):
         if is_backup_path(dp):continue
-        dirs[:] = [d for d in dirs if d != '备份' and not is_backup_path(d)
-                   and _no_links(Path(dp)/d)]
-        files[:] = [f for f in files if not is_backup_path(f) and _no_links(Path(dp)/f)]
+        dirs[:] = [d for d in dirs if not is_backup_path(Path(dp)/d)
+                   and _no_links(Path(dp)/d, root=root_path)]
+        files[:] = [f for f in files if not is_backup_path(Path(dp)/f)
+                    and _no_links(Path(dp)/f, root=root_path)]
         yield dp, dirs, files

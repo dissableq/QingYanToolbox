@@ -54,16 +54,21 @@ def docx_remove_comments(path: str, options: dict) -> FileResult:
 
 def docx_remove_links(path: str, options: dict) -> FileResult:
     def t(doc):
-        n = len(re.findall(r'<w:hyperlink\b', doc))
-
-        def unwrap(m):
-            inner = m.group(1)
-            runs = re.findall(r'<w:r\b.*?</w:r>', inner, flags=re.S)
-            return ''.join(runs)
-
-        doc2 = re.sub(r'<w:hyperlink\b[^>]*>(.*?)</w:hyperlink>', unwrap, doc,
-                      flags=re.S)
-        return doc2, n
+        import lxml.etree as ET
+        W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+        root = safe_xml_fromstring(doc)
+        links = list(root.iter(f'{W}hyperlink'))
+        n = len(links)
+        for el in links:
+            parent = el.getparent()
+            if parent is None:
+                continue
+            idx = list(parent).index(el)
+            for child in list(el):
+                parent.insert(idx, child)
+                idx += 1
+            parent.remove(el)
+        return ET.tostring(root, encoding='unicode'), n
     return _word_xml_ops(path, t, '_nolink', options)
 
 
@@ -71,24 +76,60 @@ def docx_remove_fields(path: str, options: dict) -> FileResult:
     mode = options.get('field_mode', '删除')
 
     def t(doc):
-        n = len(re.findall(r'<w:fldChar\b', doc)) + \
-            len(re.findall(r'<w:fldSimple\b', doc))
-        if mode == '删除':
-            doc2 = re.sub(r'<w:fldSimple\b[^>]*>(.*?)</w:fldSimple>', r'\1',
-                          doc, flags=re.S)
-            doc2 = re.sub(r'<w:r[^>]*>(?:(?!</w:r>).)*?'
-                          r'<w:fldChar w:fldCharType="begin"[^>]*/>'
-                          r'(?:(?!</w:r>).)*?</w:r>', '', doc2, flags=re.S)
-            doc2 = re.sub(r'<w:r[^>]*>(?:(?!</w:r>).)*?<w:instrText[^>]*>'
-                          r'(?:(?!</w:r>).)*?</w:r>', '', doc2, flags=re.S)
-            doc2 = re.sub(r'<w:r[^>]*>(?:(?!</w:r>).)*?'
-                          r'<w:fldChar w:fldCharType="(?:separate|end)"[^>]*/>'
-                          r'(?:(?!</w:r>).)*?</w:r>', '', doc2, flags=re.S)
-            return doc2, n
-        # 转为纯文本: fldSimple 保留内部文本
-        doc2 = re.sub(r'<w:fldSimple\b[^>]*>(.*?)</w:fldSimple>', r'\1',
-                      doc, flags=re.S)
-        return doc2, n
+        import lxml.etree as ET
+        W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+        root = safe_xml_fromstring(doc)
+        n = 0
+        # 1) Simple fields: <w:fldSimple>
+        for el in list(root.iter(f'{W}fldSimple')):
+            parent = el.getparent()
+            if parent is None:
+                continue
+            n += 1
+            if mode == '删除':
+                parent.remove(el)
+            else:
+                idx = list(parent).index(el)
+                for child in list(el):
+                    parent.insert(idx, child)
+                    idx += 1
+                parent.remove(el)
+        # 2) Complex fields: walk each <w:p> tracking begin/separate/end nesting
+        for para in root.iter(f'{W}p'):
+            depth = 0
+            in_result = []
+            to_remove = []
+            for child in list(para):
+                if child.tag != f'{W}r':
+                    if depth > 0 and mode == '删除':
+                        to_remove.append(child)
+                    continue
+                fc = child.find(f'{W}fldChar')
+                if fc is not None:
+                    ftype = fc.get(f'{W}fldCharType', '')
+                    if ftype == 'begin':
+                        depth += 1
+                        in_result.append(False)
+                        n += 1
+                        to_remove.append(child)
+                    elif ftype == 'separate':
+                        if in_result:
+                            in_result[-1] = True
+                        to_remove.append(child)
+                    elif ftype == 'end':
+                        to_remove.append(child)
+                        if in_result:
+                            in_result.pop()
+                        depth = max(0, depth - 1)
+                    continue
+                if depth > 0:
+                    has_instr = child.find(f'{W}instrText') is not None
+                    if mode == '删除' or has_instr or (in_result and not in_result[-1]):
+                        to_remove.append(child)
+            for el in to_remove:
+                if el.getparent() is para:
+                    para.remove(el)
+        return ET.tostring(root, encoding='unicode'), n
     return _word_xml_ops(path, t, '_nofld', options)
 
 
@@ -203,10 +244,10 @@ def docx_remove_header_footer(path: str, options: dict) -> FileResult:
     out, undo = _out(path, options, '_hf')
     HDR = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/'
-           b'wordprocessingml/2006/main"/>')
+           b'wordprocessingml/2006/main"><w:p/></w:hdr>')
     FTR = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            b'<w:ftr xmlns:w="http://schemas.openxmlformats.org/'
-           b'wordprocessingml/2006/main"/>')
+           b'wordprocessingml/2006/main"><w:p/></w:ftr>')
 
     def _save(tmp_out: str) -> None:
         with zipfile.ZipFile(path) as zin, \

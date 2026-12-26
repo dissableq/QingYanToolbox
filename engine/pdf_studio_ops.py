@@ -487,6 +487,7 @@ def pdf_render_page_thumbnails(
     pdf_path: str,
     thumb_height: int = 190,
     password: str = '',
+    cancel=None,
 ) -> List[Dict[str, Any]]:
     """渲染 PDF 全部页面为轻量 RGB 缩略图供可视化整理工作台显示。"""
     import pymupdf
@@ -496,6 +497,8 @@ def pdf_render_page_thumbnails(
     items: List[Dict[str, Any]] = []
     try:
         for i, page in enumerate(doc):
+            if cancel and cancel():
+                break
             h_pt = max(1.0, float(page.rect.height))
             scale = min(1.8, max(0.15, float(thumb_height) / h_pt))
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)

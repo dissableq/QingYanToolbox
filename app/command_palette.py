@@ -2,7 +2,7 @@
 """Ctrl+K global command palette for jumping across all pages, operations, and quick actions."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QVBoxLayout)
 
@@ -42,7 +42,6 @@ class CommandPaletteDialog(QDialog):
         self.listw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.listw.setTextElideMode(Qt.ElideRight)
         self.listw.itemActivated.connect(self._activate)
-        self.listw.itemDoubleClicked.connect(self._activate)
         layout.addWidget(self.listw, 1)
 
         self._recent_freq = {}
@@ -125,7 +124,9 @@ class CommandPaletteDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        motion.fade_in(self, duration=140, start_opacity=0.65)
+        if not getattr(self, '_shown_once', False):
+            self._shown_once = True
+            motion.fade_in(self, duration=140, start_opacity=0.65)
 
     def _activate(self, item: QListWidgetItem):
         if item is None:
@@ -133,7 +134,7 @@ class CommandPaletteDialog(QDialog):
         cb = item.data(Qt.UserRole)
         self.accept()
         if callable(cb):
-            cb()
+            QTimer.singleShot(0, cb)
 
     def eventFilter(self, obj, event):
         if obj is self.search_edit and event.type() == QEvent.KeyPress:

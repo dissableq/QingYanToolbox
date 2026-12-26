@@ -6,8 +6,8 @@ import io
 import os
 
 from engine.core import FileResult
-from engine.ops_modules.common import _out
-from engine.safety import atomic_save, atomic_write_pdf, open_pdf_reader
+from engine.ops_modules.common import _drop_bak, _out, _uniq_out
+from engine.safety import atomic_save, atomic_write_pdf, close_pdf_reader, open_pdf_reader, validate_filename
 
 
 def _pdf_reader(path: str, options: dict):
@@ -106,19 +106,29 @@ def pdf_extract_images(path: str, options: dict) -> FileResult:
         os.path.join(os.path.dirname(path),
                      os.path.splitext(os.path.basename(path))[0] + '_图片'))
     base = os.path.splitext(os.path.basename(path))[0]
-    os.makedirs(out_dir, exist_ok=True)
     n = 0
     last = ''
-    for pi, pg in enumerate(reader.pages, 1):
-        try:
-            for img in pg.images:
-                fn = f'{base}_p{pi}_{img.name}'
-                with open(os.path.join(out_dir, fn), 'wb') as fh:
-                    fh.write(img.data)
-                n += 1
-                last = os.path.join(out_dir, fn)
-        except Exception:
-            continue
+    try:
+        for pi, pg in enumerate(reader.pages, 1):
+            try:
+                for img in pg.images:
+                    raw_name = os.path.basename(str(img.name or 'img.bin').replace('\\', '/'))
+                    try:
+                        safe_name = validate_filename(raw_name)
+                    except ValueError:
+                        safe_name = 'img.bin'
+                    fn = f'{base}_p{pi}_{safe_name}'
+                    if n == 0:
+                        os.makedirs(out_dir, exist_ok=True)
+                    dst = _uniq_out(os.path.abspath(os.path.join(out_dir, fn)))
+                    with open(dst, 'wb') as fh:
+                        fh.write(img.data)
+                    n += 1
+                    last = dst
+            except Exception:
+                continue
+    finally:
+        close_pdf_reader(reader)
     if n == 0:
         return FileResult(path, 'skipped', '未提取到图片')
     return FileResult(path, 'ok', f'提取 {n} 张图片', last)
@@ -299,9 +309,11 @@ def pdf_grayscale(path: str, options: dict) -> FileResult:
         return FileResult(path, 'skipped',
                           '彩色转黑白需渲染引擎(PyMuPDF), 未安装时无法执行')
     out, undo = _out(path, options, '_gray')
-    doc = fitz.open(path)
-    ndoc = fitz.open()
+    doc = None
+    ndoc = None
     try:
+        doc = fitz.open(path)
+        ndoc = fitz.open()
         for pg in doc:
             pix = pg.get_pixmap(dpi=150, colorspace=fitz.csGRAY)
             npg = ndoc.new_page(width=pg.rect.width, height=pg.rect.height)
@@ -311,12 +323,16 @@ def pdf_grayscale(path: str, options: dict) -> FileResult:
             out,
             close_handles=(doc, ndoc),
         )
+    except Exception:
+        _drop_bak(undo)
+        raise
     finally:
         for handle in (ndoc, doc):
-            try:
-                handle.close()
-            except Exception:
-                pass
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
     return FileResult(path, 'ok', '已转灰度(150dpi 栅格化)', out, undo=undo)
 
 

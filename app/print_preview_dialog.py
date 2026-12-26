@@ -7,6 +7,8 @@ import shutil
 import tempfile
 import threading
 
+_DETACHED_PREVIEW_WORKERS: set = set()
+
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
@@ -637,11 +639,18 @@ class PrintPreviewDialog(QDialog):
         bottom.addWidget(self.print_btn)
         root.addLayout(bottom)
 
-        # 快捷键
-        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self._go_sheet(self._cur_sheet_idx - 1))
-        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self._go_sheet(self._cur_sheet_idx + 1))
+        # 快捷键（编辑输入框/数字框时不劫持左右方向键）
+        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self._go_sheet_if_not_editing(-1))
+        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self._go_sheet_if_not_editing(1))
         QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=lambda: self._go_sheet(self._cur_sheet_idx - 1))
         QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=lambda: self._go_sheet(self._cur_sheet_idx + 1))
+
+    def _go_sheet_if_not_editing(self, delta: int):
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit)):
+            return
+        self._go_sheet(self._cur_sheet_idx + delta)
 
     # ----------------------------------------------------------- 初始化与同步
     def _load_initial_options(self):
@@ -741,6 +750,7 @@ class PrintPreviewDialog(QDialog):
                 if pg_note:
                     parts.append(f'({pg_note})')
                 item = QListWidgetItem('  '.join(parts))
+                item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)
                 item.setData(Qt.UserRole, fp)
                 item.setToolTip(fp)
                 self.queue_list.addItem(item)
@@ -1113,6 +1123,10 @@ class PrintPreviewDialog(QDialog):
             return
         if not save_path.lower().endswith('.pdf'):
             save_path += '.pdf'
+        w = self._worker
+        if w is not None and w.isRunning():
+            w.cancel_event.set()
+            w.wait(2000)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             res = export_print_sheets_to_pdf(
@@ -1148,13 +1162,33 @@ class PrintPreviewDialog(QDialog):
             return
         self._closing = True
         self._debounce.stop()
+        cache_dir = self._office_cache_dir
+        self._office_cache_dir = ''
         w = self._worker
+        self._worker = None
         if w is not None:
             w.cancel_event.set()
-            if w.isRunning():
-                w.wait(5000)
-        if self._office_cache_dir and os.path.isdir(self._office_cache_dir):
-            shutil.rmtree(self._office_cache_dir, ignore_errors=True)
+            try:
+                w.rendered.disconnect()
+                w.failed.disconnect()
+                w.finished.disconnect()
+            except Exception:
+                pass
+            if w.isRunning() and not w.wait(1500):
+                w.setParent(None)
+                _DETACHED_PREVIEW_WORKERS.add(w)
+
+                def _release_later(_w=w, _dir=cache_dir):
+                    _DETACHED_PREVIEW_WORKERS.discard(_w)
+                    if _dir and os.path.isdir(_dir):
+                        shutil.rmtree(_dir, ignore_errors=True)
+                    _w.deleteLater()
+
+                w.finished.connect(_release_later)
+                return
+            w.deleteLater()
+        if cache_dir and os.path.isdir(cache_dir):
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
     def done(self, r: int):
         self._cleanup_resources()

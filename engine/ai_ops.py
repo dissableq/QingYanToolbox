@@ -748,12 +748,12 @@ def ai_apply_classify_plan(plan: list, copy_mode: bool = False) -> tuple[list, l
         if row.get('error'):
             results.append(FileResult(src, 'fail', row['error']))
             continue
+        if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(row['dest'])):
+            results.append(FileResult(src, 'skipped', '已在目标分类目录'))
+            continue
         dest = _uniq_path(row['dest'])
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            if os.path.abspath(src) == os.path.abspath(dest):
-                results.append(FileResult(src, 'skipped', '已在目标分类目录'))
-                continue
             if copy_mode:
                 shutil.copy2(src, dest)
                 results.append(FileResult(src, 'ok', f'复制到 [{row["category"]}]', dest))

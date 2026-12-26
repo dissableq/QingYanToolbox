@@ -47,7 +47,7 @@ def apply_image_stamp_to_pdf(
 ) -> tuple[str, int]:
     """将透明 PNG 印章或手写签名批量叠加到 PDF 指定页右下角（支持 last / first / all）。"""
     import pymupdf
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     if not os.path.isfile(pdf_path):
         raise FileNotFoundError(f'PDF 不存在：{pdf_path}')
@@ -55,7 +55,7 @@ def apply_image_stamp_to_pdf(
         raise FileNotFoundError(f'印章/签名图片不存在：{stamp_img_path}')
 
     with Image.open(stamp_img_path) as raw:
-        stamp = raw.convert('RGBA')
+        stamp = ImageOps.exif_transpose(raw).convert('RGBA')
         alpha = max(0.05, min(1.0, float(opacity)))
         if alpha < 0.999:
             r, g, b, a = stamp.split()
@@ -74,23 +74,32 @@ def apply_image_stamp_to_pdf(
     doc = pymupdf.open(pdf_path)
     stamped_pages = 0
     try:
+        if doc.needs_pass:
+            raise ValueError('PDF 已加密，请先解密后再盖章')
         total = len(doc)
         if total == 0:
             raise ValueError('PDF 无页面')
         mode = (pages or 'last').strip().lower()
+        if mode not in ('all', 'first', 'last'):
+            raise ValueError(f'未知盖章页码模式：{pages}')
         target_indices = (
             list(range(total)) if mode == 'all'
             else ([0] if mode == 'first' else [total - 1])
         )
         for idx in target_indices:
             pg = doc[idx]
-            x1 = pg.rect.width - m_pt
-            y1 = pg.rect.height - m_pt
-            rect = pymupdf.Rect(max(0.0, x1 - w_pt), max(0.0, y1 - h_pt), x1, y1)
+            pr = pg.rect
+            x1 = pr.x1 - m_pt
+            y1 = pr.y1 - m_pt
+            x0 = max(pr.x0, x1 - w_pt)
+            y0 = max(pr.y0, y1 - h_pt)
+            if x1 <= x0 or y1 <= y0:
+                raise ValueError('印章边距过大，页面无可用盖章区域')
+            rect = pymupdf.Rect(x0, y0, x1, y1)
             pg.insert_image(rect, stream=stamp_bytes, overlay=True)
             stamped_pages += 1
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        atomic_save(lambda dst: doc.save(dst, deflate=True, garbage=3), out_path)
+        atomic_save(lambda dst: doc.save(dst, deflate=True, garbage=3), out_path, close_handles=(doc,))
     finally:
         doc.close()
 

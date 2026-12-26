@@ -98,19 +98,25 @@ class TemplatePage(FunctionPage):
         if not opts.get('out_dir'):
             QMessageBox.information(self, self.main.APP_NAME, '请选择输出目录')
             return
-        wb = openpyxl.load_workbook(opts['data'], read_only=True)
-        ws = wb.active
-        rows = []
-        headers = []
-        for i, r in enumerate(ws.iter_rows(values_only=True)):
-            vals = ['' if v is None else str(v).strip() for v in r]
-            if i == 0:
-                headers = vals
-                continue
-            if any(vals):
-                rows.append({headers[j] if j < len(headers) else f'col{j}': v
-                             for j, v in enumerate(vals)})
-        wb.close()
+        try:
+            wb = openpyxl.load_workbook(opts['data'], read_only=True, data_only=True)
+            try:
+                ws = wb.active
+                rows = []
+                headers = []
+                for i, r in enumerate(ws.iter_rows(values_only=True)):
+                    vals = ['' if v is None else str(v).strip() for v in r]
+                    if i == 0:
+                        headers = vals
+                        continue
+                    if any(vals):
+                        rows.append({headers[j] if j < len(headers) else f'col{j}': v
+                                     for j, v in enumerate(vals)})
+            finally:
+                wb.close()
+        except Exception as exc:
+            QMessageBox.warning(self, self.main.APP_NAME, f'读取数据源 Excel 失败：{exc}')
+            return
         if not rows:
             QMessageBox.information(self, self.main.APP_NAME, '数据源没有数据行')
             return

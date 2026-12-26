@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 import zipfile
 from collections import defaultdict
 from datetime import date, datetime
@@ -274,6 +275,17 @@ def text_fullwidth_convert(path: str, options: dict) -> FileResult:
     return FileResult(path, 'ok', '转换完成(' + mode + ')', out, undo=undo)
 
 
+def _move_to_trash(src_path: str, trash_dir: str, manifest: TrashManifest) -> str:
+    """Move a file or directory to trash with collision-proof unique naming."""
+    os.makedirs(trash_dir, exist_ok=True)
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    base = os.path.basename(src_path.rstrip('/\\')) or 'item'
+    dst = unique_output_path(os.path.join(trash_dir, f'{stamp}_{uuid.uuid4().hex[:6]}_{base}'))
+    shutil.move(src_path, dst)
+    manifest.record(os.path.basename(dst), src_path)
+    return dst
+
+
 # ------------------------------------------------------------ 空文件清理
 def cleanup_empty(path: str, options: dict) -> FileResult:
     """空文件夹/空文件清理: 递归扫描并移入回收备份区(可恢复)。
@@ -287,11 +299,7 @@ def cleanup_empty(path: str, options: dict) -> FileResult:
     manifest = TrashManifest()
 
     def _to_trash(p: str) -> str:
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        dst = os.path.join(trash_dir, stamp + '_' + os.path.basename(p))
-        shutil.move(p, dst)
-        manifest.record(os.path.basename(dst), p)
-        return dst
+        return _move_to_trash(p, trash_dir, manifest)
 
     undo: list = []
     if os.path.isfile(path):
@@ -409,10 +417,7 @@ def find_duplicate_files(path: str, options: dict) -> FileResult:
         for g in dup_groups:
             for dup in g[1:]:
                 try:
-                    stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-                    dst = os.path.join(trash_dir, stamp + '_' + os.path.basename(dup))
-                    shutil.move(dup, dst)
-                    manifest.record(os.path.basename(dst), dup)
+                    dst = _move_to_trash(dup, trash_dir, manifest)
                     undo.append({'src': dup, 'dst': dst})
                     cleaned += 1
                 except Exception:
@@ -1336,14 +1341,14 @@ def process_fileops(path: str, options: dict) -> FileResult:
     if op == 'delete':
         trash_dir = options.get('trash_dir') or default_trash_dir()
         manifest = TrashManifest()
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        dst = os.path.join(trash_dir, stamp + '_' + os.path.basename(path))
-        shutil.move(path, dst)
-        manifest.record(os.path.basename(dst), path)
+        dst = _move_to_trash(path, trash_dir, manifest)
         undo = [{'src': path, 'dst': dst}]
         return FileResult(path, 'ok', '已移入回收备份区(可恢复)', dst, undo=undo)
 
     return FileResult(path, 'fail', '未知文件操作 ' + str(op))
+
+
+MAX_ZIP_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB cumulative safety cap
 
 
 # ------------------------------------------------------------ zip 处理
@@ -1355,7 +1360,9 @@ def process_zip(path: str, options: dict) -> FileResult:
         os.path.dirname(path), os.path.splitext(os.path.basename(path))[0])
     out_root = os.path.abspath(out_dir)
     os.makedirs(out_root, exist_ok=True)
+    max_total = int(options.get('max_extract_bytes') or MAX_ZIP_EXTRACT_BYTES)
     n = 0
+    total_bytes = 0
     try:
         with zipfile.ZipFile(path) as zf:
             plan = []
@@ -1366,9 +1373,12 @@ def process_zip(path: str, options: dict) -> FileResult:
                 if info.flag_bits & 0x800:
                     fixed = name
                 else:
-                    raw = name.encode('cp437', errors='replace')
+                    try:
+                        raw = name.encode('cp437', errors='surrogateescape')
+                    except UnicodeEncodeError:
+                        raw = name.encode('cp437', errors='replace')
                     fixed = name
-                    for enc in ('gb18030', 'utf-8', 'cp437'):
+                    for enc in ('utf-8', 'gb18030', 'cp437'):
                         try:
                             fixed = raw.decode(enc)
                             break
@@ -1384,8 +1394,22 @@ def process_zip(path: str, options: dict) -> FileResult:
                     os.makedirs(target, exist_ok=True)
                     continue
                 os.makedirs(os.path.dirname(target) or out_root, exist_ok=True)
-                with zf.open(info) as src, open(target, 'wb') as dst:
-                    shutil.copyfileobj(src, dst)
+                try:
+                    with zf.open(info) as src, open(target, 'wb') as dst:
+                        while True:
+                            chunk = src.read(65536)
+                            if not chunk:
+                                break
+                            total_bytes += len(chunk)
+                            if total_bytes > max_total:
+                                raise ValueError('压缩包解压体积超过安全上限')
+                            dst.write(chunk)
+                except ValueError:
+                    try:
+                        os.remove(target)
+                    except OSError:
+                        pass
+                    raise
                 n += 1
     except (ValueError, zipfile.BadZipFile, OSError) as exc:
         return FileResult(path, 'fail', '解压拒绝或失败: ' + str(exc))

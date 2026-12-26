@@ -76,9 +76,9 @@ class ToastHost(QFrame):
         self.raise_()
         if motion.animations_enabled():
             motion.fade_in(self, duration=150, start_opacity=0.25)
-            self._timer.start(max(800, int(duration_ms)))
-        else:
-            self._timer.stop()
+            if th is not None:
+                QTimer.singleShot(180, lambda _th=th: self.isVisible() and motion.apply_soft_shadow(self, dark=(_th.mode == 'dark'), blur=20, y_offset=4))
+        self._timer.start(max(800, int(duration_ms)))
 
     def reposition(self) -> None:
         p = self.parentWidget()

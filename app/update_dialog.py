@@ -57,6 +57,39 @@ def _open_local(path: str) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
+_DETACHED_WORKERS: set = set()
+
+
+def _retire_worker(worker, timeout_ms: int = 1500) -> None:
+    """Safely stop a QThread without aborting if a slow socket outlives the dialog."""
+    if worker is None:
+        return
+    try:
+        worker.cancel()
+    except Exception:
+        pass
+    for sig_name in ('ready', 'failed', 'progress'):
+        sig = getattr(worker, sig_name, None)
+        if sig is not None:
+            try:
+                sig.disconnect()
+            except Exception:
+                pass
+    try:
+        running = worker.isRunning()
+    except RuntimeError:
+        return
+    if not running:
+        worker.deleteLater()
+        return
+    if worker.wait(timeout_ms):
+        worker.deleteLater()
+        return
+    worker.setParent(None)
+    _DETACHED_WORKERS.add(worker)
+    worker.finished.connect(lambda _w=worker: (_DETACHED_WORKERS.discard(_w), _w.deleteLater()))
+
+
 class _CheckUpdateWorker(QThread):
     ready = Signal(dict)
     failed = Signal(str)
@@ -115,9 +148,11 @@ class _DownloadUpdateWorker(QThread):
                 progress=self.progress.emit,
                 cancel=lambda: self._cancelled,
             )
-            self.ready.emit(res)
+            if not self._cancelled:
+                self.ready.emit(res)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if not self._cancelled:
+                self.failed.emit(str(exc))
 
 
 class UpdateDialog(QDialog):
@@ -346,7 +381,10 @@ class UpdateDialog(QDialog):
         worker.start()
 
     def _on_check_ready(self, res: dict) -> None:
+        w = self._check_worker
         self._check_worker = None
+        if w is not None:
+            w.deleteLater()
         self._set_checking_busy(False)
         self._apply_check_result(res)
 
@@ -371,8 +409,9 @@ class UpdateDialog(QDialog):
         pub = (res.get('published_at') or '')[:10]
         if has_update:
             self.status_title.setText(f'发现新版本 v{latest}' + (f'（发布于 {pub}）' if pub else ''))
-            self.dl_setup_btn.setEnabled(True)
-            self.dl_portable_btn.setEnabled(True)
+            assets = res.get('assets') or {}
+            self.dl_setup_btn.setEnabled(bool(assets.get('setup')))
+            self.dl_portable_btn.setEnabled(bool(assets.get('portable')))
             self.dl_setup_btn.setProperty('accent', True)
             repolish(self.dl_setup_btn)
         else:
@@ -391,7 +430,10 @@ class UpdateDialog(QDialog):
         self.notes_view.setPlainText(notes)
 
     def _on_check_failed(self, msg: str) -> None:
+        w = self._check_worker
         self._check_worker = None
+        if w is not None:
+            w.deleteLater()
         self._set_checking_busy(False)
         self.status_title.setText('检查更新失败')
         self.route_lbl.setText('未能连接 GitHub 或任何内置国内公益加速节点。')
@@ -462,10 +504,14 @@ class UpdateDialog(QDialog):
             self.dl_info_lbl.setText(f'{_format_bytes(done)} · {_format_bytes(speed_bps)}/s')
 
     def _on_download_ready(self, res: dict) -> None:
+        w = self._dl_worker
         self._dl_worker = None
+        if w is not None:
+            w.deleteLater()
+        assets = (self._result or {}).get('assets') or {}
         self.recheck_btn.setEnabled(True)
-        self.dl_setup_btn.setEnabled(True)
-        self.dl_portable_btn.setEnabled(True)
+        self.dl_setup_btn.setEnabled(bool(assets.get('setup')))
+        self.dl_portable_btn.setEnabled(bool(assets.get('portable')))
         self.dl_cancel_btn.setEnabled(False)
         self.dl_progress.setRange(0, 100)
         self.dl_progress.setValue(100)
@@ -481,11 +527,17 @@ class UpdateDialog(QDialog):
         )
 
     def _on_download_failed(self, msg: str) -> None:
+        w = self._dl_worker
         self._dl_worker = None
+        if w is not None:
+            w.deleteLater()
+        assets = (self._result or {}).get('assets') or {}
         self.recheck_btn.setEnabled(True)
-        self.dl_setup_btn.setEnabled(bool(self._result))
-        self.dl_portable_btn.setEnabled(bool(self._result))
+        self.dl_setup_btn.setEnabled(bool(assets.get('setup')))
+        self.dl_portable_btn.setEnabled(bool(assets.get('portable')))
         self.dl_cancel_btn.setEnabled(False)
+        self.dl_progress.setRange(0, 100)
+        self.dl_progress.setValue(0)
         self.dl_info_lbl.setText('已取消' if '已取消下载' in msg else '下载失败')
         if '已取消下载' not in msg:
             QMessageBox.warning(self, '下载更新失败', msg)
@@ -503,9 +555,7 @@ class UpdateDialog(QDialog):
 
     def _stop_workers(self) -> None:
         for w in (self._check_worker, self._dl_worker):
-            if w is not None and w.isRunning():
-                w.cancel()
-                w.wait(2000)
+            _retire_worker(w, timeout_ms=1500)
         self._check_worker = None
         self._dl_worker = None
 

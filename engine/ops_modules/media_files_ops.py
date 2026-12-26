@@ -142,7 +142,7 @@ def files_merge_folders(paths: list, options: dict):
     """
     target = str(options.get('merge_target', '') or '')
     if not target:
-        return 0, ''
+        return 0, '', []
     target = os.path.abspath(target)
     # 目标若位于某个源目录内部, os.walk 会边走边把内容搬进自己的子目录
     for src in paths:
@@ -151,10 +151,11 @@ def files_merge_folders(paths: list, options: dict):
         src_abs = os.path.abspath(src)
         if src_abs == target:
             continue
-        # 判断 target 是否位于 src 内部: 把 target 相对于 src 求相对路径,
-        # 结果不含 '..' 说明确实在其内部。relpath 不会像 commonpath 那样
-        # 对跨盘符抛 ValueError。
-        rel = os.path.relpath(target, src_abs)
+        try:
+            rel = os.path.relpath(target, src_abs)
+        except ValueError:
+            # Windows 跨盘符路径不可能嵌套
+            continue
         if rel != os.curdir and not rel.startswith('..' + os.sep) \
                 and rel != '..' and not os.path.isabs(rel):
             raise ValueError('汇总目标目录不能位于源文件夹内部: ' + target)

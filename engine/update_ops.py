@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Callable, Optional
 
 from engine.safety import safe_xml_fromstring
@@ -43,7 +44,7 @@ UPDATE_MODES = ('auto', 'direct', 'proxy', 'custom')
 _USER_AGENT = 'QingYanToolbox/5.13 (Update Checker)'
 _ATOM_NS = '{http://www.w3.org/2005/Atom}'
 _VERSION_RE = re.compile(
-    r'^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-._]?([a-zA-Z0-9]+))?\s*$'
+    r'^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-._]?([a-zA-Z0-9][a-zA-Z0-9.-]*))?\s*$'
 )
 _TAG_URL_RE = re.compile(r'/releases/tag/([^/?#]+)')
 _SHA256_LINE_RE = re.compile(r'^\s*([0-9a-fA-F]{64})\s+\*?([^\s]+)\s*$')
@@ -56,8 +57,28 @@ _DIRECT_MAX_FAST_MS = 2200
 _DL_CHUNK_SIZE = 65536
 
 
-def parse_version(raw: str) -> tuple[int, int, int, int]:
-    """解析版本号为可比较元组 (major, minor, patch, is_final)。"""
+def _prerelease_key(pre: str) -> tuple:
+    if not pre:
+        return ()
+    parts = re.split(r'[.-]+', pre.strip().lower())
+    out = []
+    for p in parts:
+        if not p:
+            continue
+        if p.isdigit():
+            out.append((0, int(p)))
+        else:
+            m = re.match(r'^([a-z]+)(\d+)$', p)
+            if m:
+                out.append((1, m.group(1)))
+                out.append((0, int(m.group(2))))
+            else:
+                out.append((1, p))
+    return tuple(out)
+
+
+def _version_sort_key(raw: str) -> tuple:
+    """内部完整比较键：(major, minor, patch, is_final, prerelease_key)。"""
     text = str(raw or '').strip()
     m = _VERSION_RE.match(text)
     if not m:
@@ -67,13 +88,18 @@ def parse_version(raw: str) -> tuple[int, int, int, int]:
     patch = int(m.group(3) or 0)
     pre = (m.group(4) or '').strip()
     is_final = 0 if pre else 1
-    return (major, minor, patch, is_final)
+    return (major, minor, patch, is_final, _prerelease_key(pre))
+
+
+def parse_version(raw: str) -> tuple[int, int, int, int]:
+    """解析版本号为兼容的四元组 (major, minor, patch, is_final)。"""
+    return _version_sort_key(raw)[:4]
 
 
 def is_newer_version(latest: str, current: str) -> bool:
-    """判断 latest 是否严格高于 current。"""
+    """判断 latest 是否严格高于 current（精确比较预发布序号）。"""
     try:
-        return parse_version(latest) > parse_version(current)
+        return _version_sort_key(latest) > _version_sort_key(current)
     except ValueError:
         return False
 
@@ -239,15 +265,7 @@ def _find_child(elem, tag_name: str):
     return child
 
 
-def parse_releases_atom(xml_bytes: bytes) -> dict:
-    """安全解析 GitHub releases.atom，返回最新一条 Release 元数据。"""
-    if not xml_bytes:
-        raise ValueError('空的发布源响应')
-    root = safe_xml_fromstring(xml_bytes)
-    entry = _find_child(root, 'entry')
-    if entry is None:
-        raise ValueError('未在发布源中找到任何版本条目')
-
+def _parse_atom_entry(entry) -> dict:
     title_el = _find_child(entry, 'title')
     updated_el = _find_child(entry, 'updated')
     id_el = _find_child(entry, 'id')
@@ -268,8 +286,7 @@ def parse_releases_atom(xml_bytes: bytes) -> dict:
     if not tag:
         raise ValueError('发布条目缺少版本标签')
 
-    # 验证标签可解析为版本号
-    parse_version(tag)
+    parsed_ver = parse_version(tag)
     version = tag.lstrip('vV')
     if not release_url:
         release_url = f'{RELEASES_PAGE_URL}/tag/{tag}'
@@ -287,7 +304,34 @@ def parse_releases_atom(xml_bytes: bytes) -> dict:
         'release_url': release_url,
         'notes_html': notes_html,
         'notes_text': notes_text,
+        '_is_final': parsed_ver[3] == 1,
     }
+
+
+def parse_releases_atom(xml_bytes: bytes) -> dict:
+    """安全解析 GitHub releases.atom，优先返回最新正式 Release 元数据。"""
+    if not xml_bytes:
+        raise ValueError('空的发布源响应')
+    root = safe_xml_fromstring(xml_bytes)
+    entries = root.findall(f'{_ATOM_NS}entry') or root.findall('entry')
+    if not entries:
+        raise ValueError('未在发布源中找到任何版本条目')
+
+    first_valid = None
+    last_err = None
+    for entry in entries:
+        try:
+            info = _parse_atom_entry(entry)
+        except ValueError as exc:
+            last_err = exc
+            continue
+        if info.pop('_is_final', False):
+            return info
+        if first_valid is None:
+            first_valid = info
+    if first_valid is not None:
+        return first_valid
+    raise ValueError(f'发布源中没有有效版本号条目：{last_err}')
 
 
 def parse_sha256sums(text: str) -> dict[str, str]:
@@ -386,8 +430,8 @@ def _race_auto_routes(routes: list[dict], timeout: float,
                 if not res['ok']:
                     continue
                 ok_results.append(res)
-                if res['route'].get('kind') == 'direct':
-                    # 直连成功且在可接受时间内，直接优先使用官方直连
+                if res['route'].get('kind') in ('direct', 'http_proxy'):
+                    # 直连/自定义代理成功且在可接受时间内，直接优先使用
                     if best_mirror is None:
                         winner = res
                         break
@@ -410,7 +454,7 @@ def _race_auto_routes(routes: list[dict], timeout: float,
                 break
 
         if winner is None and ok_results:
-            ok_results.sort(key=lambda x: (0 if x['route']['kind'] == 'direct' else 1, x['latency_ms']))
+            ok_results.sort(key=lambda x: (0 if x['route']['kind'] in ('direct', 'http_proxy') else 1, x['latency_ms']))
             winner = ok_results[0]
         return winner, attempts, sorted(ok_results, key=lambda x: x['latency_ms'])
     finally:
@@ -536,7 +580,15 @@ def check_for_updates(
 
     sha_map: dict[str, str] = {}
     if has_update:
-        sha_map = _fetch_sha256_map(tag, [win_route] + fallback_routes[:2], timeout=min(5.0, timeout))
+        sha_routes = []
+        if norm_mode != 'proxy':
+            sha_routes.append(direct_sys)
+            if direct_bypass is not None:
+                sha_routes.append(direct_bypass)
+        other_healthy = [r for r in healthy_others if r['id'] != win_route['id']]
+        sha_routes.extend(other_healthy[:2])
+        sha_routes.append(win_route)
+        sha_map = _fetch_sha256_map(tag, _dedupe_routes(sha_routes), timeout=min(5.0, timeout))
 
     setup_name = f'{REPO_NAME}-{latest_version}-setup.exe'
     portable_name = f'{REPO_NAME}-{latest_version}-windows-x64.zip'
@@ -585,12 +637,13 @@ def download_release_asset(
     timeout: float = 25.0,
     progress: Optional[Callable[[int, int, float], None]] = None,
     cancel: Optional[Callable[[], bool]] = None,
+    allow_unverified: bool = False,
 ) -> dict:
     """流式下载发布资产，支持多镜像自动回退、取消清理与 SHA-256 校验。"""
     dest_abs = os.path.abspath(dest_path)
     parent = os.path.dirname(dest_abs) or '.'
     os.makedirs(parent, exist_ok=True)
-    part_path = dest_abs + '.qingyan_dl.part'
+    part_path = f'{dest_abs}.qingyan_dl.{os.getpid()}.{uuid.uuid4().hex[:8]}.part'
     expected = str(expected_sha256 or '').strip().lower()
     is_binary = dest_abs.lower().endswith(('.exe', '.zip'))
     routes = _dedupe_routes([route] + list(fallback_routes or []))
@@ -599,6 +652,9 @@ def download_release_asset(
     for cur_route in routes:
         if cancel and cancel():
             raise RuntimeError('已取消下载')
+        if is_binary and not expected and cur_route.get('kind') == 'mirror' and not allow_unverified:
+            last_err = '安全校验拒绝：未获取到官方 SHA-256 校验值，禁止通过第三方加速镜像保存安装文件'
+            continue
         url = build_route_url(official_url, cur_route)
         req = urllib.request.Request(
             url,
@@ -612,8 +668,10 @@ def download_release_asset(
         try:
             with opener.open(req, timeout=timeout) as resp:
                 ctype = str(resp.headers.get('Content-Type') or '').lower()
-                if is_binary and ctype.startswith('text/html'):
-                    raise RuntimeError('通道返回了网页而非安装文件')
+                if is_binary and ctype.startswith((
+                    'text/html', 'application/json', 'text/plain', 'application/xml', 'text/xml',
+                )):
+                    raise RuntimeError('通道返回了非安装文件响应（' + (ctype.split(';')[0] or 'text') + '）')
                 raw_len = resp.headers.get('Content-Length')
                 try:
                     total = int(raw_len) if raw_len else 0
@@ -636,12 +694,24 @@ def download_release_asset(
 
             if downloaded <= 0:
                 raise RuntimeError('下载文件内容为空')
+            if total > 0 and downloaded != total:
+                raise RuntimeError(f'下载不完整（已接收 {downloaded}/{total} 字节）')
 
             actual_sha = hasher.hexdigest().lower()
             if expected and actual_sha != expected:
                 raise RuntimeError(f'SHA-256 校验不一致（期望 {expected[:12]}…，实际 {actual_sha[:12]}…）')
 
-            os.replace(part_path, dest_abs)
+            last_replace_err = None
+            for attempt in range(8):
+                try:
+                    os.replace(part_path, dest_abs)
+                    last_replace_err = None
+                    break
+                except PermissionError as exc:
+                    last_replace_err = exc
+                    time.sleep(0.05 * (attempt + 1))
+            if last_replace_err is not None:
+                raise last_replace_err
             return {
                 'path': dest_abs,
                 'sha256': actual_sha,

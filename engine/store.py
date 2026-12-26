@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -67,23 +68,24 @@ class Favorites:
         self.path = path or os.path.join(data_dir(), 'favorites.json')
 
     def load(self) -> list:
-        try:
-            with open(self.path, encoding='utf-8') as fh:
-                data = json.load(fh)
-            if not isinstance(data, list):
+        with _STORE_LOCK:
+            try:
+                with open(self.path, encoding='utf-8') as fh:
+                    data = json.load(fh)
+                if not isinstance(data, list):
+                    return []
+                valid=[]
+                for item in data:
+                    if not isinstance(item, dict):
+                        continue
+                    name, page = item.get('name'), item.get('page')
+                    if not isinstance(name,str) or not name or not isinstance(page,str) or not page:
+                        continue
+                    if not any(x['name']==name and x['page']==page for x in valid):
+                        valid.append({'name':name,'page':page,'op':item.get('op') or name})
+                return valid
+            except Exception:
                 return []
-            valid=[]
-            for item in data:
-                if not isinstance(item, dict):
-                    continue
-                name, page = item.get('name'), item.get('page')
-                if not isinstance(name,str) or not name or not isinstance(page,str) or not page:
-                    continue
-                if not any(x['name']==name and x['page']==page for x in valid):
-                    valid.append({'name':name,'page':page,'op':item.get('op') or name})
-            return valid
-        except Exception:
-            return []
 
     def save(self, items: list) -> None:
         _atomic_write(self.path, items)
@@ -278,12 +280,13 @@ class TrashManifest:
         self.path = path or os.path.join(data_dir(), 'trash_manifest.json')
 
     def load(self) -> dict:
-        try:
-            with open(self.path, encoding='utf-8') as fh:
-                data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        with _STORE_LOCK:
+            try:
+                with open(self.path, encoding='utf-8') as fh:
+                    data = json.load(fh)
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
 
     def save(self, data: dict) -> None:
         _atomic_write(self.path, data)
@@ -315,19 +318,49 @@ class ParamStore:
         self.path = path or os.path.join(data_dir(), 'params.json')
 
     # ------------------------------------------------------------- internal
-    def _load_all(self) -> dict:
-        try:
-            with open(self.path, encoding='utf-8') as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                data.setdefault('auto', {})
-                data.setdefault('presets', {})
-                data.setdefault('ui', {})
-                data.setdefault('pipelines', {})
-                return data
-        except Exception:
-            pass
+    def _empty_state(self) -> dict:
         return {'auto': {}, 'presets': {}, 'ui': {}, 'pipelines': {}}
+
+    def _load_all(self, strict: bool = False) -> dict:
+        with _STORE_LOCK:
+            if not os.path.exists(self.path):
+                return self._empty_state()
+            last_os_err = None
+            raw_text = None
+            for attempt in range(5):
+                try:
+                    with open(self.path, encoding='utf-8') as fh:
+                        raw_text = fh.read()
+                    last_os_err = None
+                    break
+                except FileNotFoundError:
+                    return self._empty_state()
+                except OSError as exc:
+                    last_os_err = exc
+                    time.sleep(0.04 * (attempt + 1))
+            if last_os_err is not None:
+                _LOG.warning('读取配置失败 (%s): %s', self.path, last_os_err)
+                if strict:
+                    raise last_os_err
+                return self._empty_state()
+            try:
+                data = json.loads(raw_text)
+                if isinstance(data, dict):
+                    data.setdefault('auto', {})
+                    data.setdefault('presets', {})
+                    data.setdefault('ui', {})
+                    data.setdefault('pipelines', {})
+                    return data
+            except (ValueError, TypeError) as exc:
+                _LOG.warning('配置文件损坏 (%s): %s', self.path, exc)
+            # Back up corrupted config before falling back to empty defaults
+            try:
+                bak = f'{self.path}.corrupt.{int(time.time())}'
+                shutil.copy2(self.path, bak)
+                _LOG.warning('已备份损坏配置文件到 %s', bak)
+            except OSError:
+                pass
+            return self._empty_state()
 
     def _save_all(self, data: dict) -> None:
         _atomic_write(self.path, data)
@@ -335,7 +368,7 @@ class ParamStore:
     # ------------------------------------------------- auto (last params)
     def save_auto(self, page_kind: str, op: str, state: dict) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             auto = data.setdefault('auto', {})
             if not isinstance(auto, dict):
                 auto = data['auto'] = {}
@@ -354,7 +387,7 @@ class ParamStore:
     # ------------------------------------------------------------- presets
     def save_preset(self, name: str, page_title: str, op: str, state: dict) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data.setdefault('presets', {})[name] = {
                 'page': page_title,
                 'op': op,
@@ -369,7 +402,7 @@ class ParamStore:
 
     def delete_preset(self, name: str) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data.get('presets', {}).pop(name, None)
             self._save_all(data)
 
@@ -392,7 +425,7 @@ class ParamStore:
         if not isinstance(items, dict):
             return 0
         with _STORE_LOCK:
-            all_data = self._load_all()
+            all_data = self._load_all(strict=True)
             cur = all_data.setdefault('presets', {})
             cur.update(items)
             self._save_all(all_data)
@@ -401,7 +434,7 @@ class ParamStore:
     # ------------------------------------------------------------------ ui
     def save_ui(self, geo: dict) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data.setdefault('ui', {}).update(geo)
             self._save_all(data)
 
@@ -421,7 +454,7 @@ class ParamStore:
     def set_theme(self, mode: str = None, accent: str = None,
                   font_scale: float = None) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             ui = data.setdefault('ui', {})
             if mode is not None:
                 ui['theme_mode'] = mode
@@ -434,7 +467,7 @@ class ParamStore:
     # ------------------------------------------------------- v3: pipelines
     def save_pipeline(self, name: str, steps: list) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data.setdefault('pipelines', {})[name] = {
                 'steps': steps,
                 'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -447,7 +480,7 @@ class ParamStore:
 
     def delete_pipeline(self, name: str) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data.get('pipelines', {}).pop(name, None)
             self._save_all(data)
 
@@ -477,7 +510,7 @@ class ParamStore:
 
     def save_ai_config(self, cfg: dict) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             stored = dict(cfg or {})
             if stored.get('session_only_key'):
                 stored['api_key'] = ''
@@ -497,7 +530,7 @@ class ParamStore:
         if not key or not body:
             return
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             tpls = data.setdefault('ai_templates', {})
             if not isinstance(tpls, dict):
                 tpls = data['ai_templates'] = {}
@@ -509,7 +542,7 @@ class ParamStore:
 
     def delete_ai_template(self, name: str) -> None:
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             tpls = data.get('ai_templates')
             if isinstance(tpls, dict):
                 tpls.pop(name, None)
@@ -533,7 +566,7 @@ class ParamStore:
         mode = raw_mode if raw_mode in valid_modes else 'auto'
         custom_proxy = str((cfg or {}).get('custom_proxy') or '').strip()
         with _STORE_LOCK:
-            data = self._load_all()
+            data = self._load_all(strict=True)
             data['update_config'] = {
                 'mode': mode,
                 'custom_proxy': custom_proxy,

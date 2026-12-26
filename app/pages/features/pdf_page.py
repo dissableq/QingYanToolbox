@@ -575,6 +575,31 @@ class PdfPage(FunctionPage):
 
     def do_run(self):
         options = self.collect_options()
+        if options.get('pdf_op') == 'blank':
+            missing = self.validate_required()
+            if missing:
+                QMessageBox.warning(self, self.main.APP_NAME, '请填写以下参数后再执行：\n' + '、'.join(missing))
+                return
+            out_dir = str(options.get('out_dir') or '').strip()
+            if not out_dir:
+                files = self.current_files()
+                if files:
+                    p0 = files[0]
+                    out_dir = os.path.dirname(p0) if os.path.isfile(p0) else p0
+                else:
+                    out_dir = QFileDialog.getExistingDirectory(self, '选择空白 PDF 保存目录')
+                    if not out_dir:
+                        return
+            self._autosave_params()
+            from engine.core import TaskSpec
+            spec = TaskSpec(
+                kind=self.kind,
+                title=self.title,
+                files=[out_dir],
+                options={**options, 'out_dir': out_dir},
+            )
+            self._start_worker(spec, lambda p, op: ops.pdf_blank_and_count(p, {**op, 'mode': 'blank'}))
+            return
         if options.get('pdf_op') in ('merge_toc', 'interleave'):
             files = self.current_files()
             if not files:

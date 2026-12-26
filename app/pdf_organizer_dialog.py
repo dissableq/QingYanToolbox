@@ -11,6 +11,8 @@ import io
 import os
 import threading
 
+_DETACHED_ORG_WORKERS: set = set()
+
 from PySide6.QtCore import QItemSelectionModel, QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
@@ -222,7 +224,9 @@ class _ThumbLoaderWorker(QThread):
                     return
                 if not fp or not os.path.isfile(fp) or os.path.splitext(fp)[1].lower() != '.pdf':
                     continue
-                items = pdf_render_page_thumbnails(fp, thumb_height=200, password=self.password)
+                items = pdf_render_page_thumbnails(
+                    fp, thumb_height=200, password=self.password, cancel=self.cancel_event.is_set,
+                )
                 out.extend(items)
             if not self.cancel_event.is_set():
                 self.loaded.emit(self.req_id, out)
@@ -498,6 +502,7 @@ class PdfOrganizerDialog(QDialog):
                 pm = _decorate_thumb(spec.get('thumb'), spec.get('rotation', 0), split_after, self._theme)
                 cap = self._format_card_caption(idx + 1, spec, split_after)
                 it = QListWidgetItem(QIcon(pm), cap)
+                it.setFlags(it.flags() & ~Qt.ItemIsDropEnabled)
                 it.setData(Qt.UserRole, uid)
                 if spec.get('kind') == 'blank':
                     it.setToolTip('插入的空白页')
@@ -734,10 +739,12 @@ class PdfOrganizerDialog(QDialog):
         rot = int(spec.get('rotation') or 0) % 360
         try:
             doc = pymupdf.open(src)
-            if doc.is_encrypted:
-                doc.authenticate(self._password or '')
-            pix = doc[idx].get_pixmap(dpi=150, alpha=False)
-            doc.close()
+            try:
+                if doc.is_encrypted:
+                    doc.authenticate(self._password or '')
+                pix = doc[idx].get_pixmap(dpi=150, alpha=False)
+            finally:
+                doc.close()
             im = _rotate_pil_cw(Image.frombytes('RGB', [pix.width, pix.height], pix.samples), rot)
         except Exception as exc:
             QMessageBox.warning(self, '青雁批量工具箱', '放大预览失败：' + str(exc))
@@ -826,10 +833,21 @@ class PdfOrganizerDialog(QDialog):
             return
         self._closing = True
         self._pending_jobs.clear()
-        if self._worker is not None:
-            self._worker.cancel_event.set()
-            if self._worker.isRunning():
-                self._worker.wait(5000)
+        w = self._worker
+        self._worker = None
+        if w is not None:
+            w.cancel_event.set()
+            try:
+                w.loaded.disconnect()
+                w.failed.disconnect()
+            except Exception:
+                pass
+            if w.isRunning() and not w.wait(1500):
+                w.setParent(None)
+                _DETACHED_ORG_WORKERS.add(w)
+                w.finished.connect(lambda _w=w: (_DETACHED_ORG_WORKERS.discard(_w), _w.deleteLater()))
+            else:
+                w.deleteLater()
 
     def done(self, r: int):
         self._cleanup()
@@ -969,7 +987,8 @@ class PdfOperationPreviewDialog(QDialog):
 
         self._reload_preview()
 
-    def _render_thumbs(self, path: str, max_pages: int | None = None) -> tuple[list[dict], int]:
+    def _render_thumbs(self, path: str, max_pages: int | None = None,
+                       from_end: bool = False) -> tuple[list[dict], int]:
         import pymupdf
         from PIL import Image
 
@@ -981,8 +1000,12 @@ class PdfOperationPreviewDialog(QDialog):
                     raise RuntimeError('PDF 已加密且口令不对')
             total = len(doc)
             limit = total if max_pages is None else min(total, max_pages)
+            if from_end:
+                indices = list(range(total - 1, max(-1, total - 1 - limit), -1))
+            else:
+                indices = list(range(limit))
             items = []
-            for i in range(limit):
+            for i in indices:
                 pg = doc[i]
                 scale = 200.0 / max(1.0, float(pg.rect.height))
                 pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
@@ -1037,9 +1060,9 @@ class PdfOperationPreviewDialog(QDialog):
                 else:
                     rev_even = bool(self._options.get('reverse_even', True))
                     odd_items, n_odd = self._render_thumbs(self._files[0], max_pages=self._MAX_CARDS)
-                    even_items, n_even = self._render_thumbs(self._files[1], max_pages=self._MAX_CARDS)
-                    if rev_even:
-                        even_items.reverse()
+                    even_items, n_even = self._render_thumbs(
+                        self._files[1], max_pages=self._MAX_CARDS, from_end=rev_even,
+                    )
                     m = max(len(odd_items), len(even_items))
                     for i in range(m):
                         if i < len(odd_items) and len(cards) < self._MAX_CARDS:
@@ -1119,6 +1142,8 @@ class PdfOperationPreviewDialog(QDialog):
                             f'将在 {os.path.basename(cur_path)} 第 {ref_p} 页{"之前" if before else "之后"}'
                             f'插入 {os.path.basename(ins_path)}（{ins_total} 页），合并后预计共 {total + ins_total} 页'
                         )
+                        if pos_idx > len(items):
+                            summary_txt += f'（插入位置在第 {len(items)} 页之后，当前预览仅展示前 {len(items)} 原页与新插页示意）'
 
                 elif pdf_op == 'extract':
                     pf = max(1, int(self._options.get('page_from') or 1))
@@ -1162,7 +1187,7 @@ class PdfOperationPreviewDialog(QDialog):
                 elif pdf_op == 'reorder':
                     mode = str(self._options.get('reorder_mode') or '页面倒序')
                     if '倒序' in mode:
-                        seq = list(reversed(items))
+                        seq, _ = self._render_thumbs(cur_path, max_pages=self._MAX_CARDS, from_end=True)
                     elif '奇' in mode:
                         seq = [it for it in items if (it['page_index'] + 1) % 2 == 1]
                     else:

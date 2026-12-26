@@ -70,7 +70,6 @@ def advance(page):
         proc = tool._guarded(proc)
         options['out_dir'] = options.get('out_dir') or os.path.join(
             os.path.dirname(state['files'][0]), f"qingyan_pipe_{state['index']+1}")
-        options['op_name'] = step.get('op') or options.get('op_name','')
         files = list(state['files'])
         op = options.get('op_name', '')
         dir_op = op in getattr(tool, 'DIR_LEVEL_OPS', ())
@@ -102,6 +101,8 @@ def advance(page):
             wb = openpyxl.load_workbook(options['data'],read_only=True,data_only=True)
             try:
                 values = list(wb.active.values)
+                if not values:
+                    raise ValueError('数据源 Excel 为空')
                 headers = [str(x or '') for x in values[0]]
                 options['_rows'] = [dict(zip(headers,row)) for row in values[1:] if any(v is not None for v in row)]
             finally: wb.close()
@@ -136,7 +137,9 @@ def advance(page):
         state['cancelled'] = True
     worker.finished_all.connect(results_ready)
     worker.cancelled.connect(cancelled)
-    worker.finished.connect(lambda:QTimer.singleShot(0,lambda:advance(page)))
+    worker.finished.connect(
+        lambda: QTimer.singleShot(0, lambda: advance(page) if getattr(page, '_pipeline_active', False) else None)
+    )
     page.status.setText(f'正在执行步骤 {state["index"]+1}/{len(state["steps"])} · {step.get("op",step["page"])}')
     worker.start()
 
@@ -144,10 +147,11 @@ def advance(page):
 def finish(page, error=''):
     from uuid import uuid4
     state = page._pipeline_state
-    try:
-        _atomic_write(page.main.UNDO_MANIFEST, {'task_id':'pipeline_'+uuid4().hex,'actions':state['undo']})
-    except OSError as exc:
-        error = '撤销记录保存失败：' + str(exc)
+    if state['undo']:
+        try:
+            _atomic_write(page.main.UNDO_MANIFEST, {'task_id':'pipeline_'+uuid4().hex,'actions':state['undo']})
+        except OSError as exc:
+            error = '撤销记录保存失败：' + str(exc)
     page.main.records_dirty = True
     page.main.set_running(False)
     page.run_btn.setEnabled(True); page.cancel_pipeline_btn.setEnabled(False)

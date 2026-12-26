@@ -85,6 +85,23 @@ def open_pdf_reader(path: str, password: str = ''):
     return reader
 
 
+def close_pdf_reader(reader) -> None:
+    """Safely close a pypdf PdfReader instance and its underlying stream if any."""
+    if reader is None:
+        return
+    try:
+        if hasattr(reader, 'close'):
+            reader.close()
+    except Exception:
+        pass
+    stream = getattr(reader, 'stream', None)
+    if stream is not None and hasattr(stream, 'close'):
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def backup_file(path):
     from engine.backups import create_backup
     return create_backup(path)

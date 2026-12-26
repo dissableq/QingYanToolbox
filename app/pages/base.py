@@ -531,12 +531,13 @@ class FunctionPage(QWidget):
         if on:
             self._refresh_file_list()
 
-    def _refresh_file_list(self):
+    def _refresh_file_list(self, files=None):
         self.file_list.clear()
-        try:
-            files = self.current_files()
-        except Exception:
-            files = []
+        if files is None:
+            try:
+                files = self.current_files()
+            except Exception:
+                files = []
         for f in files:
             try:
                 size = os.path.getsize(f)
@@ -590,7 +591,10 @@ class FunctionPage(QWidget):
             self._refresh_file_stats()
 
     def _refresh_file_stats(self):
+        if getattr(self, '_files_timer', None) is not None and self._files_timer.isActive():
+            self._files_timer.stop()
         files = self.current_files()      # 只算一次, 不再重复遍历目录
+        self._cached_files = files
         n = len(files)
         total = 0
         for f in files:
@@ -606,11 +610,11 @@ class FunctionPage(QWidget):
             self._auto_expanded = True
             self.expand_btn.setChecked(True)
         elif n > 0 and self.expand_btn.isChecked():
-            self._refresh_file_list()
+            self._refresh_file_list(files)
         elif n == 0:
             self.file_list.clear()
         if hasattr(self, 'run_hint'):
-            self._update_run_hint()
+            self._update_run_hint(file_count=n)
         if (hasattr(self, 'preview_drawer') and self.preview_drawer.isVisible()
                 and self.result_table.rowCount() == 0):
             self._preview_current_result()
@@ -794,23 +798,26 @@ class FunctionPage(QWidget):
             self._update_run_hint()
 
     def _wire_run_hint(self):
-        """v3: 执行说明条的联动信号。"""
-        self.file_edit.textChanged.connect(lambda _=None: self._update_run_hint())
-        self.recursive_cb.toggled.connect(lambda _=None: self._update_run_hint())
+        """v3: 执行说明条的联动信号（输入路径变化由防抖后的 _refresh_file_stats 统一触发）。"""
         for attr in ('out_dir',):
             w = self._widgets.get(attr)
             if isinstance(w, QLineEdit):
-                w.textChanged.connect(lambda _=None: self._update_run_hint())
+                w.textChanged.connect(lambda _=None: self._update_run_hint(use_cached=True))
 
-    def _update_run_hint(self):
+    def _update_run_hint(self, file_count=None, use_cached=False):
         """v3: 用大白话预告执行行为(就地修改 or 输出到目录 + 必填检查)。"""
         hint_w = getattr(self, 'run_hint', None)
         if hint_w is None:
             return
-        try:
-            n = len(self.current_files())
-        except Exception:
-            n = 0
+        if file_count is not None:
+            n = int(file_count)
+        elif use_cached and getattr(self, '_cached_files', None) is not None:
+            n = len(self._cached_files)
+        else:
+            try:
+                n = len(self.current_files())
+            except Exception:
+                n = 0
         th = self.main.theme
         parts = []
         tone = 'muted'
@@ -1301,7 +1308,8 @@ class FunctionPage(QWidget):
         self._summary_counts[r.status if r.status in self._summary_counts
                              else 'skipped'] += 1
         self._update_summary()
-        self._filter_results()
+        target = getattr(self, '_result_filter', 'all')
+        self.result_table.setRowHidden(row, target != 'all' and r.status != target)
 
     def _update_summary(self):
         c = self._summary_counts
@@ -1315,7 +1323,7 @@ class FunctionPage(QWidget):
             f' · <span style="color:{th.FAILC}">失败 {c["fail"]}</span>'
             f' · 跳过 {c["skipped"]}')
 
-    def on_finished(self, results, task_id):
+    def on_finished(self, results, task_id, cancelled: bool = False):
         self.run_btn.setEnabled(True)
         self.preview_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
@@ -1324,10 +1332,14 @@ class FunctionPage(QWidget):
         ok = sum(1 for r in results if r.status == 'ok')
         fail = sum(1 for r in results if r.status == 'fail')
         skip = sum(1 for r in results if r.status == 'skipped')
-        self.main.show_status(
-            f'任务完成 {task_id} — 成功 {ok} / 失败 {fail} / 跳过 {skip}')
+        if cancelled:
+            self.main.show_status(
+                f'任务已取消 — 已完成 {ok} / 失败 {fail} / 跳过 {skip}')
+        else:
+            self.main.show_status(
+                f'任务完成 {task_id} — 成功 {ok} / 失败 {fail} / 跳过 {skip}')
         self.main.records_dirty = True
-        if self.open_out_cb.isChecked():
+        if self.open_out_cb.isChecked() and not cancelled:
             dirs = []
             for r in results:
                 if r.status == 'ok' and r.output:
@@ -1355,7 +1367,12 @@ class FunctionPage(QWidget):
             if self.worker is not None else []
         # 全部失败时不能还打勾说"任务完成", 否则用户扫一眼就走, 以为成了
         th = self.main.theme
-        if ok == 0 and fail > 0:
+        if cancelled:
+            self.banner_icon_lbl.setPixmap(
+                icons.get_icon_pixmap('status_warn', 18, th.WARNC))
+            self.banner_label.setText('任务已取消 · 已完成的结果和撤销记录已保留')
+            self.result_banner.setProperty('tone', 'warn')
+        elif ok == 0 and fail > 0:
             self.banner_icon_lbl.setPixmap(
                 icons.get_icon_pixmap('status_fail', 18, th.FAILC))
             self.banner_label.setText(
@@ -1376,8 +1393,8 @@ class FunctionPage(QWidget):
         self.result_banner.show()
         motion.fade_in(self.result_banner, duration=170, start_opacity=0.25)
         self._update_result_empty()
-        if hasattr(self.main, 'show_toast') and (ok or fail or skip):
-            tone = 'fail' if (ok == 0 and fail > 0) else ('warn' if fail > 0 else 'ok')
+        if hasattr(self.main, 'show_toast') and (cancelled or ok or fail or skip):
+            tone = 'warn' if cancelled else ('fail' if (ok == 0 and fail > 0) else ('warn' if fail > 0 else 'ok'))
             self.main.show_toast(self.banner_label.text(), tone=tone, duration=3000)
 
     def refresh_theme_icons(self):
@@ -1460,11 +1477,7 @@ class FunctionPage(QWidget):
         self.preview_drawer.preview_file(target)
 
     def on_cancelled(self):
-        self.on_finished(self.worker.results, '')
-        self.banner_icon_lbl.setPixmap(
-            icons.get_icon_pixmap('status_warn', 18, self.main.theme.WARNC))
-        self.banner_label.setText('任务已取消 · 已完成的结果和撤销记录已保留')
-        self.main.show_status('任务已取消')
+        self.on_finished(self.worker.results, '', cancelled=True)
 
     # ------------------------------------------------- 完成后快捷条动作
     def _banner_open(self):
@@ -1595,7 +1608,7 @@ class FunctionPage(QWidget):
         self.result_empty.raise_()
 
     def eventFilter(self, obj, event):
-        if obj is self.result_table.viewport():
+        if obj is self.result_table.viewport() and event.type() in (QEvent.Resize, QEvent.Show):
             self._update_result_empty()
         return super().eventFilter(obj, event)
 
@@ -1640,15 +1653,19 @@ class FunctionPage(QWidget):
             seen.add(key)
             paths.append(p)
         if paths:
-            if len(paths) == 1 and os.path.isdir(paths[0]):
-                self.file_edit.setText(paths[0])
-            else:
-                # 已有内容时追加, 避免拖入一次就把之前选的清空
-                old = [x for x in self.file_edit.text().split('||') if x.strip()]
-                merged = list(old)
-                for p in paths:
-                    if os.path.normcase(os.path.abspath(p)) not in {
-                            os.path.normcase(os.path.abspath(x)) for x in old}:
-                        merged.append(p)
-                self.file_edit.setText('||'.join(merged))
+            self._files_immediate = True
+            try:
+                if len(paths) == 1 and os.path.isdir(paths[0]):
+                    self.file_edit.setText(paths[0])
+                else:
+                    # 已有内容时追加, 避免拖入一次就把之前选的清空
+                    old = [x for x in self.file_edit.text().split('||') if x.strip()]
+                    merged = list(old)
+                    for p in paths:
+                        if os.path.normcase(os.path.abspath(p)) not in {
+                                os.path.normcase(os.path.abspath(x)) for x in old}:
+                            merged.append(p)
+                    self.file_edit.setText('||'.join(merged))
+            finally:
+                self._files_immediate = False
             self.main.show_status(f'已从拖放导入 {len(paths)} 项')

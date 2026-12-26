@@ -135,16 +135,19 @@ class RenamePage(FunctionPage):
     def _dir_seq_proc(self, path, options):
         if not os.path.isdir(path):
             return FileResult(path, 'skipped', '非文件夹')
-        d, old = os.path.split(path)
-        seq = options.get('seq_start', 1) + \
-            getattr(self, '_dir_counter', 0)
-        self._dir_counter = getattr(self, '_dir_counter', 0) + 1
-        pad = int(options.get('seq_pad', 3) or 3)
-        prefix = options.get('prefix', '')
-        idx = seq
-        from engine.safety import validate_filename
-        new_name = validate_filename(prefix + str(idx).zfill(pad))
-        new_path = os.path.join(os.path.abspath(d), new_name)
+        plan_map = options.get('_dir_plan') or {}
+        key = os.path.normcase(os.path.abspath(path))
+        if key in plan_map:
+            new_path, new_name = plan_map[key]
+        else:
+            d, _old = os.path.split(path)
+            seq = options.get('seq_start', 1) + getattr(self, '_dir_counter', 0)
+            self._dir_counter = getattr(self, '_dir_counter', 0) + 1
+            pad = int(options.get('seq_pad', 3) or 3)
+            prefix = options.get('prefix', '')
+            from engine.safety import validate_filename
+            new_name = validate_filename(prefix + str(seq).zfill(pad))
+            new_path = os.path.join(os.path.abspath(d), new_name)
         if os.path.abspath(new_path) == os.path.abspath(path):
             return FileResult(path, 'skipped', '名称未变化')
         if os.path.exists(new_path):
@@ -174,29 +177,41 @@ class RenamePage(FunctionPage):
                 QMessageBox.warning(self, self.main.APP_NAME,
                                     '读取对照表失败: ' + str(e))
                 return
-        if opts.get('mode') in ('dir_seq', 'excel_dir'):
+        dir_plan_map = {}
+        if opts.get('mode') == 'dir_seq':
             files = self.current_files()
-            dirs = [f for f in files if os.path.isdir(f)] \
-                if files else []
+            dirs = [f for f in files if os.path.isdir(f)] if files else []
             if not dirs:
                 QMessageBox.information(self, self.main.APP_NAME,
                                         '请先选择包含子文件夹的目录')
                 return
-            files = dirs
+            from engine.safety import validate_filename
             plan = []
-            for i, f in enumerate(files):
-                d, old = os.path.split(f)
-                idx = opts.get('seq_start', 1) + i
-                pad = int(opts.get('seq_pad', 3) or 3)
-                new_name = opts.get('prefix', '') + str(idx).zfill(pad)
-                new_path = os.path.join(d, new_name)
-                plan.append((f, new_path, new_name))
+            try:
+                for i, f in enumerate(dirs):
+                    d, _old = os.path.split(f)
+                    idx = opts.get('seq_start', 1) + i
+                    pad = int(opts.get('seq_pad', 3) or 3)
+                    new_name = validate_filename(opts.get('prefix', '') + str(idx).zfill(pad))
+                    new_path = os.path.join(os.path.abspath(d), new_name)
+                    plan.append((f, new_path, new_name))
+                    dir_plan_map[os.path.normcase(os.path.abspath(f))] = (new_path, new_name)
+            except ValueError as exc:
+                QMessageBox.warning(self, self.main.APP_NAME, str(exc))
+                return
             self._plan_cache = plan
-            files = [p[0] for p in plan]
-            self._override_files = files
+            self._override_files = [p[0] for p in plan]
+        elif opts.get('mode') == 'excel_dir':
+            files = self.current_files()
+            dirs = [f for f in files if os.path.isdir(f)] if files else []
+            if not dirs:
+                QMessageBox.information(self, self.main.APP_NAME,
+                                        '请先选择包含子文件夹的目录')
+                return
+            self._override_files = dirs
+            self._plan_cache = ops.build_rename_plan(dirs, opts)
         else:
             self._override_files = None
-        if opts.get('mode') not in ('dir_seq',):
             self._plan_cache = ops.build_rename_plan(self.current_files(), opts)
         from engine.core import TaskSpec
         files = self._override_files or [p[0] for p in self._plan_cache]
@@ -206,6 +221,8 @@ class RenamePage(FunctionPage):
         options = dict(opts)
         if opts.get('mode') in ('excel', 'excel_dir'):
             options['_excel_map'] = self._excel_map_cache
+        elif opts.get('mode') == 'dir_seq':
+            options['_dir_plan'] = dir_plan_map
         else:
             options['_rename_plan'] = self._plan_cache
         self._autosave_params()
@@ -227,8 +244,8 @@ class RenamePage(FunctionPage):
             xf = options.get('excel_map', '')
             try:
                 mapping = ops.load_excel_map(xf) if xf else {}
-            except Exception:
-                return ('错误',), [('读取对照表失败', '', '')]
+            except Exception as exc:
+                return ('原文件', '状态', '说明'), [('对照表', '错误', f'读取失败：{exc}')]
             rows = [('原名称', '新名称')]
             for f in files:
                 old = os.path.basename(f)

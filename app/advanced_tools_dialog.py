@@ -475,11 +475,23 @@ class AdvancedToolsDialog(QDialog):
         rename = self.inv_rename_cb.isChecked()
 
         def _ok(res):
-            results, xlsx_path, _undos = res
+            results, xlsx_path, undos = res
             ok_cnt = sum(1 for r in results if r.status == 'ok')
+            undo_note = ''
+            if undos and getattr(self._main, 'UNDO_MANIFEST', ''):
+                try:
+                    from uuid import uuid4
+                    from engine.store import _atomic_write
+                    _atomic_write(
+                        self._main.UNDO_MANIFEST,
+                        {'task_id': 'invoice_' + uuid4().hex, 'actions': list(undos)},
+                    )
+                    undo_note = f'\n已记录 {len(undos)} 条重命名撤销项（可在「任务台账」撤销上次操作）。'
+                except OSError as exc:
+                    undo_note = f'\n警告：撤销清单写入失败：{exc}'
             self._set_status(f'发票识别完成：{ok_cnt}/{len(files)} 份')
             self._remember_output(xlsx_path or out_dir)
-            QMessageBox.information(self, '发票台账完成', f'成功处理 {ok_cnt} 份发票\n台账：{xlsx_path}')
+            QMessageBox.information(self, '发票台账完成', f'成功处理 {ok_cnt} 份发票\n台账：{xlsx_path}{undo_note}')
 
         self._run_async(
             f'正在后台离线识别 {len(files)} 份发票并生成台账…',
@@ -560,7 +572,11 @@ class AdvancedToolsDialog(QDialog):
             QMessageBox.information(self, '扫描件增强', '请先选择扫描图片')
             return
         out_dir = self.st_out.text().strip() or os.path.dirname(scan_p)
-        os.makedirs(out_dir, exist_ok=True)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, '扫描件增强', f'无法创建输出目录：{exc}')
+            return
         out_path = _uniq_path(os.path.join(out_dir, f'{os.path.splitext(os.path.basename(scan_p))[0]}_漂白增强.png'))
         remove_red = self.st_red_cb.isChecked()
 

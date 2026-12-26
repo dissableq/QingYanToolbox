@@ -24,7 +24,12 @@ def _read_table(path: str, sheet_name: Optional[str] = None) -> tuple[list[str],
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        ws = wb[sheet_name] if sheet_name and sheet_name in wb.sheetnames else wb.active
+        if sheet_name:
+            if sheet_name not in wb.sheetnames:
+                raise ValueError(f'工作表不存在：{sheet_name}')
+            ws = wb[sheet_name]
+        else:
+            ws = wb.active
         rows = list(ws.iter_rows(values_only=True))
     finally:
         wb.close()
@@ -65,18 +70,37 @@ def reconcile_excel_tables(
     if compare_cols:
         wanted = {c.strip() for c in compare_cols if c and c.strip()}
         common_cols = [c for c in common_cols if c in wanted]
+        if not common_cols:
+            raise ValueError('指定的对比列在两张表中均不存在')
 
     left_map: dict[str, dict] = {}
+    left_dup_counts: dict[str, int] = {}
+    left_blank = 0
     for row in lrows:
         k = _norm_val(row[l_idx])
-        if k:
-            left_map[k] = {lh[i]: row[i] for i in range(len(lh))}
+        if not k:
+            left_blank += 1
+            continue
+        if k in left_map:
+            left_dup_counts[k] = left_dup_counts.get(k, 1) + 1
+            continue
+        left_map[k] = {lh[i]: row[i] for i in range(len(lh))}
 
     right_map: dict[str, dict] = {}
+    right_dup_counts: dict[str, int] = {}
+    right_blank = 0
     for row in rrows:
         k = _norm_val(row[r_idx])
-        if k:
-            right_map[k] = {rh[i]: row[i] for i in range(len(rh))}
+        if not k:
+            right_blank += 1
+            continue
+        if k in right_map:
+            right_dup_counts[k] = right_dup_counts.get(k, 1) + 1
+            continue
+        right_map[k] = {rh[i]: row[i] for i in range(len(rh))}
+
+    left_dups = sorted(left_dup_counts.items())
+    right_dups = sorted(right_dup_counts.items())
 
     only_left_keys = [k for k in left_map if k not in right_map]
     only_right_keys = [k for k in right_map if k not in left_map]
@@ -110,6 +134,10 @@ def reconcile_excel_tables(
         ('存在字段差异项', len(diffs), '详见「字段差异」工作表'),
         ('仅左表存在行数', len(only_left_keys), '详见「仅左表」工作表'),
         ('仅右表存在行数', len(only_right_keys), '详见「仅右表」工作表'),
+        ('左表重复主键数', len(left_dups), '详见「重复主键」工作表（对比保留首行）' if left_dups else '无重复主键'),
+        ('右表重复主键数', len(right_dups), '详见「重复主键」工作表（对比保留首行）' if right_dups else '无重复主键'),
+        ('左表空主键行数', left_blank, '主键为空未参与对账'),
+        ('右表空主键行数', right_blank, '主键为空未参与对账'),
     ]
     for r in stats_rows:
         ws_sum.append(list(r))
@@ -136,6 +164,15 @@ def reconcile_excel_tables(
     for k in only_right_keys:
         ws_or.append([right_map[k].get(c) for c in rh])
     _style_header_row(ws_or, len(rh))
+
+    if left_dups or right_dups:
+        ws_dup = wb.create_sheet('重复主键')
+        ws_dup.append(['来源表', key, '出现次数'])
+        for k, cnt in left_dups:
+            ws_dup.append(['左表', k, cnt])
+        for k, cnt in right_dups:
+            ws_dup.append(['右表', k, cnt])
+        _style_header_row(ws_dup, 3)
 
     os.makedirs(out_dir, exist_ok=True)
     out_path = _uniq_path(os.path.join(out_dir, 'Excel_两表对账差异.xlsx'))

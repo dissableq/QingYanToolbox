@@ -521,7 +521,7 @@ def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
             if os.path.dirname(os.path.realpath(scratch)) == parent:
                 if scratch == rollback and 'errors' in locals() and errors:
                     continue
-                shutil.rmtree(scratch)
+                shutil.rmtree(scratch, ignore_errors=True)
         if not existed and os.path.isdir(target):
             for dp, _, _ in os.walk(target, topdown=False):
                 try: os.rmdir(dp)
@@ -594,7 +594,7 @@ class InstallWizard(QObject):
         self.zip_path = zip_path
         self.meta = meta
         self.target = default_install_dir()
-        self.install_size_mb = 0
+        self.install_size_mb = (self._payload_mb() * 3 + 40) if zip_path and os.path.isfile(zip_path) else 0
         self._cancel = False
         self._done = False
         self._installing = False
@@ -1506,34 +1506,58 @@ def _show_splash(app):
         return None
 
 
-def main(argv=None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    # 取开关名: '/S'、'-S'、'S:/'(Git Bash 转过的形态)、'--silent' 都归一为 'S'。
-    # 只取开关本身, 不动路径参数, 避免把 C:\ 变成 C:// 。
+def parse_installer_args(argv) -> dict:
+    """Parse installer CLI flags safely without misinterpreting drive letters like S:\\ or U:\\."""
+    argv = list(argv or ())
+
     def flag(a: str) -> str:
-        s = str(a).replace('\\', '/')
-        return s.split(':', 1)[0].strip('/').lstrip('-').upper()
+        s = str(a).strip().strip('"')
+        if not s:
+            return ''
+        # Explicit switch prefixes: /S, -S, --silent, /CONTEXTMENU, etc.
+        if s.startswith(('/', '-')):
+            body = s.lstrip('/-').split('=', 1)[0].split(':', 1)[0]
+            return body.upper()
+        # Git Bash mangled single-letter switch form only (e.g. 'S:/' or 'U:/')
+        if re.fullmatch(r'[A-Za-z]:/', s.replace('\\', '/')):
+            return s[0].upper()
+        return ''
 
-    silent = any(flag(a) in ('S', 'SILENT') for a in argv)
-    do_uninstall = any(flag(a) in ('U', 'UNINSTALL') for a in argv)
-    add_ctx = any(flag(a) == 'CONTEXTMENU' for a in argv)
+    flags = {flag(a) for a in argv}
+    silent = bool(flags & {'S', 'SILENT'})
+    do_uninstall = bool(flags & {'U', 'UNINSTALL'})
+    add_ctx = 'CONTEXTMENU' in flags
+    no_shortcuts = 'NOSHORTCUTS' in flags
 
-    # /DIR=<path>(本安装器的正式开关), 兼容 /D= /-D= 形式。
-    # 历史上裸 /D 分支会把 /DIR= 吞成 "IR=..." 当路径, 静默安装必失败;
-    # 现在所有分支都要求等号, 且 /DIR= 单独列出。
     custom = ''
     for a in argv:
-        s = str(a).strip('"')
+        s = str(a).strip().strip('"')
         m = re.match(r'^(?:/DIR=|-DIR=|/D=|-D=)(.+)$', s, re.IGNORECASE)
         if m:
             custom = m.group(1).strip().strip('"')
             break
     if custom:
-        # Git Bash 可能传 '/C:/Temp/QY' 这类带前导斜杠的路径, 统一规整。
-        # 用标准库而非手写正则: 正则很容易把盘符/中文/反斜杠搞坏。
         if re.match(r'^/[A-Za-z]:', custom):
             custom = custom[1:]
         custom = os.path.normpath(custom)
+
+    return {
+        'silent': silent,
+        'uninstall': do_uninstall,
+        'context_menu': add_ctx,
+        'no_shortcuts': no_shortcuts,
+        'dir': custom,
+    }
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parsed = parse_installer_args(argv)
+    silent = parsed['silent']
+    do_uninstall = parsed['uninstall']
+    add_ctx = parsed['context_menu']
+    custom = parsed['dir']
+    if custom:
         _log(f'custom target={custom}')
 
     base = getattr(sys, '_MEIPASS', None) or os.path.dirname(sys.executable)
@@ -1542,14 +1566,19 @@ def main(argv=None) -> int:
         print('这是安装器内部组件, 请运行完整的「安装包.exe」。')
         return 1
     meta = json.loads(meta_json)
-    if any(flag(a) == 'NOSHORTCUTS' for a in argv):
+    if parsed['no_shortcuts']:
         meta['shortcuts'] = False
 
     # ---- 卸载
     if do_uninstall:
         tgt = custom or default_install_dir()
-        uninstall(tgt)
-        return 0
+        try:
+            uninstall(tgt)
+            return 0
+        except Exception as exc:
+            _log(f'静默卸载失败: {exc}')
+            print(f'uninstall failed: {exc}')
+            return 1
 
     # ---- 静默安装
     if silent:
@@ -1573,7 +1602,7 @@ def main(argv=None) -> int:
         return wiz.run()
     except ImportError as e:
         _log(f'向导不可用({e}), 回退到静默安装')
-        rc = do_install(zip_path, custom or default_install_dir(), meta)
+        rc = do_install(zip_path, custom or default_install_dir(), meta, context_menu=add_ctx)
         return rc
 
 

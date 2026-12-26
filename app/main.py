@@ -200,7 +200,8 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle_btn.clicked.connect(lambda: self.toggle_sidebar())
         hv.addWidget(self.sidebar_toggle_btn)
 
-        self.logo_btn = QPushButton(f'青雁  v{APP_VERSION[:3]}')
+        ver_short = '.'.join(APP_VERSION.split('.')[:2])
+        self.logo_btn = QPushButton(f'青雁  v{ver_short}')
         self.logo_btn.setObjectName('brand')
         self.logo_btn.setCursor(Qt.PointingHandCursor)
         self.logo_btn.clicked.connect(lambda: self.goto_page(0))
@@ -849,6 +850,20 @@ class MainWindow(QMainWindow):
                 pass
 
     def closeEvent(self, event):
+        if getattr(self, '_headless_cli', False):
+            for p in self.pages:
+                try:
+                    if getattr(p, '_pipeline_active', False):
+                        from app.pipeline import cancel
+                        cancel(p)
+                    w = getattr(p, 'worker', None)
+                    if w is not None and w.isRunning():
+                        w.cancel()
+                        w.wait(1000)
+                except Exception:
+                    pass
+            super().closeEvent(event)
+            return
         # 先收尾正在跑的任务: 直接退出会让 QThread 在运行中被销毁
         # (Qt 报 "Destroyed while thread is still running" 并可能 abort),
         # 同时目标文件可能停在写了一半的状态。
@@ -986,14 +1001,77 @@ def _focus_existing_instance() -> bool:
         return False
 
 
-# ---------------------------------------------------------------- 单实例
-def _acquire_single_instance():
-    """单实例锁: 防止重复启动叠出一堆窗口。
+def _ipc_server_name() -> str:
+    import hashlib
+    h = hashlib.md5(os.path.normcase(os.path.abspath(data_dir())).encode('utf-8')).hexdigest()[:10]
+    return f'QingYanToolbox_IPC_{h}'
 
-    没有锁时, 用户双击两次(或从快捷方式+安装包各启动一次)会出现多个
-    满屏窗口, 表现为"任务栏一排条目 / 桌面被大片窗口盖住"。
-    返回锁对象(需在 app 退出时释放); 已运行时先唤醒已有窗口并返回 None。
-    """
+
+def _send_paths_to_running_instance(paths: list[str] | None) -> bool:
+    clean = [p for p in (paths or ()) if p and os.path.exists(p)]
+    if not clean:
+        return False
+    try:
+        import json
+        from PySide6.QtNetwork import QLocalSocket
+        sock = QLocalSocket()
+        sock.connectToServer(_ipc_server_name())
+        if not sock.waitForConnected(400):
+            return False
+        payload = json.dumps({'paths': clean}, ensure_ascii=False).encode('utf-8')
+        sock.write(payload)
+        sock.waitForBytesWritten(400)
+        sock.disconnectFromServer()
+        return True
+    except Exception:
+        return False
+
+
+def _start_ipc_server(win):
+    if os.environ.get('QT_QPA_PLATFORM', '').lower() == 'offscreen':
+        return None
+    try:
+        import json
+        from PySide6.QtNetwork import QLocalServer
+        name = _ipc_server_name()
+        QLocalServer.removeServer(name)
+        srv = QLocalServer(win)
+
+        def _on_conn():
+            while srv.hasPendingConnections():
+                sock = srv.nextPendingConnection()
+                if sock is None:
+                    continue
+                sock.waitForReadyRead(300)
+                raw = bytes(sock.readAll()).decode('utf-8', errors='replace')
+                sock.disconnectFromServer()
+                sock.deleteLater()
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                    paths = data.get('paths') if isinstance(data, dict) else None
+                    if isinstance(paths, list) and paths:
+                        win.handle_external_paths([str(p) for p in paths])
+                        if win.isMinimized():
+                            win.showNormal()
+                        win.raise_()
+                        win.activateWindow()
+                except Exception:
+                    pass
+
+        srv.newConnection.connect(_on_conn)
+        if not srv.listen(name):
+            srv.deleteLater()
+            return None
+        return srv
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- 单实例
+def _acquire_single_instance(initial_paths: list[str] | None = None):
+    """单实例锁: 防止重复启动叠出一堆窗口，并把右键传入的文件转交给已有实例。"""
     from PySide6.QtCore import QLockFile, QCoreApplication
     lock_path = os.path.join(data_dir(), 'app.lock')
     lock = QLockFile(lock_path)
@@ -1001,6 +1079,7 @@ def _acquire_single_instance():
     # 残锁会导致之后再也启动不了。默认 30s 陈旧判定能自动回收死进程留下的锁,
     # 同时活着的实例仍会被正确拦住。
     if not lock.tryLock(100):
+        _send_paths_to_running_instance(initial_paths)
         _focus_existing_instance()
         # 已有实例在跑: 直接退出即可。
         # 注意不要用 QMessageBox 弹模态框 —— 此时还没有主窗口, 模态框会
@@ -1110,8 +1189,8 @@ def main(initial_paths: list[str] | None = None):
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     app = QApplication(sys.argv)
-    # 单实例: 重复启动时提示并退出, 不再叠出一堆窗口
-    lock = _acquire_single_instance()
+    # 单实例: 重复启动时转发路径给已有实例并前置窗口, 不再叠出一堆窗口
+    lock = _acquire_single_instance(initial_paths=initial_paths)
     if lock is None:
         return
 
@@ -1135,7 +1214,7 @@ def main(initial_paths: list[str] | None = None):
     app.setOrganizationName('QingYan')
     app.setFont(QFont('Microsoft YaHei UI', 9))
     win = MainWindow()
-    win._apply_theme_hooks()
+    win._ipc_server = _start_ipc_server(win)
     if getattr(win, '_start_maximized', False):
         win.showMaximized()
     else:

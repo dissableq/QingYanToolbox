@@ -431,12 +431,17 @@ def build_pdf(out_path: str, title: str = '', content: str = '', blocks=None) ->
     where = mediabox + (48, 48, -48, -48)
     writer = pymupdf.DocumentWriter(bio)
     more = 1
-    while more:
-        dev = writer.begin_page(mediabox)
-        more, _ = story.place(where)
-        story.draw(dev)
-        writer.end_page()
-    writer.close()
+    page_count = 0
+    max_pages = 500
+    try:
+        while more and page_count < max_pages:
+            dev = writer.begin_page(mediabox)
+            more, _ = story.place(where)
+            story.draw(dev)
+            writer.end_page()
+            page_count += 1
+    finally:
+        writer.close()
     pdf_bytes = bio.getvalue()
 
     def _save(dst):

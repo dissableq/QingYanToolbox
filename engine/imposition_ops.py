@@ -49,6 +49,9 @@ def build_id_card_a4_pdf(
     cw = ID_CARD_W_MM * mm
     ch = ID_CARD_H_MM * mm
     gap = max(8.0, float(gap_mm)) * mm
+    max_gap = max(8.0 * mm, ph - ch * 2.0 - 8.0 * mm)
+    if gap > max_gap:
+        gap = max_gap
     x0 = (pw - cw) / 2.0
     total_h = ch * 2.0 + gap
     y_bottom = (ph - total_h) / 2.0
@@ -68,7 +71,14 @@ def build_id_card_a4_pdf(
         c.save()
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    atomic_save(_render, out_path)
+    try:
+        atomic_save(_render, out_path)
+    finally:
+        for im_obj in (front_im, back_im):
+            try:
+                im_obj.close()
+            except Exception:
+                pass
     return out_path
 
 
@@ -104,12 +114,18 @@ def build_receipts_a4_pdf(
     top_reserve = (8.0 * mm) if title else 0.0
     cell_w = (pw - 2 * m - (cols - 1) * g) / cols
     cell_h = (ph - 2 * m - top_reserve - (rows - 1) * g) / rows
+    if cell_w <= 12.0 or cell_h <= 12.0:
+        raise ValueError('页边距或间距过大，没有足够的票据排版空间，请调小边距或间距')
 
     def _render(dst: str):
         c = canvas.Canvas(dst, pagesize=A4)
+        title_font = 'Helvetica'
+        if title:
+            from engine.office_ops import _pdf_cjk_font
+            title_font = _pdf_cjk_font(title)
         for p_idx in range(total_pages):
             if title:
-                c.setFont('Helvetica', 10)
+                c.setFont(title_font, 10)
                 c.drawString(m, ph - m - 2 * mm, f'{title} ({p_idx + 1}/{total_pages})')
             chunk = valid_paths[p_idx * per_page:(p_idx + 1) * per_page]
             for i, img_path in enumerate(chunk):
@@ -118,20 +134,26 @@ def build_receipts_a4_pdf(
                 cx = m + col * (cell_w + g)
                 cy = ph - m - top_reserve - (r + 1) * cell_h - r * g
                 im = _open_oriented_rgb(img_path, grayscale=grayscale)
-                if draw_border:
-                    c.setStrokeColorRGB(0.75, 0.75, 0.75)
-                    c.setLineWidth(0.5)
-                    c.rect(cx, cy, cell_w, cell_h, stroke=1, fill=0)
-                pad = 2.0 * mm
-                c.drawImage(
-                    ImageReader(im),
-                    cx + pad,
-                    cy + pad,
-                    width=max(10.0, cell_w - 2 * pad),
-                    height=max(10.0, cell_h - 2 * pad),
-                    preserveAspectRatio=True,
-                    anchor='c',
-                )
+                try:
+                    if draw_border:
+                        c.setStrokeColorRGB(0.75, 0.75, 0.75)
+                        c.setLineWidth(0.5)
+                        c.rect(cx, cy, cell_w, cell_h, stroke=1, fill=0)
+                    pad = 2.0 * mm
+                    c.drawImage(
+                        ImageReader(im),
+                        cx + pad,
+                        cy + pad,
+                        width=max(10.0, cell_w - 2 * pad),
+                        height=max(10.0, cell_h - 2 * pad),
+                        preserveAspectRatio=True,
+                        anchor='c',
+                    )
+                finally:
+                    try:
+                        im.close()
+                    except Exception:
+                        pass
             c.showPage()
         c.save()
 

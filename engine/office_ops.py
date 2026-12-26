@@ -18,6 +18,7 @@ from engine.safety import (atomic_save, atomic_write_pdf, backup_file,
 import os
 import re
 import shutil
+import threading
 import zipfile
 
 from engine.core import FileResult
@@ -154,35 +155,59 @@ def _docx_finish(d, tmp, path: str, out: str) -> str:
     return out
 
 
+def _has_non_text_content(el) -> bool:
+    """Return True if a Word paragraph element carries breaks, drawings, fields, or sectPr."""
+    if el.find(f'./{{{_W_NS}}}pPr/{{{_W_NS}}}sectPr') is not None:
+        return True
+    if el.findall(f'.//{{{_A_NS}}}blip'):
+        return True
+    for tag in ('br', 'drawing', 'pict', 'object', 'fldChar', 'fldSimple'):
+        if el.findall(f'.//{{{_W_NS}}}{tag}'):
+            return True
+    return False
+
+
 def docx_clear_blank(path: str, options: dict) -> FileResult:
     d, tmp = _open_docx_compat(path)
-    n = 0
-    for p in list(d.paragraphs):
-        if p.text.strip() or p._element.findall(f'.//{{{_A_NS}}}blip'):
-            continue
-        # 承载 sectPr 的段落文字为空, 但删掉会丢失分节符与分页设置
-        if p._element.find(f'./{{{_W_NS}}}pPr/{{{_W_NS}}}sectPr') is not None:
-            continue
-        p._element.getparent().remove(p._element)
-        n += 1
-    for t in d.tables:
-        for row in t.rows:
-            for cell in row.cells:
-                paras = list(cell.paragraphs)
-                for p in paras:
-                    if p.text.strip() or p._element.findall(f'.//{{{_A_NS}}}blip'):
+    try:
+        n = 0
+        for p in list(d.paragraphs):
+            if p.text.strip() or _has_non_text_content(p._element):
+                continue
+            p._element.getparent().remove(p._element)
+            n += 1
+        seen_tcs: set[int] = set()
+        for t in d.tables:
+            for row in t.rows:
+                for cell in row.cells:
+                    tc_id = id(cell._tc)
+                    if tc_id in seen_tcs:
                         continue
-                    # w:tc 按 ECMA-376 必须至少含一个块级元素,
-                    # 删光段落会产出 Word 报"需要修复"的非法结构
-                    if len(paras) <= 1:
-                        continue
-                    p._element.getparent().remove(p._element)
-                    n += 1
-    if n == 0:
-        return FileResult(path, 'skipped', '无空白段落')
-    out, undo = _out_or_inplace(path, options, '_cleaned')
-    out = _docx_finish(d, tmp, path, out)
-    return FileResult(path, 'ok', f'清理空段落 {n} 处', out, undo=undo)
+                    seen_tcs.add(tc_id)
+                    paras = list(cell.paragraphs)
+                    remaining = len(paras)
+                    for p in paras:
+                        if p.text.strip() or _has_non_text_content(p._element):
+                            continue
+                        # w:tc 按 ECMA-376 必须至少含一个块级元素,
+                        # 删光段落会产出 Word 报"需要修复"的非法结构
+                        if remaining <= 1:
+                            continue
+                        p._element.getparent().remove(p._element)
+                        remaining -= 1
+                        n += 1
+        if n == 0:
+            return FileResult(path, 'skipped', '无空白段落')
+        out, undo = _out_or_inplace(path, options, '_cleaned')
+        out = _docx_finish(d, tmp, path, out)
+        tmp = None
+        return FileResult(path, 'ok', f'清理空段落 {n} 处', out, undo=undo)
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _prune_unused_media(path):
@@ -370,37 +395,42 @@ def _load_xlsx(path: str, **kw):
 
 def xlsx_replace(path: str, options: dict) -> FileResult:
     wb = _load_xlsx(path)
-    find = options.get('find', '')
-    if not find:
-        return FileResult(path, 'skipped', '未填写查找内容')
-    replace = options.get('replace', '')
-    use_re = bool(options.get('regex', False))
-    # 非法正则(a[b)不能让 PatternError 原样抛进结果表, 与 docx_replace 保持一致
-    if use_re:
-        try:
-            re.compile(find)
-        except re.error as e:
-            return FileResult(path, 'fail', '正则表达式无效: ' + str(e))
-    else:
-        pat = None
-    n = 0
-    for ws in wb.worksheets:
-        for row in ws.iter_rows():
-            for c in row:
-                if not isinstance(c.value, str):
-                    continue
-                if use_re:
-                    if pat.search(c.value):
-                        c.value = pat.sub(replace, c.value)
+    try:
+        find = options.get('find', '')
+        if not find:
+            return FileResult(path, 'skipped', '未填写查找内容')
+        replace = options.get('replace', '')
+        use_re = bool(options.get('regex', False))
+        # 非法正则(a[b)不能让 PatternError 原样抛进结果表, 与 docx_replace 保持一致
+        if use_re:
+            try:
+                pat = re.compile(find)
+            except re.error as e:
+                return FileResult(path, 'fail', '正则表达式无效: ' + str(e))
+        else:
+            pat = None
+        n = 0
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                for c in row:
+                    if not isinstance(c.value, str):
+                        continue
+                    if c.data_type == 'f' or c.value.startswith('='):
+                        continue
+                    if use_re:
+                        if pat.search(c.value):
+                            c.value = pat.sub(lambda _m: replace, c.value)
+                            n += 1
+                    elif find in c.value:
+                        c.value = c.value.replace(find, replace)
                         n += 1
-                elif find in c.value:
-                    c.value = c.value.replace(find, replace)
-                    n += 1
-    if n == 0:
-        return FileResult(path, 'skipped', '未匹配到内容')
-    out, undo = _out_or_inplace(path, options, '_replaced')
-    atomic_save(wb.save, out)
-    return FileResult(path, 'ok', f'替换单元格 {n} 个', out, undo=undo)
+        if n == 0:
+            return FileResult(path, 'skipped', '未匹配到内容')
+        out, undo = _out_or_inplace(path, options, '_replaced')
+        atomic_save(wb.save, out)
+        return FileResult(path, 'ok', f'替换单元格 {n} 个', out, undo=undo)
+    finally:
+        wb.close()
 
 
 def _real_extent(ws):
@@ -644,6 +674,19 @@ def _slide_is_blank(slide) -> bool:
     return True
 
 
+def _drop_slide(prs, xml_slides, slide_id_el) -> None:
+    """Remove a slide XML entry and drop its relationship so no orphan slide part lingers."""
+    r_id = slide_id_el.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
+    if r_id is None:
+        r_id = slide_id_el.get('rId')
+    xml_slides.remove(slide_id_el)
+    if r_id:
+        try:
+            prs.part.drop_rel(r_id)
+        except Exception:
+            pass
+
+
 def pptx_delete_blank_slides(path: str, options: dict) -> FileResult:
     from pptx import Presentation
 
@@ -651,19 +694,17 @@ def pptx_delete_blank_slides(path: str, options: dict) -> FileResult:
     xml_slides = prs.slides._sldIdLst
     slides = list(xml_slides)
     total = len(slides)
-    n = 0
-    for i, slide in enumerate(prs.slides):
-        if _slide_is_blank(slide):
-            xml_slides.remove(slides[i])
-            n += 1
-    if n == 0:
+    kill = [i for i, slide in enumerate(prs.slides) if _slide_is_blank(slide)]
+    if not kill:
         return FileResult(path, 'skipped', '无空白页')
-    if n >= total:
+    if len(kill) >= total:
         return FileResult(path, 'fail',
                           '所有页面均为空白, 已中止(会产生打不开的空演示文稿)')
+    for i in reversed(kill):
+        _drop_slide(prs, xml_slides, slides[i])
     out, undo = _out_or_inplace(path, options, '_cleaned')
     atomic_save(prs.save, out)
-    return FileResult(path, 'ok', f'删除空白页 {n} 页', out, undo=undo)
+    return FileResult(path, 'ok', f'删除空白页 {len(kill)} 页', out, undo=undo)
 
 
 def pptx_watermark(path: str, options: dict) -> FileResult:
@@ -720,7 +761,7 @@ def pptx_delete_pages(path: str, options: dict) -> FileResult:
             return FileResult(path, 'fail',
                               '该范围会删除全部页面, 已中止(会产生打不开的演示文稿)')
         for idx in sorted(kill, reverse=True):
-            xml_slides.remove(ids[idx])
+            _drop_slide(prs, xml_slides, ids[idx])
         out, undo = _out_or_inplace(path, options, '_pages')
         atomic_save(prs.save, out)
         return FileResult(path, 'ok', f'删除 {len(kill)} 页({spec})', out, undo=undo)
@@ -737,7 +778,7 @@ def pptx_delete_pages(path: str, options: dict) -> FileResult:
     n = 0
     for i in range(end - 1, start - 2, -1):
         if 0 <= i < total:
-            xml_slides.remove(ids[i])
+            _drop_slide(prs, xml_slides, ids[i])
             n += 1
     if n == 0:
         return FileResult(path, 'skipped', '页码范围无效')
@@ -989,6 +1030,7 @@ _CJK_TTF_CANDIDATES = (
 )
 
 _CJK_FONT_CACHE = {'name': None, 'resolved': False}
+_CJK_FONT_LOCK = threading.Lock()
 
 
 def TTFontSafe(name: str, path: str):
@@ -1020,33 +1062,34 @@ def _pdf_cjk_font(text: str):
 
     if not _has_cjk(text):
         return 'Helvetica'
-    if _CJK_FONT_CACHE['resolved']:
-        return _CJK_FONT_CACHE['name'] or 'STSong-Light'
-    name = None
-    # 1) 系统字体嵌入(最优)
-    for fp in _CJK_TTF_CANDIDATES:
-        try:
-            if not os.path.exists(fp):
+    with _CJK_FONT_LOCK:
+        if _CJK_FONT_CACHE['resolved']:
+            return _CJK_FONT_CACHE['name'] or 'STSong-Light'
+        name = None
+        # 1) 系统字体嵌入(最优)
+        for fp in _CJK_TTF_CANDIDATES:
+            try:
+                if not os.path.exists(fp):
+                    continue
+                cand = 'QYCJK'
+                if cand not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFontSafe(cand, fp))
+                name = cand
+                break
+            except Exception:
                 continue
-            cand = 'QYCJK'
-            if cand not in pdfmetrics.getRegisteredFontNames():
-                pdfmetrics.registerFont(TTFontSafe(cand, fp))
-            name = cand
-            break
-        except Exception:
-            continue
-    # 2) CID 兜底
-    if name is None:
-        try:
-            cand = 'STSong-Light'
-            if cand not in pdfmetrics.getRegisteredFontNames():
-                pdfmetrics.registerFont(UnicodeCIDFont(cand))
-            name = cand
-        except Exception:
-            name = None
-    _CJK_FONT_CACHE['name'] = name
-    _CJK_FONT_CACHE['resolved'] = True
-    return name or 'Helvetica'
+        # 2) CID 兜底
+        if name is None:
+            try:
+                cand = 'STSong-Light'
+                if cand not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(UnicodeCIDFont(cand))
+                name = cand
+            except Exception:
+                name = None
+        _CJK_FONT_CACHE['name'] = name
+        _CJK_FONT_CACHE['resolved'] = True
+        return name or 'Helvetica'
 
 
 def pdf_watermark(path: str, options: dict) -> FileResult:

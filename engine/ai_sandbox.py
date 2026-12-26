@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 
 from engine import ai_builders
 from engine.extra_ops import desensitize_text
@@ -54,6 +55,11 @@ _PROTO_RES = '__QY_RESULT__:'
 _HOOK_LOCK = threading.Lock()
 _HOOK_INSTALLED = False
 _SANDBOX_THREADS: dict[int, dict] = {}
+_PROCESS_SANDBOX_STATE: dict | None = None
+_MAX_AI_ASKS = 40
+_FORBIDDEN_ATTR_MODULES = frozenset({
+    'os', 'threading', '_thread', 'subprocess', 'ctypes', 'socket', 'winreg', 'format_map',
+})
 
 _WRITE_OPEN_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -173,13 +179,19 @@ def _is_read_allowed(path_str, state: dict) -> bool:
 
 def _sandbox_audit_hook(event: str, args: tuple) -> None:
     tid = threading.get_ident()
-    state = _SANDBOX_THREADS.get(tid)
+    state = _SANDBOX_THREADS.get(tid) or _PROCESS_SANDBOX_STATE
     if state is None:
         return
 
-    if (event in ('os.system', 'os.startfile', 'subprocess.Popen', 'ctypes.dlopen')
+    if (event in ('os.system', 'os.startfile', 'os.symlink', 'os.link', 'os.chown',
+                  'subprocess.Popen', 'ctypes.dlopen', 'ctypes.dlsym')
             or event.startswith(('winreg.', 'os.spawn', 'os.exec', 'os.fork'))):
         raise PermissionError(f'沙箱禁止系统调用或启动外部进程: {event}')
+
+    if event in ('os.listdir', 'os.scandir') and args:
+        if not _is_read_allowed(args[0], state):
+            raise PermissionError(f'沙箱禁止枚举输入文件与输出目录之外的路径: {args[0]}')
+        return
 
     if event in ('socket.connect', 'socket.getaddrinfo', 'socket.sendto',
                  'urllib.Request', 'http.client.connect'):
@@ -229,11 +241,11 @@ def _install_audit_hook() -> None:
             _orig_gettempdirb = tempfile.gettempdirb
 
             def _sandbox_gettempdir():
-                st = _SANDBOX_THREADS.get(threading.get_ident())
+                st = _SANDBOX_THREADS.get(threading.get_ident()) or _PROCESS_SANDBOX_STATE
                 return st['work_tmp'] if st is not None else _orig_gettempdir()
 
             def _sandbox_gettempdirb():
-                st = _SANDBOX_THREADS.get(threading.get_ident())
+                st = _SANDBOX_THREADS.get(threading.get_ident()) or _PROCESS_SANDBOX_STATE
                 return os.fsencode(st['work_tmp']) if st is not None else _orig_gettempdirb()
 
             tempfile.gettempdir = _sandbox_gettempdir
@@ -279,6 +291,8 @@ def validate_script_ast(code: str) -> ast.Module:
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith('__'):
                 raise ValueError(f'沙箱禁止访问双下划线属性: {node.attr}')
+            if node.attr in _FORBIDDEN_ATTR_MODULES:
+                raise ValueError(f'沙箱禁止访问受限属性: {node.attr}')
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
                 raise ValueError(f'沙箱禁止调用内建符号: {node.id}')
@@ -368,6 +382,7 @@ def _execute_in_current_process(
     use_ocr: bool = True,
     cancel=None,
     cleanup_work_tmp: bool = True,
+    process_wide: bool = False,
 ) -> dict:
     """Execute AST-verified Python script inside the current thread's audit sandbox."""
     import docx
@@ -422,7 +437,11 @@ def _execute_in_current_process(
             return builtins.__import__('os', globals, locals, ('path',), 0)
         if not _is_module_allowed(name):
             raise ImportError(f'沙箱禁止导入模块: {name}')
-        if name in ('pymupdf', 'fitz') and not fromlist:
+        if name.startswith(('pymupdf.', 'fitz.')):
+            raise ImportError(f'沙箱禁止导入子模块: {name}')
+        if name in ('pymupdf', 'fitz'):
+            if fromlist and any(str(item).startswith('_') for item in fromlist):
+                raise ImportError('沙箱禁止导入内部属性')
             return safe_pymupdf
         return builtins.__import__(name, globals, locals, fromlist, 0)
 
@@ -573,9 +592,13 @@ def _execute_in_current_process(
         'ImageOps': ImageOps,
     }
 
+    global _PROCESS_SANDBOX_STATE
+    prev_proc_state = _PROCESS_SANDBOX_STATE
     err_msg = ''
     ok = False
     _SANDBOX_THREADS[tid] = rw_state
+    if process_wide:
+        _PROCESS_SANDBOX_STATE = rw_state
     try:
         tree = validate_script_ast(code)
         compiled = compile(tree, '<ai_sandbox>', 'exec')
@@ -585,6 +608,8 @@ def _execute_in_current_process(
         err_msg = traceback.format_exc(limit=8)
     finally:
         _SANDBOX_THREADS.pop(tid, None)
+        if process_wide:
+            _PROCESS_SANDBOX_STATE = prev_proc_state
         if cleanup_work_tmp and os.path.isdir(work_tmp):
             shutil.rmtree(work_tmp, ignore_errors=True)
 
@@ -637,6 +662,7 @@ def _run_worker_cli(job_path: str) -> int:
             use_ocr=bool(job.get('use_ocr', True)),
             cancel=None,
             cleanup_work_tmp=False,
+            process_wide=True,
         )
         out_payload = json.dumps({
             'ok': bool(res.get('ok')),
@@ -695,7 +721,7 @@ def run_sandbox_script(
 
     work_tmp = os.path.join(out_real, '_work_tmp')
     os.makedirs(work_tmp, exist_ok=True)
-    job_path = os.path.join(work_tmp, '_sandbox_job.json')
+    job_path = os.path.join(work_tmp, f'_sandbox_job_{uuid.uuid4().hex[:8]}.json')
     with open(job_path, 'w', encoding='utf-8') as fh:
         json.dump({
             'code': code,
@@ -710,7 +736,14 @@ def run_sandbox_script(
     else:
         cmd = [sys.executable, os.path.join(_PROJECT_ROOT, 'main.py'), '--_qy-sandbox-worker', job_path]
 
-    env = dict(os.environ)
+    _SAFE_ENV_KEYS = (
+        'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT',
+        'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME',
+        'TEMP', 'TMP', 'TMPDIR', 'PYTHONHOME', 'PYTHONPATH',
+        'LANG', 'LC_ALL', 'QT_QPA_PLATFORM', 'SYSTEMDRIVE',
+        'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+    )
+    env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
     env['PYTHONIOENCODING'] = 'utf-8'
     env['PYTHONUTF8'] = '1'
     creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
@@ -755,7 +788,10 @@ def run_sandbox_script(
         t_out.start()
         t_err.start()
 
-        deadline = time.monotonic() + max(0.5, float(timeout_sec))
+        start_t0 = time.monotonic()
+        max_total_wall = max(float(timeout_sec) * 3.0, 300.0)
+        deadline = start_t0 + max(0.5, float(timeout_sec))
+        ask_count = 0
         got_result = False
         while True:
             if cancel and cancel():
@@ -784,16 +820,22 @@ def run_sandbox_script(
                     err_msg = '任务已取消'
                     break
                 ask_t0 = time.monotonic()
+                extend_deadline = False
                 try:
+                    if ask_count >= _MAX_AI_ASKS:
+                        raise RuntimeError(f'沙箱脚本 ai_ask 调用次数超过上限（{_MAX_AI_ASKS}）')
                     req_obj = json.loads(req_json)
                     prompt = str(req_obj.get('prompt') or '')
                     if ai_ask_fn is None:
                         raise RuntimeError('当前未配置 AI 模型，无法在脚本中调用 ai_ask')
+                    ask_count += 1
                     ans = str(ai_ask_fn(prompt))
                     reply_line = json.dumps({'ok': True, 'text': ans}, ensure_ascii=True)
+                    extend_deadline = True
                 except Exception as exc:
                     reply_line = json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=True)
-                deadline += (time.monotonic() - ask_t0)
+                if extend_deadline:
+                    deadline = min(start_t0 + max_total_wall, deadline + (time.monotonic() - ask_t0))
                 if proc.stdin is not None and proc.poll() is None:
                     try:
                         proc.stdin.write(reply_line + '\n')
