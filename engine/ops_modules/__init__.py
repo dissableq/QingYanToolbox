@@ -10,6 +10,7 @@ from engine.ops_modules.common import (
 )
 from engine.ops_modules.excel_ops import (
     xlsx_convert_format,
+    xlsx_delete_blank_cols,
     xlsx_extract_images,
     xlsx_merge_files,
     xlsx_meta,
@@ -23,11 +24,16 @@ from engine.ops_modules.excel_ops import (
 )
 from engine.ops_modules.media_files_ops import (
     files_copy_by_excel,
+    files_copy_by_excel_op,
+    files_create_by_excel_op,
     files_create_from_excel,
     files_delete_folder,
     files_merge_folders,
+    files_merge_folders_op,
+    files_pack_zip,
     image_erase,
     image_merge_files,
+    load_excel_rows,
     regexp_builder,
 )
 from engine.ops_modules.pdf_ops import (
@@ -97,7 +103,7 @@ __all__ = [
     'docx_set_content_style', 'docx_set_page_style', 'docx_meta',
     'docx_split_by_paragraphs',
     'xlsx_remove_images', 'xlsx_remove_header_footer', 'xlsx_set_header_footer',
-    'xlsx_remove_macros', 'xlsx_convert_format', 'xlsx_split',
+    'xlsx_remove_macros', 'xlsx_convert_format', 'xlsx_delete_blank_cols', 'xlsx_split',
     'xlsx_merge_files', 'xlsx_sheet_delete_replace', 'xlsx_sheet_insert',
     'xlsx_extract_images', 'xlsx_meta',
     'pptx_remove_images', 'pptx_remove_notes', 'pptx_extract_notes',
@@ -112,6 +118,7 @@ __all__ = [
     'text_insert_lines', 'text_md_to_docx', 'text_html_to_docx',
     'text_json_convert', 'text_replace_by_excel',
     'image_erase', 'image_merge_files',
-    'files_merge_folders', 'files_delete_folder', 'files_create_from_excel',
-    'files_copy_by_excel', 'regexp_builder',
+    'files_merge_folders', 'files_merge_folders_op', 'files_pack_zip',
+    'files_delete_folder', 'files_create_from_excel', 'files_create_by_excel_op',
+    'files_copy_by_excel', 'files_copy_by_excel_op', 'load_excel_rows', 'regexp_builder',
 ]

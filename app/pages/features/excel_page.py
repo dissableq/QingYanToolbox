@@ -155,20 +155,7 @@ class ExcelPage(FunctionPage):
             path, {**options, 'xlsx_target': tgt})
 
     def _del_blank_col(self, path, options):
-        import openpyxl
-        wb = openpyxl.load_workbook(path)
-        n = 0
-        for ws in wb.worksheets:
-            for c in range(ws.max_column, 0, -1):
-                if all((ws.cell(row=r, column=c).value in (None, ''))
-                       for r in range(1, ws.max_row + 1)):
-                    ws.delete_cols(c)
-                    n += 1
-        if n == 0:
-            return FileResult(path, 'skipped', '无空白列')
-        out, undo = advanced_ops._out(path, options, '_nc')
-        wb.save(out)
-        return FileResult(path, 'ok', f'删除空白列 {n} 个', out, undo=undo)
+        return advanced_ops.xlsx_delete_blank_cols(path, options)
 
     def processor(self):
         o = self._collect_op()

@@ -53,14 +53,13 @@ from engine.print_ops import (
 )
 
 
+from app.ui_utils import pil_to_qpixmap, retire_qthread
+
+
 def _pil_to_qpixmap(im) -> QPixmap:
     if im is None:
         return QPixmap()
-    rgb = im if im.mode == 'RGB' else im.convert('RGB')
-    w, h = rgb.size
-    raw = rgb.tobytes('raw', 'RGB')
-    qimg = QImage(raw, w, h, w * 3, QImage.Format_RGB888).copy()
-    return QPixmap.fromImage(qimg)
+    return pil_to_qpixmap(im)
 
 
 def _norm_path_key(path: str) -> str:
@@ -1168,25 +1167,19 @@ class PrintPreviewDialog(QDialog):
         self._worker = None
         if w is not None:
             w.cancel_event.set()
-            try:
-                w.rendered.disconnect()
-                w.failed.disconnect()
-                w.finished.disconnect()
-            except Exception:
-                pass
-            if w.isRunning() and not w.wait(1500):
-                w.setParent(None)
-                _DETACHED_PREVIEW_WORKERS.add(w)
-
-                def _release_later(_w=w, _dir=cache_dir):
-                    _DETACHED_PREVIEW_WORKERS.discard(_w)
-                    if _dir and os.path.isdir(_dir):
-                        shutil.rmtree(_dir, ignore_errors=True)
-                    _w.deleteLater()
-
-                w.finished.connect(_release_later)
+            finished_ok = retire_qthread(
+                w, timeout_ms=1500, disconnect_signals=('rendered', 'failed', 'finished')
+            )
+            if not finished_ok:
+                if cache_dir:
+                    try:
+                        w.finished.connect(
+                            lambda _dir=cache_dir: shutil.rmtree(_dir, ignore_errors=True)
+                            if os.path.isdir(_dir) else None
+                        )
+                    except Exception:
+                        pass
                 return
-            w.deleteLater()
         if cache_dir and os.path.isdir(cache_dir):
             shutil.rmtree(cache_dir, ignore_errors=True)
 

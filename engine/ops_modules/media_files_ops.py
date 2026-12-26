@@ -411,3 +411,105 @@ def regexp_builder(kind: str, text: str, count: int, position: str,
     if position == '某个文本的右边位置' and position_ref:
         return core + re.escape(position_ref)
     return core
+
+
+def load_excel_rows(excel_file: str):
+    """读取清单 Excel 首张表为字典列表（首行为表头）。文件不存在返回 None。"""
+    import openpyxl
+
+    f = str(excel_file or '').strip()
+    if not f or not os.path.exists(f):
+        return None
+    wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        rows = []
+        headers = []
+        for i, r in enumerate(ws.iter_rows(values_only=True)):
+            vals = ['' if v is None else str(v).strip() for v in r]
+            if i == 0:
+                headers = vals
+                continue
+            if any(vals):
+                rows.append({
+                    headers[j] if j < len(headers) else f'col{j}': v
+                    for j, v in enumerate(vals)
+                })
+        return rows
+    finally:
+        wb.close()
+
+
+def files_pack_zip(path: str, options: dict) -> FileResult:
+    """打包为 zip（多选时合并为一个压缩包，防自嵌套、防同名覆盖）。"""
+    import zipfile
+
+    paths = [p for p in (options.get('_src_paths') or [path]) if p and os.path.exists(p)]
+    if not paths:
+        return FileResult(path, 'skipped', '没有可打包的内容')
+    out_dir = options.get('out_dir') or os.path.dirname(os.path.abspath(paths[0]))
+    os.makedirs(out_dir, exist_ok=True)
+    if len(paths) == 1:
+        name = os.path.basename(paths[0].rstrip('\\/')) or '打包'
+    else:
+        name = '打包_' + datetime.now().strftime('%Y%m%d_%H%M%S')
+    zip_path = os.path.abspath(os.path.join(out_dir, name + '.zip'))
+    if any(os.path.abspath(p) == zip_path for p in paths):
+        zip_path = os.path.abspath(os.path.join(out_dir, name + '_打包.zip'))
+    zip_path = _uniq_out(zip_path)
+    try:
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+            for p in paths:
+                if os.path.isfile(p):
+                    zf.write(p, os.path.basename(p))
+                else:
+                    base = os.path.basename(p.rstrip('\\/'))
+                    for dp, _dns, fns in os.walk(p):
+                        for fn in fns:
+                            fp = os.path.join(dp, fn)
+                            if os.path.abspath(fp) == zip_path:
+                                continue
+                            zf.write(fp, os.path.join(base, os.path.relpath(fp, p)))
+    except Exception as exc:
+        try:
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
+        except OSError:
+            pass
+        return FileResult(path, 'fail', f'打包失败: {exc}')
+    return FileResult(path, 'ok', f'已打包 {len(paths)} 项 → {zip_path}', zip_path)
+
+
+def files_merge_folders_op(path: str, options: dict) -> FileResult:
+    """多源目录合并统一 FileResult 封装。"""
+    tgt = str(options.get('merge_target', '') or '').strip()
+    if not tgt:
+        return FileResult(path, 'fail', '未填写汇总目标目录')
+    srcs = [s for s in (options.get('_src_paths') or [path]) if os.path.isdir(s)]
+    if not srcs:
+        return FileResult(path, 'skipped', '所选项不是文件夹')
+    n, dst, fails = files_merge_folders(srcs, {'merge_target': tgt, 'keep_parent': False})
+    detail = f'合并 {len(srcs)} 个源文件夹, {n} 个文件 → {dst}'
+    if fails:
+        detail += f'; {len(fails)} 个失败: ' + fails[0][1][:60]
+    return FileResult(path, 'ok' if not fails else 'fail', detail, dst)
+
+
+def files_copy_by_excel_op(path: str, options: dict) -> FileResult:
+    """Excel 清单批量复制统一 FileResult 封装。"""
+    rows = load_excel_rows(options.get('excel_file', ''))
+    if rows is None:
+        return FileResult(path, 'fail', '请选择清单 Excel(列: path | target)')
+    n, fails = files_copy_by_excel(rows, options)
+    detail = f'复制 {n} 项' + (f', 失败 {len(fails)}' if fails else '')
+    return FileResult(path, 'ok' if not fails else 'fail', detail, options.get('out_dir') or '')
+
+
+def files_create_by_excel_op(path: str, options: dict) -> FileResult:
+    """Excel 批量创建文件/文件夹统一 FileResult 封装。"""
+    rows = load_excel_rows(options.get('excel_file', ''))
+    if rows is None:
+        return FileResult(path, 'fail', '请选择清单 Excel(列: path | type)')
+    base_dir = options.get('out_dir') or os.path.dirname(os.path.abspath(path))
+    n = files_create_from_excel(rows, base_dir)
+    return FileResult(path, 'ok', f'创建 {n} 项 → {base_dir}', base_dir)

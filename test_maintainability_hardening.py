@@ -231,14 +231,22 @@ class TestStaticQualityGuards(unittest.TestCase):
             return found
 
         missing = []
+        scan_paths = []
         for sub in ('app', 'engine'):
-            for py in sorted((ROOT / sub).rglob('*.py')):
-                st = symtable.symtable(py.read_text(encoding='utf-8'), str(py), 'exec')
-                mod_assigned = {
-                    s.get_name() for s in st.get_symbols()
-                    if s.is_assigned() or s.is_imported() or s.is_namespace()
-                }
-                missing.extend(scan(st, mod_assigned, py.relative_to(ROOT)))
+            scan_paths.extend(sorted((ROOT / sub).rglob('*.py')))
+        for root_py in ('installer_entry.py', 'make_installer.py', 'main.py', 'smoke_test.py'):
+            cand = ROOT / root_py
+            if cand.is_file():
+                scan_paths.append(cand)
+        if (ROOT / 'scripts').is_dir():
+            scan_paths.extend(sorted((ROOT / 'scripts').glob('*.py')))
+        for py in scan_paths:
+            st = symtable.symtable(py.read_text(encoding='utf-8'), str(py), 'exec')
+            mod_assigned = {
+                s.get_name() for s in st.get_symbols()
+                if s.is_assigned() or s.is_imported() or s.is_namespace()
+            }
+            missing.extend(scan(st, mod_assigned, py.relative_to(ROOT)))
         self.assertEqual(missing, [], msg=f'发现未定义全局引用/缺失 import: {missing}')
 
 

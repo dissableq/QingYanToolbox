@@ -601,6 +601,41 @@ def rename_by_excel_map(path: str, mapping: dict) -> FileResult:
     return FileResult(path, 'ok', '重命名为 ' + new, newp, undo=undo)
 
 
+def rename_by_excel_op(path: str, options: dict) -> FileResult:
+    """Uniform (path, options) -> FileResult wrapper for Excel-map renaming."""
+    mapping = options.get('_excel_map')
+    if mapping is None:
+        xlsx_path = options.get('excel_map') or options.get('excel_edit') or ''
+        if not xlsx_path or not os.path.exists(xlsx_path):
+            return FileResult(path, 'fail', '请选择有效对照表 Excel')
+        mapping = load_excel_map(xlsx_path)
+    return rename_by_excel_map(path, mapping)
+
+
+def rename_dir_seq_op(path: str, options: dict) -> FileResult:
+    """Uniform (path, options) -> FileResult wrapper for directory sequence renaming."""
+    if not os.path.isdir(path):
+        return FileResult(path, 'skipped', '非文件夹')
+    plan_map = options.get('_dir_plan') or {}
+    key = os.path.normcase(os.path.abspath(path))
+    if key in plan_map:
+        new_path, new_name = plan_map[key]
+    else:
+        d, _old = os.path.split(path)
+        seq = int(options.get('seq_start', 1)) + int(options.get('_dir_idx', 0))
+        pad = int(options.get('seq_pad', 3) or 3)
+        prefix = str(options.get('prefix', '') or '')
+        new_name = validate_filename(prefix + str(seq).zfill(pad))
+        new_path = os.path.join(os.path.abspath(d), new_name)
+    if os.path.abspath(new_path) == os.path.abspath(path):
+        return FileResult(path, 'skipped', '名称未变化')
+    if os.path.exists(new_path):
+        return FileResult(path, 'fail', '目标已存在: ' + new_name)
+    os.rename(path, new_path)
+    undo = [{'src': path, 'dst': new_path}]
+    return FileResult(path, 'ok', '→ ' + new_name, new_path, undo=undo)
+
+
 def load_excel_map(xlsx_path: str) -> dict:
     """Excel 对照表: 第1列=原名, 第2列=新名(首行为表头自动跳过)。"""
     import openpyxl

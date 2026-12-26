@@ -19,8 +19,8 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-# 仅开启高信噪比正确性检查，避免对存量 UI 布局代码造成无意义格式噪音
-select = ["E9", "F63", "F7", "F82"]
+# 开启高信噪比正确性及未用导入/变量检查
+select = ["E9", "F401", "F63", "F7", "F82", "F841"]
 ignore = []
 
 [tool.pytest.ini_options]

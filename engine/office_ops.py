@@ -1358,3 +1358,53 @@ def materialize_office_template(name: str, tpl_dir: str):
             ws2.cell(row=r, column=cidx, value=val)
     wb2.save(data_path)
     return tpl_path, data_path, list(spec['columns'])
+
+
+def load_template_rows(excel_path: str) -> list[dict]:
+    """读取模板批量生成的数据源 Excel（首行为字段名，自动关闭工作簿）。"""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        rows = []
+        headers = []
+        for i, r in enumerate(ws.iter_rows(values_only=True)):
+            vals = ['' if v is None else str(v).strip() for v in r]
+            if i == 0:
+                headers = vals
+                continue
+            if any(vals):
+                rows.append({
+                    headers[j] if j < len(headers) else f'col{j}': v
+                    for j, v in enumerate(vals)
+                })
+        return rows
+    finally:
+        wb.close()
+
+
+def generate_template_row(path: str, options: dict) -> FileResult:
+    """按单行数据套用模板生成文档（统一 FileResult 接口，重名自动编号）。"""
+    tpl = options.get('template', '')
+    if not tpl or not os.path.exists(tpl):
+        return FileResult(path, 'fail', '模板不存在')
+    rows = options.get('_rows') or []
+    if not rows:
+        return FileResult(path, 'fail', '无数据行')
+    row_idx = int(options.get('_row_idx', 0))
+    if not (0 <= row_idx < len(rows)):
+        return FileResult(path, 'fail', f'数据行索引越界: {row_idx}')
+    row = rows[row_idx]
+    out_dir = options.get('out_dir') or os.path.dirname(os.path.abspath(tpl))
+    os.makedirs(out_dir, exist_ok=True)
+    name_col = options.get('name_col', '')
+    name = str(row.get(name_col, '')).strip() if name_col else ''
+    if not name:
+        name = 'doc_' + format(row_idx + 1, '03d')
+    for ch in '\\/:*?"<>|':
+        name = name.replace(ch, '_')
+    ext = os.path.splitext(tpl)[1]
+    out = _uniq_path(os.path.join(out_dir, name + ext))
+    generate_from_template(tpl, row, out)
+    return FileResult(path, 'ok', '→ ' + out, out)

@@ -19,6 +19,7 @@ from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from app.pages.base import make_combo
 from app.preview_drawer import FilePreviewDrawer
+from app.ui_utils import format_bytes
 from app.web_ai_dialog import WebAiBridgeDialog
 from engine import ai_agent, ai_ops, web_ai_bridge
 from engine.core import collect_files
@@ -60,11 +61,7 @@ def _format_size_label(path: str) -> str:
         sz = os.path.getsize(path)
     except OSError:
         return ext
-    if sz < 1024:
-        return f'{ext} · {sz} B'
-    if sz < 1024 * 1024:
-        return f'{ext} · {sz / 1024:.1f} KB'
-    return f'{ext} · {sz / (1024 * 1024):.2f} MB'
+    return f'{ext} · {format_bytes(sz)}'
 
 
 class AiWorkbenchPage(QWidget):

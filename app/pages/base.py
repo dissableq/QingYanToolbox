@@ -18,8 +18,8 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox,
                                QColorDialog, QComboBox, QDialog, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QFrame,
-                               QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QListWidgetItem, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
@@ -27,11 +27,11 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox,
 
 from engine.core import BatchWorker, FileResult, TaskSpec
 from engine.store import ParamStore
-from app import icons, motion, search_utils
+from app import icons, motion
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
-from app.preview_drawer import FilePreviewDrawer
 from app.ui_utils import open_local_path
+from app.widgets import file_picker_panel, preset_controller, result_panel, searchable_op_bar
 
 
 class _WheelPassComboBox(QComboBox):
@@ -109,7 +109,6 @@ class FunctionPage(QWidget):
         self._in_restore_state: bool = False
         self._restoring_auto: bool = False
         self._invalid_date_msg: str = ''
-        self._noparam_hint = None
         self._extra: dict = {}      # 页面级缓存(规则表/计划等)
         self._summary_counts = {'ok': 0, 'fail': 0, 'skipped': 0}
         self.setObjectName("page_" + self.kind)
@@ -137,108 +136,10 @@ class FunctionPage(QWidget):
         )
         root.addWidget(self._page_header)
 
-        # 文件选择区：宽敞触觉拖放区（无厚重线框与数字标号）
-        file_box = QFrame()
-        file_box.setProperty('dropZone', True)
-        file_box.setObjectName(self.kind + '_dropZone')
-        self.file_box = file_box
-        fv = QVBoxLayout(file_box)
-        fv.setContentsMargins(16, 14, 16, 12)
-        fv.setSpacing(10)
-
-        drop_hdr = QHBoxLayout()
-        drop_hdr.setSpacing(8)
-        dz_ico = QLabel()
-        dz_ico.setPixmap(icons.get_icon_pixmap('upload', 18, th.ACCENT_BRIGHT))
-        self._drop_icon_lbl = dz_ico
-        dz_title = QLabel('将文件或文件夹拖放到此处')
-        dz_title.setProperty('role', 'section')
-        self.count_label = QLabel('已选 0 个文件')
-        self.count_label.setProperty('role', 'muted')
-        self.expand_btn = QPushButton('展开文件清单')
-        self.expand_btn.setCheckable(True)
-        self.expand_btn.setFlat(True)
-        self.expand_btn.setCursor(Qt.PointingHandCursor)
-        self.expand_btn.toggled.connect(self._toggle_file_list)
-        drop_hdr.addWidget(dz_ico)
-        drop_hdr.addWidget(dz_title)
-        drop_hdr.addWidget(self.count_label)
-        drop_hdr.addStretch(1)
-        drop_hdr.addWidget(self.expand_btn)
-        fv.addLayout(drop_hdr)
-
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
-        self.file_edit = QLineEdit()
-        self.file_edit.setObjectName(self.kind + '_input')
-        self.file_edit.setAccessibleName('输入文件或文件夹')
-        self.file_edit.setClearButtonEnabled(True)
-        self.file_edit.setPlaceholderText('选择或拖入待处理的文件 / 文件夹路径')
-        self.file_edit.textChanged.connect(self._on_files_changed)
-        b1 = QPushButton('添加文件')
-        b1.setToolTip('从电脑里挑几个文件(支持按住 Ctrl 多选)')
-        b1.clicked.connect(self.pick_files)
-        b2 = QPushButton('添加文件夹')
-        b2.setToolTip('选中整个文件夹(可配合「包含子文件夹」)')
-        b2.clicked.connect(self.pick_dir)
-        self.clear_files_btn = QPushButton('清空')
-        self.clear_files_btn.setObjectName(self.kind + '_clearFiles')
-        self.clear_files_btn.setToolTip('清空已选文件或文件夹')
-        self.clear_files_btn.clicked.connect(self.clear_files)
-        row1.addWidget(self.file_edit, 1)
-        row1.addWidget(b1)
-        row1.addWidget(b2)
-        row1.addWidget(self.clear_files_btn)
-        fv.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(8)
-        self.recursive_cb = QCheckBox('包含子文件夹')
-        self.recursive_cb.toggled.connect(self._on_files_changed)
-        self.ext_edit = QLineEdit()
-        self.ext_edit.setObjectName(self.kind + '_extensions')
-        self.ext_edit.setPlaceholderText('扩展名过滤(逗号分隔, 留空=全部)')
-        self.ext_edit.textChanged.connect(self._on_files_changed)
-        row2.addWidget(self.recursive_cb)
-        row2.addWidget(QLabel('扩展名:'))
-        row2.addWidget(self.ext_edit, 1)
-        fv.addLayout(row2)
-
-        row3 = QHBoxLayout()
-        self.filter_min_kb = QSpinBox()
-        install_scroll_wheel_guard(self.filter_min_kb)
-        self.filter_min_kb.setRange(0, 1048576)
-        self.filter_min_kb.setValue(0)
-        self.filter_min_kb.setToolTip('只处理大于该值的文件, 0=不限')
-        self.filter_date_from = QLineEdit()
-        self.filter_date_from.setPlaceholderText('如 2026-01-01')
-        self.filter_date_to = QLineEdit()
-        self.filter_date_to.setPlaceholderText('如 2026-12-31')
-        self.filter_min_kb.valueChanged.connect(self._on_files_changed)
-        self.filter_date_from.textChanged.connect(self._on_files_changed)
-        self.filter_date_to.textChanged.connect(self._on_files_changed)
-        row3.addWidget(QLabel('最小KB:'))
-        row3.addWidget(self.filter_min_kb)
-        row3.addWidget(QLabel('日期从:'))
-        row3.addWidget(self.filter_date_from)
-        row3.addWidget(QLabel('到:'))
-        row3.addWidget(self.filter_date_to)
-        filters = QWidget()
-        filters.setLayout(row3)
-        filters.hide()
-        filter_toggle = QPushButton('更多筛选')
-        filter_toggle.setCheckable(True)
-        filter_toggle.toggled.connect(filters.setVisible)
-        row2.addWidget(filter_toggle)
-        fv.addWidget(filters)
-
-        self.file_list = QListWidget()
-        self.file_list.setVisible(False)
-        self.file_list.setMaximumHeight(220)
-        self.file_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.file_list.customContextMenuRequested.connect(self._file_menu)
-        self.file_list.itemSelectionChanged.connect(self._on_input_file_selected)
-        fv.addWidget(self.file_list)
+        # 文件选择区：委托 app.widgets.file_picker_panel 构建（保持全部属性不变）
+        file_box = file_picker_panel.build_file_picker_panel(
+            self, th, install_scroll_wheel_guard
+        )
         left.addWidget(file_box)
 
         # 参数白纸卡片
@@ -327,134 +228,8 @@ class FunctionPage(QWidget):
         scroll.setMinimumHeight(160)
         scroll.viewport().setAutoFillBackground(False)
 
-        # ------------------------------------------------ 右栏: 全高结果卡片台
-        right = QFrame()
-        right.setProperty('surfaceCard', True)
-        right.setMinimumWidth(270)
-        right.setMinimumHeight(150)
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(16, 14, 16, 14)
-        rv.setSpacing(10)
-        rcap = QHBoxLayout()
-        rtitle = QLabel('执行结果')
-        rtitle.setProperty('role', 'section')
-        self.summary_label = QLabel('')
-        self.summary_label.setProperty('role', 'muted')
-        rcap.addWidget(rtitle)
-        rcap.addStretch(1)
-        rcap.addWidget(self.summary_label)
-        rv.addLayout(rcap)
-
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(6)
-        self._result_filter = 'all'
-        self._result_filters = {}
-        for key, label in (('all', '全部'), ('ok', '成功'),
-                           ('fail', '失败'), ('skipped', '跳过')):
-            btn = QPushButton(label)
-            btn.setProperty('chip', True)
-            btn.setObjectName(f'{self.kind}_filter_{key}')
-            btn.setCheckable(True)
-            btn.setChecked(key == 'all')
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, k=key: self._set_result_filter(k))
-            filter_row.addWidget(btn)
-            self._result_filters[key] = btn
-        filter_row.addStretch(1)
-        self.preview_drawer_btn = QPushButton('预览输出')
-        self.preview_drawer_btn.setProperty('chip', True)
-        self.preview_drawer_btn.setObjectName(f'{self.kind}_previewDrawerToggle')
-        self.preview_drawer_btn.setCheckable(True)
-        self.preview_drawer_btn.setCursor(Qt.PointingHandCursor)
-        self.preview_drawer_btn.setToolTip('在下方展开或收起所选结果文件的内嵌预览')
-        self.preview_drawer_btn.toggled.connect(self._toggle_preview_drawer)
-        filter_row.addWidget(self.preview_drawer_btn)
-        rv.addLayout(filter_row)
-
-        # v3: 完成后快捷条 — 打开输出目录 / 撤销本次操作
-        self.result_banner = QFrame()
-        self.result_banner.setProperty('role', 'resultBanner')
-        self.result_banner.setProperty('tone', 'ok')
-        bl = QHBoxLayout(self.result_banner)
-        bl.setContentsMargins(12, 8, 12, 8)
-        bl.setSpacing(8)
-        self.banner_icon_lbl = QLabel()
-        self.banner_icon_lbl.setFixedSize(18, 18)
-        bl.addWidget(self.banner_icon_lbl)
-        self.banner_label = QLabel('')
-        self.banner_label.setWordWrap(True)
-        self.banner_label.setProperty('role', 'section')
-        bl.addWidget(self.banner_label, 1)
-        self.banner_open_btn = QPushButton('打开输出目录')
-        self.banner_open_btn.setIcon(icons.get_icon('folder_open', 14, th.ACCENT_BRIGHT))
-        self.banner_open_btn.setCursor(Qt.PointingHandCursor)
-        self.banner_open_btn.clicked.connect(self._banner_open)
-        bl.addWidget(self.banner_open_btn)
-        self.banner_undo_btn = QPushButton('撤销本次操作')
-        self.banner_undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
-        self.banner_undo_btn.setCursor(Qt.PointingHandCursor)
-        self.banner_undo_btn.setToolTip(
-            '把本次任务改动过的文件恢复到执行前的状态')
-        self.banner_undo_btn.clicked.connect(self._banner_undo)
-        bl.addWidget(self.banner_undo_btn)
-        banner_close = QPushButton('')
-        banner_close.setIcon(icons.get_icon('close', 14, th.MUTED))
-        banner_close.setAccessibleName('关闭结果提示')
-        banner_close.setObjectName(self.kind + '_dismissResult')
-        banner_close.setProperty('compact', True)
-        banner_close.setStyleSheet('padding:0;border:none;background:transparent;')
-        banner_close.setFlat(True)
-        banner_close.setFixedSize(26, 26)
-        banner_close.clicked.connect(lambda: self.result_banner.hide())
-        self._banner_close_btn = banner_close
-        bl.addWidget(banner_close)
-        self.result_banner.hide()
-        self._banner_outputs: list = []
-        self._banner_undo_actions: list = []
-        rv.addWidget(self.result_banner)
-
-        self.result_table = QTableWidget(0, 3)
-        self.result_table.setHorizontalHeaderLabels(('文件', '状态', '说明 / 输出'))
-        self.result_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch)
-        self.result_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeToContents)
-        self.result_table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.Stretch)
-        self.result_table.verticalHeader().setVisible(False)
-        self.result_table.setShowGrid(False)
-        self.result_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.result_table.setAlternatingRowColors(True)
-        self.result_table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.result_table.customContextMenuRequested.connect(self._result_menu)
-        self.result_table.itemSelectionChanged.connect(self._on_result_selected)
-        self.result_table.itemClicked.connect(lambda _it=None: self._on_result_selected())
-
-        self.preview_drawer = FilePreviewDrawer(self.main)
-        self.preview_drawer.closed.connect(self._on_preview_drawer_closed)
-        self.preview_drawer.hide()
-
-        self._result_splitter = QSplitter(Qt.Vertical)
-        self._result_splitter.setChildrenCollapsible(False)
-        self._result_splitter.setHandleWidth(6)
-        self._result_splitter.addWidget(self.result_table)
-        self._result_splitter.addWidget(self.preview_drawer)
-        self._result_splitter.setStretchFactor(0, 1)
-        self._result_splitter.setStretchFactor(1, 0)
-        rv.addWidget(self._result_splitter, 1)
-
-        # 空态提示: 必须挂到表格 viewport 上(否则会成为独立顶层窗口,
-        # 在屏幕左上角出现黑色悬浮框 — v3.0.0 缺陷, 已修复)
-        self.result_empty = QLabel(
-            '还没有执行记录\n\n选好文件与参数后点「开始处理」，\n'
-            '每个文件的处理结果会逐行显示在这里', self.result_table.viewport())
-        self.result_empty.setAlignment(Qt.AlignCenter)
-        self.result_empty.setWordWrap(True)
-        self.result_empty.setContentsMargins(12, 12, 12, 12)
-        self.result_empty.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.result_empty.setProperty('role', 'emptyOverlay')
-        self.result_empty.hide()
-        self.result_table.viewport().installEventFilter(self)
+        # ------------------------------------------------ 右栏: 委托 app.widgets.result_panel
+        right = result_panel.build_result_panel(self, th)
 
         # ------------------- 左右分栏: 可拖动调节, 系统自适应并记住偏好
         # (v3 修复: 原来"左参数固定宽 + 右结果占满", 结果区空白偏大
@@ -650,52 +425,20 @@ class FunctionPage(QWidget):
         return self._apply_filters(files)
 
     def _apply_filters(self, files):
-        """应用大小/日期筛选器(对全部操作生效)。"""
-        from datetime import datetime, timedelta
+        """应用大小/日期筛选器(委托 app.widgets.file_picker_panel.match_file_filters)。"""
         min_kb = 0
-        d_from = d_to = None
-        invalid_dates = []
+        s1 = s2 = ''
         if hasattr(self, 'filter_min_kb'):
             min_kb = self.filter_min_kb.value()
             s1 = self.filter_date_from.text().strip()
             s2 = self.filter_date_to.text().strip()
-            if s1:
-                try:
-                    d_from = datetime.strptime(s1, '%Y-%m-%d').timestamp()
-                except ValueError:
-                    invalid_dates.append('起始日期')
-            if s2:
-                try:
-                    d_to = (datetime.strptime(s2, '%Y-%m-%d')
-                            + timedelta(days=1)).timestamp()
-                except ValueError:
-                    invalid_dates.append('结束日期')
-        self._invalid_date_msg = (
-            f'日期格式错误（需 YYYY-MM-DD）：{"/".join(invalid_dates)}'
-            if invalid_dates else ''
-        )
-        out = []
-        seen = set()
         selection, excluded = getattr(self, '_excluded_selection', ('', set()))
-        if selection != self.file_edit.text():excluded = set()
-        for f in files:
-            # 同一文件可能因"选了父文件夹又选了它本身"等路径重复出现。
-            # 不去重会让重命名多占序号, 移动/删除第二次必然失败。
-            key = os.path.normcase(os.path.abspath(f))
-            if key in seen or key in excluded:
-                continue
-            seen.add(key)
-            try:
-                st = os.stat(f)
-                if min_kb and st.st_size < min_kb * 1024:
-                    continue
-                if d_from and st.st_mtime < d_from:
-                    continue
-                if d_to and st.st_mtime > d_to:
-                    continue
-            except OSError:
-                continue
-            out.append(f)
+        if selection != self.file_edit.text():
+            excluded = set()
+        out, err_msg = file_picker_panel.match_file_filters(
+            files, min_kb=min_kb, date_from=s1, date_to=s2, excluded=excluded
+        )
+        self._invalid_date_msg = err_msg
         return out
 
     # ----------------------------------------------------------- 参数区
@@ -805,98 +548,13 @@ class FunctionPage(QWidget):
         return edit
 
     def _install_op_search_bar(self, combo: QComboBox):
-        """为操作数 >= 12 的功能页增加可搜索/拼音过滤按钮，不改变底层 QComboBox API。"""
-        if combo is None or combo.count() < 12 or hasattr(self, '_op_search_btn'):
-            return
-        try:
-            row_idx, role = self.form.getWidgetPosition(combo)
-        except Exception:
-            return
-        if row_idx < 0 or role != QFormLayout.FieldRole:
-            return
-        lbl_item = self.form.itemAt(row_idx, QFormLayout.LabelRole)
-        lbl_txt = lbl_item.widget().text() if (lbl_item and isinstance(lbl_item.widget(), QLabel)) else '操作'
-        # Wrap existing combo beside a compact filter trigger button
-        holder = QWidget(self._form_box)
-        hl = QHBoxLayout(holder)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(6)
-        self.form.takeAt(self.form.indexOf(combo))
-        hl.addWidget(combo, 1)
-        sbtn = QPushButton('筛选…', holder)
-        sbtn.setObjectName(self.kind + '_opSearchBtn')
-        sbtn.setProperty('chip', True)
-        sbtn.setCursor(Qt.PointingHandCursor)
-        sbtn.setToolTip('按关键词、拼音首字母或同义词快速筛选操作')
-        sbtn.setIcon(icons.get_icon('search', 13, self.main.theme.ACCENT_BRIGHT))
-        sbtn.clicked.connect(self._open_op_search_dialog)
-        hl.addWidget(sbtn)
-        self._op_search_btn = sbtn
-        self._field_rows[self._op_key() or 'op'] = holder
-        self.form.setWidget(row_idx, QFormLayout.FieldRole, holder)
-        if lbl_item is not None and lbl_item.widget() is not None:
-            lbl_item.widget().setText(lbl_txt)
+        searchable_op_bar.attach_searchable_op_button(self, combo)
 
     def _open_op_search_dialog(self):
         combo = self._op_widget()
         if combo is None:
             return
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f'{self.title} — 快速筛选操作')
-        dlg.resize(480, 400)
-        dv = QVBoxLayout(dlg)
-        dv.setContentsMargins(14, 14, 14, 14)
-        dv.setSpacing(8)
-        inp = QLineEdit(dlg)
-        inp.setClearButtonEnabled(True)
-        inp.setPlaceholderText('输入中文、拼音首字母或同义词（回车切换）…')
-        dv.addWidget(inp)
-        lst = QListWidget(dlg)
-        dv.addWidget(lst, 1)
-        hints = getattr(self, 'OP_HINTS', {}) or {}
-        cats = getattr(self, 'OP_CATEGORIES', {}) or {}
-        ops_all = [(i, combo.itemText(i)) for i in range(combo.count())]
-
-        def _refill(query: str = ''):
-            lst.clear()
-            scored = []
-            for idx, name in ops_all:
-                cat = cats.get(name, '')
-                sc = search_utils.score_match(query, name, cat, hints.get(name, '')) if query.strip() else 1
-                if sc > 0:
-                    scored.append((sc, -idx, idx, name, cat))
-            if query.strip():
-                scored.sort(reverse=True)
-            for _sc, _neg, idx, name, cat in scored:
-                txt = f'[{cat}] {name}' if cat else name
-                it = QListWidgetItem(txt)
-                it.setData(Qt.UserRole, idx)
-                tip = hints.get(name, '')
-                if tip:
-                    it.setToolTip(tip)
-                lst.addItem(it)
-            if lst.count() > 0:
-                lst.setCurrentRow(0)
-            else:
-                empty = QListWidgetItem('未找到匹配的操作')
-                empty.setFlags(Qt.NoItemFlags)
-                lst.addItem(empty)
-
-        def _pick(it=None):
-            cur = it or lst.currentItem()
-            if cur is None:
-                return
-            idx = cur.data(Qt.UserRole)
-            if isinstance(idx, int) and 0 <= idx < combo.count():
-                combo.setCurrentIndex(idx)
-                dlg.accept()
-
-        inp.textChanged.connect(_refill)
-        inp.returnPressed.connect(lambda: _pick())
-        lst.itemActivated.connect(_pick)
-        _refill('')
-        inp.setFocus()
-        dlg.exec()
+        searchable_op_bar.SearchableOpDialog(self, combo).exec()
 
     def _snapshot_field_defaults(self):
         self._field_defaults = self.capture_state(include_files=False)
@@ -983,7 +641,6 @@ class FunctionPage(QWidget):
         combo = self._op_widget()
         sel = combo.currentText() if combo is not None else ''
         rows = self.OP_FIELDS.get(sel, [])
-        has_params = bool(rows) or bool(self.ALWAYS_VISIBLE)
         # op_key 同时认 'op' 与 'mode'(如重命名页用 mode 命名),
         # 显隐循环必须豁免操作下拉本身, 否则它会被自己的规则藏掉
         op_key = self._op_key()
@@ -992,8 +649,6 @@ class FunctionPage(QWidget):
                 continue
             vis = attr in rows or attr in self.ALWAYS_VISIBLE or attr == "out_dir"
             self._set_row_visible(attr, vis)
-        if self._noparam_hint is not None:
-            self._noparam_hint.setVisible(not has_params)
         # 操作白话说明
         hint_w = getattr(self, '_op_hint', None)
         if hint_w is not None:
@@ -1252,90 +907,19 @@ class FunctionPage(QWidget):
             self.main.show_toast('已重置当前操作参数', tone='info')
 
     def _save_preset_dialog(self):
-        combo = self._op_widget()
-        default = combo.currentText() if combo is not None else '方案'
-        name, ok = QInputDialog.getText(self, '保存参数方案', '方案名称:',
-                                        text=default)
-        if ok and name.strip():
-            op = combo.currentText() if combo is not None else ''
-            ParamStore().save_preset(name.strip(), self.title, op,
-                                     self.capture_state(include_files=False))
-            self.main.show_status('参数方案已保存: ' + name.strip())
-            if hasattr(self.main, 'show_toast'):
-                self.main.show_toast('已保存方案：' + name.strip(), tone='ok')
+        preset_controller.save_preset(self)
 
     def _load_preset_dialog(self):
-        presets = {k: v for k, v in ParamStore().load_presets().items()
-                   if v.get('page') == self.title}
-        if not presets:
-            QMessageBox.information(self, self.main.APP_NAME,
-                                    '本页面还没有已保存的方案')
-            return
-        names = sorted(presets)
-        name, ok = QInputDialog.getItem(self, '载入参数方案', '选择方案:',
-                                        names, 0, False)
-        if ok and name:
-            self.restore_state(presets[name].get('state', {}))
-            self.main.show_status('已载入方案: ' + name)
+        preset_controller.load_preset(self)
 
     def _manage_presets(self):
-        presets = {k: v for k, v in ParamStore().load_presets().items()
-                   if v.get('page') == self.title}
-        dlg = QDialog(self)
-        dlg.setWindowTitle('管理参数方案')
-        dlg.resize(520, 420)
-        v = QVBoxLayout(dlg)
-        t = QTableWidget(len(presets), 4)
-        t.setHorizontalHeaderLabels(('方案名', '页面', '操作', '保存时间'))
-        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        t.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        t.setEditTriggers(QTableWidget.NoEditTriggers)
-        for r, (name, p) in enumerate(sorted(presets.items())):
-            t.setItem(r, 0, QTableWidgetItem(name))
-            t.setItem(r, 1, QTableWidgetItem(p.get('page', '')))
-            t.setItem(r, 2, QTableWidgetItem(p.get('op') or '—'))
-            t.setItem(r, 3, QTableWidgetItem(p.get('time', '')))
-        v.addWidget(t)
-
-        def _del():
-            r = t.currentRow()
-            if r >= 0:
-                name = t.item(r, 0).text()
-                ret = QMessageBox.question(
-                    dlg, self.main.APP_NAME,
-                    f'确定删除参数方案「{name}」吗？',
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if ret != QMessageBox.Yes:
-                    return
-                ParamStore().delete_preset(name)
-                t.removeRow(r)
-
-        h = QHBoxLayout()
-        delb = QPushButton('删除选中方案')
-        delb.clicked.connect(_del)
-        h.addWidget(delb)
-        h.addStretch(1)
-        closeb = QPushButton('关闭')
-        closeb.clicked.connect(dlg.accept)
-        h.addWidget(closeb)
-        v.addLayout(h)
-        dlg.exec()
+        preset_controller.show_preset_menu(self)
 
     def _export_presets(self):
-        out, _ = QFileDialog.getSaveFileName(self, '导出方案',
-                                             'qingyan_presets.json',
-                                             'JSON (*.json)')
-        if out:
-            n = ParamStore().export_presets(out)
-            QMessageBox.information(self, self.main.APP_NAME,
-                                    f'已导出 {n} 个方案:\n{out}')
+        preset_controller.export_presets(self)
 
     def _import_presets(self):
-        f, _ = QFileDialog.getOpenFileName(self, '导入方案', '',
-                                           'JSON (*.json)')
-        if f:
-            n = ParamStore().import_presets(f)
-            QMessageBox.information(self, self.main.APP_NAME, f'已导入 {n} 个方案')
+        preset_controller.import_presets(self)
 
     # -------------------------------------------------------------- 预览
     def build_preview(self, files, options):
@@ -1509,40 +1093,7 @@ class FunctionPage(QWidget):
 
     def on_file_done(self, r):
         self._update_result_empty()
-        th = self.main.theme
-        row = self.result_table.rowCount()
-        self.result_table.insertRow(row)
-        label = {'ok': '成功', 'fail': '失败', 'skipped': '跳过'}.get(
-            r.status, r.status)
-        s_item = QTableWidgetItem(label)
-        s_item.setData(Qt.UserRole, r.status)
-        color_hex = th.OKC
-        icon_name = 'status_ok'
-        if r.status == 'fail':
-            color_hex = th.FAILC
-            icon_name = 'status_fail'
-        elif r.status == 'skipped':
-            # 跳过与成功用同一强调色时, 批量扫结果很容易漏看
-            color_hex = th.MUTED
-            icon_name = 'status_skip'
-        s_item.setIcon(icons.get_icon(icon_name, 14, color_hex))
-        s_item.setForeground(QColor(color_hex))
-        detail = r.detail or ''
-        if r.output:
-            detail = (detail + '  → ' + r.output).strip(' →')
-        self.result_table.setItem(row, 0, QTableWidgetItem(os.path.basename(r.path)))
-        self.result_table.setItem(row, 1, s_item)
-        self.result_table.setItem(row, 2, QTableWidgetItem(detail))
-        self.result_table.item(row, 0).setToolTip(r.path)
-        self.result_table.item(row, 0).setData(Qt.UserRole, r.output)
-        if r.duration_sec:
-            self.result_table.item(row, 1).setText(
-                s_item.text() + f'  {r.duration_sec:.1f}s')
-        self._summary_counts[r.status if r.status in self._summary_counts
-                             else 'skipped'] += 1
-        self._update_summary()
-        target = getattr(self, '_result_filter', 'all')
-        self.result_table.setRowHidden(row, target != 'all' and r.status != target)
+        result_panel.populate_result_table(self, r)
 
     def _update_summary(self):
         c = self._summary_counts
@@ -1795,9 +1346,6 @@ class FunctionPage(QWidget):
         a4.triggered.connect(lambda: QGuiApplication.clipboard().setText(detail))
         menu.exec(self.result_table.viewport().mapToGlobal(pos))
 
-    def _open_path(self, path):
-        open_local_path(path, parent=self, app_name=self.main.APP_NAME)
-
     def _set_result_filter(self, key: str):
         self._result_filter = key
         for k, btn in getattr(self, '_result_filters', {}).items():
@@ -1814,14 +1362,9 @@ class FunctionPage(QWidget):
         self._set_result_filter('fail' if only else 'all')
 
     def _filter_results(self):
-        target = getattr(self, '_result_filter', 'all')
-        for r in range(self.result_table.rowCount()):
-            item = self.result_table.item(r, 1)
-            status = item.data(Qt.UserRole) if item else ''
-            if not status and item is not None:
-                txt = item.text()
-                status = 'fail' if '失败' in txt else ('ok' if '成功' in txt else 'skipped')
-            self.result_table.setRowHidden(r, target != 'all' and status != target)
+        result_panel.filter_result_table(
+            self.result_table, getattr(self, '_result_filter', 'all')
+        )
 
     # --------------------------------------------------------- 空态与事件
     def _update_result_empty(self):

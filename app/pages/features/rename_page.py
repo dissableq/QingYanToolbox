@@ -131,35 +131,17 @@ class RenamePage(FunctionPage):
     def processor(self):
         opts = self.collect_options()
         if opts.get('mode') in ('excel', 'excel_dir'):
-            return lambda p, o: ops.rename_by_excel_map(
-                p, o.get('_excel_map') or {})
+            return ops.rename_by_excel_op
         if opts.get('mode') == 'dir_seq':
             return self._dir_seq_proc
         return ops.process_rename
 
     def _dir_seq_proc(self, path, options):
-        if not os.path.isdir(path):
-            return FileResult(path, 'skipped', '非文件夹')
-        plan_map = options.get('_dir_plan') or {}
-        key = os.path.normcase(os.path.abspath(path))
-        if key in plan_map:
-            new_path, new_name = plan_map[key]
-        else:
-            d, _old = os.path.split(path)
-            seq = options.get('seq_start', 1) + getattr(self, '_dir_counter', 0)
-            self._dir_counter = getattr(self, '_dir_counter', 0) + 1
-            pad = int(options.get('seq_pad', 3) or 3)
-            prefix = options.get('prefix', '')
-            from engine.safety import validate_filename
-            new_name = validate_filename(prefix + str(seq).zfill(pad))
-            new_path = os.path.join(os.path.abspath(d), new_name)
-        if os.path.abspath(new_path) == os.path.abspath(path):
-            return FileResult(path, 'skipped', '名称未变化')
-        if os.path.exists(new_path):
-            return FileResult(path, 'fail', '目标已存在: ' + new_name)
-        os.rename(path, new_path)
-        undo = [{'src': path, 'dst': new_path}]
-        return FileResult(path, 'ok', '→ ' + new_name, new_path, undo=undo)
+        idx = getattr(self, '_dir_counter', 0)
+        res = ops.rename_dir_seq_op(path, {**options, '_dir_idx': idx})
+        if os.path.isdir(path) and not (options.get('_dir_plan') or {}):
+            self._dir_counter = idx + 1
+        return res
 
     def do_run(self):
         opts = self.collect_options()

@@ -41,10 +41,6 @@ def _replace_in_paragraph_el(p_el, mapping: dict[str, str]) -> int:
     return hits
 
 
-def _replace_in_paragraph(para, mapping: dict[str, str]) -> int:
-    return _replace_in_paragraph_el(para._p, mapping)
-
-
 def _safe_name(raw: str, fallback: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', (raw or '').strip()).strip(' .')
     cand = cleaned[:40] or fallback

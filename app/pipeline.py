@@ -124,7 +124,7 @@ def advance(page):
                 outputs.append(result.path)
                 continue
             if result.status != 'ok': continue
-            if '删除文件' in op or op.startswith('清理') or op == '自动清理重复文件':
+            if '删除文件' in op or op in ('清理空文件夹', '清理空文件', '自动清理重复文件'):
                 if os.path.exists(result.path): outputs.append(result.path)
                 continue
             for output in (result.outputs or ([result.output] if result.output else [])):

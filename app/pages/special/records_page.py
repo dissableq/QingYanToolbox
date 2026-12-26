@@ -240,24 +240,14 @@ class RecordsPage(QWidget):
         self.main.show_status('已导出: ' + out)
 
     def export_all_excel(self):
-        from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill
-        recs = []
-        if os.path.isdir(self.main.RECORDS_DIR):
-            for fn in sorted(os.listdir(self.main.RECORDS_DIR), reverse=True):
-                if not fn.endswith('.json'):
-                    continue
-                try:
-                    with open(os.path.join(self.main.RECORDS_DIR, fn),
-                              encoding='utf-8') as fh:
-                        _r = json.load(fh)
-                    # 台账目录里可能有手工编辑/外部工具写入的 JSON(数组或字符串),
-                    # 直接追加会让后面 r.get() 抛 AttributeError, 导出整个崩掉
-                    if isinstance(_r, dict):
-                        recs.append(_r)
-                except Exception:
-                    continue
-        if not recs:
+        from engine.store import export_records_to_excel
+
+        has_recs = (
+            os.path.isdir(self.main.RECORDS_DIR)
+            and any(fn.endswith('.json') and fn != 'records_index.json'
+                    for fn in os.listdir(self.main.RECORDS_DIR))
+        )
+        if not has_recs:
             QMessageBox.information(self, self.main.APP_NAME, '还没有台账记录')
             return
         out, _ = QFileDialog.getSaveFileName(self, '导出全部台账 Excel',
@@ -265,48 +255,15 @@ class RecordsPage(QWidget):
                                              'Excel (*.xlsx)')
         if not out:
             return
-        wb = Workbook()
-        ws = wb.active
-        ws.title = '任务汇总'
-        headers = ('台账编号', '时间', '功能', '总数', '成功', '失败', '跳过',
-                   '耗时(秒)')
-        ws.append(headers)
-        for c in range(1, len(headers) + 1):
-            cell = ws.cell(row=1, column=c)
-            cell.font = Font(bold=True, color='FFFFFF')
-            cell.fill = PatternFill('solid', fgColor='0F6E8C')
-        for r in recs:
-            ws.append((str(r.get('task_id', '')), str(r.get('time', '')),
-                       str(r.get('title', '')), r.get('total', 0),
-                       r.get('ok', 0), r.get('fail', 0),
-                       r.get('skipped', 0), r.get('duration_sec', 0)))
-        for col, wd in (('A', 30), ('B', 20), ('C', 22), ('D', 8), ('E', 8),
-                        ('F', 8), ('G', 8), ('H', 10)):
-            ws.column_dimensions[col].width = wd
-        ws2 = wb.create_sheet('文件明细')
-        h2 = ('台账编号', '任务功能', '文件', '状态', '说明', '输出')
-        ws2.append(h2)
-        for c in range(1, len(h2) + 1):
-            cell = ws2.cell(row=1, column=c)
-            cell.font = Font(bold=True, color='FFFFFF')
-            cell.fill = PatternFill('solid', fgColor='0F6E8C')
-        for r in recs:
-            for fr in _rec_files(r):
-                ws2.append((str(r.get('task_id', '')),
-                            str(r.get('title', '')),
-                            str(fr.get('path', '')),
-                            str(fr.get('status', '')),
-                            str(fr.get('detail', '')),
-                            str(fr.get('output', ''))))
-        for col, wd in (('A', 30), ('B', 22), ('C', 46), ('D', 8), ('E', 28),
-                        ('F', 40)):
-            ws2.column_dimensions[col].width = wd
         try:
-            wb.save(out)
+            count = export_records_to_excel(self.main.RECORDS_DIR, out)
         except OSError as exc:
             QMessageBox.warning(self, self.main.APP_NAME, f'导出 Excel 失败：{exc}')
             return
-        self.main.show_status('已导出全部台账 Excel: ' + out)
+        if not count:
+            QMessageBox.information(self, self.main.APP_NAME, '还没有台账记录')
+            return
+        self.main.show_status(f'已导出全部台账 Excel ({count} 条): ' + out)
 
     def _sync_record_undo(self, task_id: str, remaining: list,
                           fails: list, sync_manifest: bool = True):

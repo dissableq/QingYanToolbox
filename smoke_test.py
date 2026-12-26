@@ -6,6 +6,7 @@
 延迟 import、静态分析容易漏掉的依赖。
 """
 import os
+import shutil
 import sys
 import tempfile
 import json
@@ -13,7 +14,19 @@ import json
 
 def main():
     d = tempfile.mkdtemp(prefix='qy_smoke_')
+    if not os.environ.get('APPDATA'):
+        os.environ['APPDATA'] = os.path.join(d, 'appdata')
+    if not os.environ.get('LOCALAPPDATA'):
+        os.environ['LOCALAPPDATA'] = os.path.join(d, 'localappdata')
     results = []
+    try:
+        _run_checks(d, results)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return _finish_report(results)
+
+
+def _run_checks(d, results):
 
     def chk(name, cond, detail=''):
         results.append((name, bool(cond), detail))
@@ -252,6 +265,7 @@ def main():
             chk('安装版主题和字号切换', True)
         except Exception as exc:
             chk('安装版界面', False, str(exc))
+def _finish_report(results):
     passed = sum(1 for _n, ok, _d in results if ok)
     print(f'\nSMOKE RESULT: {passed} passed, {len(results) - passed} failed')
     report = os.environ.get('QINGYAN_SMOKE_REPORT')

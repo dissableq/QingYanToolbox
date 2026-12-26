@@ -634,3 +634,71 @@ class ParamStore:
     def set_max_workers(self, n: int) -> None:
         val = max(1, min(8, int(n)))
         self.save_ui({'max_workers': val})
+
+
+def export_records_to_excel(records_dir: str, out_path: str) -> int:
+    """将指定目录中的全部任务台账导出为双表 Excel，返回导出记录数。"""
+    from openpyxl import Workbook
+    from engine.io_utils import style_header_row
+    from engine.safety import atomic_save
+
+    recs = []
+    if records_dir and os.path.isdir(records_dir):
+        for fn in sorted(os.listdir(records_dir), reverse=True):
+            if not fn.endswith('.json') or fn == 'records_index.json':
+                continue
+            try:
+                with open(os.path.join(records_dir, fn), encoding='utf-8') as fh:
+                    rec = json.load(fh)
+                if isinstance(rec, dict):
+                    recs.append(rec)
+            except Exception:
+                continue
+    if not recs:
+        return 0
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '任务汇总'
+    headers = ('台账编号', '时间', '功能', '总数', '成功', '失败', '跳过', '耗时(秒)')
+    ws.append(headers)
+    style_header_row(ws, row_idx=1, cols=len(headers), fill_hex='0F6E8C')
+    for r in recs:
+        ws.append((
+            str(r.get('task_id', '')),
+            str(r.get('time', '')),
+            str(r.get('title', '')),
+            r.get('total', 0),
+            r.get('ok', 0),
+            r.get('fail', 0),
+            r.get('skipped', 0),
+            r.get('duration_sec', 0),
+        ))
+    for col, wd in (('A', 30), ('B', 20), ('C', 22), ('D', 8), ('E', 8),
+                    ('F', 8), ('G', 8), ('H', 10)):
+        ws.column_dimensions[col].width = wd
+
+    ws2 = wb.create_sheet('文件明细')
+    h2 = ('台账编号', '任务功能', '文件', '状态', '说明', '输出')
+    ws2.append(h2)
+    style_header_row(ws2, row_idx=1, cols=len(h2), fill_hex='0F6E8C')
+    for r in recs:
+        raw_files = r.get('files') or []
+        if not isinstance(raw_files, list):
+            continue
+        for fr in raw_files:
+            if not isinstance(fr, dict):
+                continue
+            ws2.append((
+                str(r.get('task_id', '')),
+                str(r.get('title', '')),
+                str(fr.get('path', '')),
+                str(fr.get('status', '')),
+                str(fr.get('detail', '')),
+                str(fr.get('output', '')),
+            ))
+    for col, wd in (('A', 30), ('B', 22), ('C', 46), ('D', 8), ('E', 28), ('F', 40)):
+        ws2.column_dimensions[col].width = wd
+
+    atomic_save(wb.save, out_path)
+    return len(recs)

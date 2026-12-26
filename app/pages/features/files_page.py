@@ -223,109 +223,20 @@ class FilesPage(FunctionPage):
         return FileResult(path, 'fail', '计划中未找到该文件')
 
     def _merge_src(self, path, options):
-        tgt = options.get('merge_target', '')
-        if not tgt:
-            return FileResult(path, 'fail', '未填写汇总目标目录')
-        srcs = [s for s in (options.get('_src_paths') or [path])
-                if os.path.isdir(s)]
-        if not srcs:
-            return FileResult(path, 'skipped', '所选项不是文件夹')
-        n, dst, fails = advanced_ops.files_merge_folders(
-            srcs, {'merge_target': tgt, 'keep_parent': False})
-        detail = f'合并 {len(srcs)} 个源文件夹, {n} 个文件 → {dst}'
-        if fails:
-            detail += f'; {len(fails)} 个失败: ' + fails[0][1][:60]
-        return FileResult(path, 'ok' if not fails else 'fail', detail, dst)
+        return advanced_ops.files_merge_folders_op(path, options)
 
     def _pack_multi(self, path, options):
-        """v3: 打包为 zip — 多选时合并为一个压缩包, 单选按原语义。"""
-        import zipfile
-        paths = [p for p in (options.get('_src_paths') or [path])
-                 if os.path.exists(p)]
-        if not paths:
-            return FileResult(path, 'skipped', '没有可打包的内容')
-        out_dir = options.get('out_dir') or os.path.dirname(paths[0])
-        os.makedirs(out_dir, exist_ok=True)
-        if len(paths) == 1:
-            name = os.path.basename(paths[0].rstrip('\\/')) or '打包'
-        else:
-            from datetime import datetime as _dt
-            name = '打包_' + _dt.now().strftime('%Y%m%d_%H%M%S')
-        zip_path = os.path.abspath(os.path.join(out_dir, name + '.zip'))
-        # 打包目标等于某个输入文件(典型: 对 data.zip 再打包, 且输出目录
-        # 就是它所在目录)时, ZipFile('w') 会先截断该文件, 再把正在写的
-        # 压缩包当内容打进去 —— 原压缩包内容全部丢失。
-        if any(os.path.abspath(p) == zip_path for p in paths):
-            zip_path = os.path.abspath(os.path.join(
-                out_dir, name + '_打包.zip'))
-        # 同名压缩包已存在时不能静默覆盖
-        if os.path.exists(zip_path):
-            b, e = os.path.splitext(zip_path)
-            k = 1
-            while os.path.exists(f'{b}({k}){e}'):
-                k += 1
-            zip_path = f'{b}({k}){e}'
-        try:
-            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-                for p in paths:
-                    if os.path.isfile(p):
-                        zf.write(p, os.path.basename(p))
-                    else:
-                        base = os.path.basename(p.rstrip('\\/'))
-                        for dp, _dns, fns in os.walk(p):
-                            for fn in fns:
-                                fp = os.path.join(dp, fn)
-                                # 输出落在源目录内时, 排除正在写的 zip 自身,
-                                # 否则包内会嵌一个半截的自己
-                                if os.path.abspath(fp) == zip_path:
-                                    continue
-                                zf.write(fp, os.path.join(
-                                    base, os.path.relpath(fp, p)))
-        except Exception as e:
-            try:
-                if os.path.exists(zip_path):
-                    os.remove(zip_path)
-            except OSError:
-                pass
-            return FileResult(path, 'fail', f'打包失败: {e}')
-        return FileResult(path, 'ok', f'已打包 {len(paths)} 项 → {zip_path}',
-                          zip_path)
+        """v3: 打包为 zip — 委托 engine.ops_modules.media_files_ops.files_pack_zip。"""
+        return advanced_ops.files_pack_zip(path, options)
 
     def _read_excel_rows(self, options):
-        import openpyxl
-        f = options.get('excel_file', '')
-        if not f or not os.path.exists(f):
-            return None
-        wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
-        ws = wb.active
-        rows = []
-        headers = []
-        for i, r in enumerate(ws.iter_rows(values_only=True)):
-            vals = ['' if v is None else str(v).strip() for v in r]
-            if i == 0:
-                headers = vals
-                continue
-            if any(vals):
-                rows.append({headers[j] if j < len(headers) else f'col{j}': v
-                             for j, v in enumerate(vals)})
-        wb.close()
-        return rows
+        return advanced_ops.load_excel_rows(options.get('excel_file', ''))
 
     def _copy_by_excel(self, path, options):
-        rows = self._read_excel_rows(options)
-        if rows is None:
-            return FileResult(path, 'fail', '请选择清单 Excel(列: path | target)')
-        n, fails = advanced_ops.files_copy_by_excel(rows, options)
-        detail = f'复制 {n} 项' + (f', 失败 {len(fails)}' if fails else '')
-        return FileResult(path, 'ok', detail, options.get('out_dir') or '')
+        return advanced_ops.files_copy_by_excel_op(path, options)
 
     def _create_by_excel(self, path, options):
-        rows = self._read_excel_rows(options)
-        if rows is None:
-            return FileResult(path, 'fail', '请选择清单 Excel(列: path | type)')
-        base_dir = options.get('out_dir') or os.path.dirname(path)
-        n = advanced_ops.files_create_from_excel(rows, base_dir)
-        return FileResult(path, 'ok', f'创建 {n} 项 → {base_dir}', base_dir)
+        return advanced_ops.files_create_by_excel_op(path, options)
 
     def do_run(self):
         opts = self.collect_options()

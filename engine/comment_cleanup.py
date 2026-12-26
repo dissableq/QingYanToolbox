@@ -7,7 +7,7 @@ from engine.safety import atomic_save, safe_xml_fromstring
 
 
 def remove_comments(path, options):
-    from engine.advanced_ops import _out
+    from engine.ops_modules.common import _out
     with zipfile.ZipFile(path) as archive:
         parts = {name: archive.read(name) for name in archive.namelist()}
     removed = {name for name in parts if name.startswith('word/') and

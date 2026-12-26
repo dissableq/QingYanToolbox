@@ -50,8 +50,8 @@ def parse_cli_args(argv: list[str] | None = None) -> dict:
 
 
 def run_info_command(parsed: dict) -> int:
-    """Handle --help, --version, and --list-pipelines commands cleanly on stdout."""
-    from app.main import APP_NAME, APP_VERSION
+    """Handle --help, --version, and --list-pipelines commands cleanly on stdout without Qt."""
+    from engine.version import APP_NAME, APP_VERSION
 
     mode = (parsed or {}).get('mode')
     if hasattr(sys.stdout, 'reconfigure'):
@@ -101,6 +101,54 @@ def run_headless_pipeline(pipeline_name: str, inputs: list[str],
     if not valid_inputs:
         print('未提供有效的输入文件或目录（请使用 --input <路径>）', file=sys.stderr)
         return 2
+
+    from engine.pipeline_runner import can_run_headless, run_pipeline_headless
+    from engine.store import data_dir
+
+    steps_cfg = list(pl.get('steps') or [])
+    if can_run_headless(steps_cfg):
+        import threading
+
+        cancel_ev = threading.Event()
+        holder: dict = {}
+
+        def _exec():
+            app_dir = data_dir()
+            holder['res'] = run_pipeline_headless(
+                pipeline_name,
+                valid_inputs,
+                steps=steps_cfg,
+                output_dir=out_dir,
+                cancel=cancel_ev.is_set,
+                records_dir=os.path.join(app_dir, 'records'),
+                undo_manifest=os.path.join(app_dir, 'last_undo.json'),
+            )
+
+        t = threading.Thread(target=_exec, daemon=True)
+        t.start()
+        t.join(timeout=max(5.0, float(timeout_sec)))
+        timed_out = t.is_alive()
+        if timed_out:
+            cancel_ev.set()
+            t.join(timeout=2.0)
+        res = holder.get('res') or {
+            'pipeline': pipeline_name, 'ok': 0, 'fail': 0, 'skipped': 0,
+            'outputs': [], 'error': '执行超时' if timed_out else '',
+        }
+        summary = {
+            'pipeline': pipeline_name,
+            'ok': int(res.get('ok', 0)),
+            'fail': int(res.get('fail', 0)),
+            'skipped': int(res.get('skipped', 0)),
+            'timed_out': timed_out,
+            'outputs': list(res.get('outputs') or []),
+        }
+        if res.get('error'):
+            summary['error'] = res['error']
+        print(json.dumps(summary, ensure_ascii=False))
+        if timed_out:
+            return 124
+        return 1 if (summary['fail'] > 0 or bool(res.get('error'))) else 0
 
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication

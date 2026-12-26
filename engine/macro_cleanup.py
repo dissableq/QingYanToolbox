@@ -8,7 +8,7 @@ from engine.safety import atomic_save, safe_xml_fromstring
 
 
 def remove_macros(path, options, family):
-    from engine.advanced_ops import _out, _uniq_out
+    from engine.ops_modules.common import _out, _uniq_out
     try:
         with zipfile.ZipFile(path) as archive:
             parts = {name: archive.read(name) for name in archive.namelist()}

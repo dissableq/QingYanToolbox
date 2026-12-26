@@ -95,36 +95,9 @@ class TemplatePage(FunctionPage):
         return self._gen_proc
 
     def _gen_proc(self, path, options):
-        tpl = options.get('template', '')
-        if not os.path.exists(tpl):
-            return FileResult(path, 'fail', '模板不存在')
-        rows = options.get('_rows') or []
-        if not rows:
-            return FileResult(path, 'fail', '无数据行')
-        row = rows[options.get('_row_idx', 0)]
-        out_dir = options.get('out_dir') or os.path.dirname(tpl)
-        os.makedirs(out_dir, exist_ok=True)
-        name_col = options.get('name_col', '')
-        name = str(row.get(name_col, '')).strip() if name_col else ''
-        if not name:
-            name = 'doc_' + format(options.get('_row_idx', 0) + 1, '03d')
-        for c in '\\/:*?"<>|':
-            name = name.replace(c, '_')
-        ext = os.path.splitext(tpl)[1]
-        out = os.path.join(out_dir, name + ext)
-        # 数据里文件名列重复时早期直接覆盖, 结果两个"张三"只剩最后一个,
-        # 两行却都报成功。重名改成 张三(1).txt。
-        if os.path.exists(out):
-            stem, _e = os.path.splitext(out)
-            k = 1
-            while os.path.exists(f'{stem}({k}){_e}'):
-                k += 1
-            out = f'{stem}({k}){_e}'
-        office_ops.generate_from_template(tpl, row, out)
-        return FileResult(path, 'ok', '→ ' + out, out)
+        return office_ops.generate_template_row(path, options)
 
     def do_run(self):
-        import openpyxl
         opts = self.collect_options()
         if not opts.get('template') or not os.path.exists(opts['template']):
             QMessageBox.information(self, self.main.APP_NAME, '请选择模板文件')
@@ -136,21 +109,7 @@ class TemplatePage(FunctionPage):
             QMessageBox.information(self, self.main.APP_NAME, '请选择输出目录')
             return
         try:
-            wb = openpyxl.load_workbook(opts['data'], read_only=True, data_only=True)
-            try:
-                ws = wb.active
-                rows = []
-                headers = []
-                for i, r in enumerate(ws.iter_rows(values_only=True)):
-                    vals = ['' if v is None else str(v).strip() for v in r]
-                    if i == 0:
-                        headers = vals
-                        continue
-                    if any(vals):
-                        rows.append({headers[j] if j < len(headers) else f'col{j}': v
-                                     for j, v in enumerate(vals)})
-            finally:
-                wb.close()
+            rows = office_ops.load_template_rows(opts['data'])
         except Exception as exc:
             QMessageBox.warning(self, self.main.APP_NAME, f'读取数据源 Excel 失败：{exc}')
             return
