@@ -43,9 +43,21 @@ MANIFEST = '.qingyan-install.json'
 
 def _target_path(target):
     target = os.path.realpath(os.path.abspath(target))
-    forbidden = [os.path.abspath(os.sep), os.path.expanduser('~'),
-                 os.environ.get('WINDIR', r'C:\Windows'),
-                 os.environ.get('ProgramFiles', r'C:\Program Files')]
+    local_app = os.environ.get('LOCALAPPDATA', '')
+    windir = os.environ.get('WINDIR', r'C:\Windows')
+    raw_forbidden = [
+        os.path.abspath(os.sep),
+        os.path.expanduser('~'),
+        windir,
+        os.path.join(windir, 'System32') if windir else '',
+        os.environ.get('ProgramFiles', r'C:\Program Files'),
+        os.environ.get('ProgramFiles(x86)', ''),
+        local_app,
+        os.path.join(local_app, INSTALL_ROOT_DEFAULT) if local_app else '',
+        os.environ.get('APPDATA', ''),
+        desktop_dir(),
+    ]
+    forbidden = [x for x in raw_forbidden if x]
     if os.path.dirname(target) == target or any(os.path.normcase(target) == os.path.normcase(x) for x in forbidden):
         raise ValueError('请选择独立的应用安装文件夹')
     return target
@@ -67,7 +79,7 @@ def desktop_dir():
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
             r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as key:
             return os.path.expandvars(winreg.QueryValueEx(key, 'Desktop')[0])
-    except OSError:
+    except (ImportError, OSError):
         return os.path.join(os.environ.get('USERPROFILE', os.path.expanduser('~')), 'Desktop')
 
 
@@ -92,6 +104,31 @@ def appdata_local() -> str:
 
 def default_install_dir() -> str:
     return os.path.join(appdata_local(), INSTALL_ROOT_DEFAULT, APP_DIR)
+
+
+def detect_legacy_install_dir(base_local: str = '') -> str:
+    """探测旧版（如 v3）独立安装目录；仅用于提示升级与清理旧入口，绝不删除用户数据。"""
+    root = base_local or appdata_local()
+    for leg in LEGACY_APP_DIRS:
+        cand = os.path.join(root, INSTALL_ROOT_DEFAULT, leg)
+        if not os.path.isdir(cand):
+            continue
+        if os.path.isfile(os.path.join(cand, MANIFEST)) or any(
+            os.path.isfile(os.path.join(cand, ex)) for ex in LEGACY_EXES
+        ):
+            return os.path.abspath(cand)
+    return ''
+
+
+def _normalize_browse_dir(d: str) -> str:
+    """避免浏览选中已包含应用目录名的路径时出现双层目录。"""
+    norm = os.path.normpath(str(d or '').strip())
+    if not norm or norm == '.':
+        return ''
+    valid_names = {os.path.normcase(n) for n in _VALID_APP_DIRS}
+    if os.path.normcase(os.path.basename(norm)) in valid_names:
+        return norm
+    return os.path.join(norm, APP_DIR)
 
 
 def user_data_dir() -> str:
@@ -119,14 +156,35 @@ def free_space_mb(path: str) -> int:
 
 
 def _writable(path: str) -> bool:
-    """目录是否可写(不实际创建文件)。"""
+    """目录是否可写（Windows 上执行真实临时文件探测以反映 ACL / 受控文件夹限制）。"""
     p = path
     while p and not os.path.isdir(p):
         parent = os.path.dirname(p)
         if parent == p:
             break
         p = parent
-    return os.path.isdir(p) and os.access(p, os.W_OK)
+    if not os.path.isdir(p):
+        return False
+    if sys.platform == 'win32':
+        fd = None
+        tmp_path = ''
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix='.qy_wtest_', dir=p)
+            return True
+        except OSError:
+            return False
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+    return os.access(p, os.W_OK)
 
 
 # ============================================================ 快捷方式
@@ -243,6 +301,18 @@ _CONTEXT_MENU_KEYS = (
 )
 
 
+def _is_context_menu_registered() -> bool:
+    if sys.platform != 'win32':
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CONTEXT_MENU_KEYS[0] + r'\command') as ck:
+            val, _ = winreg.QueryValueEx(ck, '')
+            return bool(str(val or '').strip())
+    except OSError:
+        return False
+
+
 def register_context_menu(exe_path: str) -> bool:
     if sys.platform != 'win32':
         return False
@@ -328,12 +398,13 @@ def remove_shortcuts(target, desktop=True):
 
 def write_uninstaller(target, meta, install_target=None):
     # PowerShell uses literal paths and validates every manifest entry before removal.
+    valid_apps_ps = ', '.join("'" + name.replace("'", "''") + "'" for name in _VALID_APP_DIRS)
     script = r"""$ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
 $manifestPath = Join-Path $root '.qingyan-install.json'
 try {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.app -notin @('青雁批量工具箱', '青雁批量工具箱v3')) { throw '安装清单无效' }
+    if ($manifest.app -notin @(__VALID_APPS__)) { throw '安装清单无效' }
     $paths = @($manifest.files | ForEach-Object {
         $p = [IO.Path]::GetFullPath((Join-Path $root $_))
         if (-not $p.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw '路径无效' }
@@ -358,10 +429,14 @@ try {
             [IO.Directory]::Delete($folder)
         }
     }
+    if ((Test-Path -LiteralPath $root) -and @(Get-ChildItem -LiteralPath $root -Force).Count -eq 0) {
+        [IO.Directory]::Delete($root)
+    }
     Write-Host '卸载完成。个人文件与用户数据已保留。'
 } catch { Write-Host ('卸载未完成，请关闭应用后重试：' + $_.Exception.Message) }
-Read-Host '按回车关闭'
+if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) { Read-Host '按回车关闭' }
 """
+    script = script.replace('__VALID_APPS__', valid_apps_ps)
     script = script.replace('# SHORTCUT_CLEANUP', shortcut_cleanup_script(install_target or target))
     with open(os.path.join(target, '卸载.ps1'), 'w', encoding='utf-8-sig') as f:
         f.write(script)
@@ -426,7 +501,7 @@ def extract_payload(zip_path, target, progress_cb=None, should_cancel=None):
 
 
 def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
-               desktop_shortcut=True, context_menu=False):
+               desktop_shortcut=True, context_menu=False, error_out=None):
     target = _target_path(target)
     parent = os.path.dirname(target)
     os.makedirs(parent, exist_ok=True)
@@ -491,11 +566,19 @@ def do_install(zip_path, target, meta, progress_cb=None, should_cancel=None,
             installed.append((name, had_old))
         if meta.get('shortcuts', True):
             create_shortcuts(target, meta, desktop=desktop_shortcut)
+            leg_dir = detect_legacy_install_dir()
+            if leg_dir and os.path.normcase(leg_dir) != os.path.normcase(target) and sys.platform == 'win32':
+                try:
+                    remove_shortcuts(leg_dir, desktop=True)
+                except Exception as exc:
+                    _log(f'清理旧版快捷方式跳过: {exc}')
         if context_menu:
             register_context_menu(os.path.join(target, exe))
         _log(f'安装完成: {target}')
         return 0
     except Exception as e:
+        if isinstance(error_out, list):
+            error_out.append(f'{type(e).__name__}: {e}')
         errors = []
         for name, had_old in reversed(installed):
             try:
@@ -599,6 +682,7 @@ class InstallWizard(QObject):
         self._done = False
         self._installing = False
         self._rc = 0
+        self._last_error = ''
 
         self.app = QApplication.instance() or QApplication(sys.argv)
         if splash is not None:
@@ -843,9 +927,10 @@ class InstallWizard(QObject):
                 else:
                     event.accept()
 
+        ver = self.meta.get('version', VERSION)
         self.w = WizardWindow()
         self.w.setObjectName('installerWindow')
-        self.w.setWindowTitle(f'{APP_NAME} v{VERSION} 安装程序')
+        self.w.setWindowTitle(f'{APP_NAME} v{ver} 安装程序')
         self.w.setStyleSheet(_wizard_stylesheet())
         self.w.setMinimumSize(840, 520)
         self.w.resize(880, 550)
@@ -869,7 +954,7 @@ class InstallWizard(QObject):
 
         ver_row = QHBoxLayout()
         ver_row.setContentsMargins(0, 0, 0, 0)
-        ver_pill = QLabel(f'v{VERSION}  ·  Windows 64-bit')
+        ver_pill = QLabel(f'v{ver}  ·  Windows 64-bit')
         ver_pill.setObjectName('railBadge')
         ver_row.addWidget(ver_pill)
         ver_row.addStretch(1)
@@ -886,7 +971,7 @@ class InstallWizard(QObject):
         hl_l.setContentsMargins(14, 12, 14, 12)
         hl_l.setSpacing(7)
         for line_txt in (
-            '196 项离线批处理与 RapidOCR',
+            '200+ 项离线批处理与 RapidOCR',
             'AI 需求直出工作台，默认零联网',
             '永久免费开源，卸载保留个人数据',
         ):
@@ -971,13 +1056,20 @@ class InstallWizard(QObject):
         self.cb_shortcut = _SmoothCheckBox('创建桌面快捷方式（同时登记开始菜单与系统卸载入口）')
         self.cb_shortcut.setChecked(True)
         self.cb_context_menu = _SmoothCheckBox('添加「用青雁批量工具箱处理」到右键菜单（仅当前用户）')
-        self.cb_context_menu.setChecked(False)
+        self.cb_context_menu.setChecked(_is_context_menu_registered())
         self.cb_launch = _SmoothCheckBox('安装完成后立即启动青雁批量工具箱')
         self.cb_launch.setChecked(True)
         oc_l.addWidget(self.cb_shortcut)
         oc_l.addWidget(self.cb_context_menu)
         oc_l.addWidget(self.cb_launch)
         sv.addWidget(opt_card)
+
+        leg_dir = detect_legacy_install_dir()
+        if leg_dir and os.path.normcase(leg_dir) != os.path.normcase(os.path.abspath(self.target)):
+            leg_tip = QLabel(f'检测到旧版安装目录：{leg_dir}\n安装完成后将自动清理旧版快捷方式并保留您的个人数据与配置。')
+            leg_tip.setProperty('role', 'warn')
+            leg_tip.setWordWrap(True)
+            sv.addWidget(leg_tip)
 
         tip = QLabel(
             f'用户数据（收藏 / 参数方案 / 任务台账）保存在：\n{user_data_dir()}\n'
@@ -1109,7 +1201,7 @@ class InstallWizard(QObject):
         d = QFileDialog.getExistingDirectory(self.w, '选择安装位置',
                                              self.ed_path.text())
         if d:
-            self.ed_path.setText(os.path.join(d, APP_DIR))
+            self.ed_path.setText(_normalize_browse_dir(d))
 
     def _on_path_changed(self, text):
         self.target = text.strip()
@@ -1272,17 +1364,24 @@ class InstallWizard(QObject):
         self.lbl_pct.setText('0%')
         self.lbl_status.setText('正在准备解压与清单校验…')
 
+        self._last_error = ''
+
         def worker():
+            err_buf = []
             try:
                 rc = do_install(
                     self.zip_path, target, self.meta,
                     progress_cb=lambda d, t, n: self.sig_progress.emit(d, t, n),
                     should_cancel=lambda: self._cancel,
                     desktop_shortcut=desktop,
-                    context_menu=add_ctx)
+                    context_menu=add_ctx,
+                    error_out=err_buf)
             except Exception as e:
+                err_buf.append(f'{type(e).__name__}: {e}')
                 _log(f'安装异常: {type(e).__name__}: {e}')
                 rc = 1
+            if err_buf:
+                self._last_error = err_buf[-1]
             self.sig_finished.emit(target, rc)
 
         th = threading.Thread(target=worker, daemon=True)
@@ -1313,7 +1412,10 @@ class InstallWizard(QObject):
             else:
                 self._status_icon.set_state('fail')
                 self.lbl_finish_title.setText('安装未完成')
-                self.lbl_finish_sub.setText('请先关闭正在运行的青雁工作台后重试，或点击「关闭」更换安装路径。')
+                err_hint = f'\n原因：{self._last_error}' if self._last_error else ''
+                self.lbl_finish_sub.setText(
+                    '请先关闭正在运行的青雁工作台后重试，或点击「重新安装」返回修改安装路径。' + err_hint
+                )
             self.finish_path_lbl.setText(f'目标位置：{target}\n排查日志：{log_path}')
             self.btn_open_target.setText('查看日志')
             self.btn_ok.setText('重新安装')
@@ -1324,7 +1426,8 @@ class InstallWizard(QObject):
         self._set_progress_smooth(100)
         self.lbl_pct.setText('100%')
         self.lbl_finish_title.setText('安装已完成')
-        self.lbl_finish_sub.setText(f'{APP_NAME} v{VERSION} 已部署到下方目录，快捷方式与卸载入口已就绪。')
+        ver = self.meta.get('version', VERSION)
+        self.lbl_finish_sub.setText(f'{APP_NAME} v{ver} 已部署到下方目录，快捷方式与卸载入口已就绪。')
         self.finish_path_lbl.setText(target)
         self.btn_open_target.setText('打开目录')
         self.btn_ok.setText('立即启动' if self.cb_launch.isChecked() else '完成')

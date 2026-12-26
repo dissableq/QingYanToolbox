@@ -14,9 +14,12 @@ from PySide6.QtWidgets import (QFileDialog, QFormLayout, QFrame,
 from app import icons
 from app.design import PageHeader
 from app.layouts import WrapRow
+from app.page_registry import PAGE_SPECS
 from app.pages.base import make_combo
 from app.pages.special.helpers import page_index
 from app.ui_utils import open_local_path
+from engine.registry import operation_count
+from engine.version import APP_VERSION
 
 
 class HelpPage(QWidget):
@@ -195,7 +198,7 @@ class AboutPage(QWidget):
         self.main = parent_main
         from app.theme import Theme
         th = parent_main.theme if parent_main is not None else Theme()
-        ver = parent_main.APP_VERSION if parent_main is not None else '5.6.0'
+        ver = parent_main.APP_VERSION if parent_main is not None else APP_VERSION
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 18, 24, 16)
         v.setSpacing(12)
@@ -239,8 +242,10 @@ class AboutPage(QWidget):
         sub.setWordWrap(True)
         hcol.addWidget(sub)
 
+        page_cnt = len(getattr(parent_main, 'pages', ()) or ()) or len(PAGE_SPECS)
+        op_cnt = operation_count()
         pills = WrapRow()
-        for tag in ('23 个功能模块', '198 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
+        for tag in (f'{page_cnt} 个功能模块', f'{op_cnt} 项离线操作', '内置 RapidOCR 离线识别', 'AGPL-3.0 开源'):
             pl = QLabel(tag)
             pl.setProperty('role', 'pill')
             pills.addWidget(pl)

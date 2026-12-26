@@ -23,6 +23,7 @@ import uuid
 from typing import Callable, Optional
 
 from engine.safety import safe_xml_fromstring
+from engine.version import APP_VERSION
 
 REPO_OWNER = 'dissableq'
 REPO_NAME = 'QingYanToolbox'
@@ -41,7 +42,7 @@ BUILTIN_GITHUB_PROXIES = (
 )
 
 UPDATE_MODES = ('auto', 'direct', 'proxy', 'custom')
-_USER_AGENT = 'QingYanToolbox/5.13 (Update Checker)'
+_USER_AGENT = f'QingYanToolbox/{APP_VERSION} (Update Checker)'
 _ATOM_NS = '{http://www.w3.org/2005/Atom}'
 _VERSION_RE = re.compile(
     r'^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-._]?([a-zA-Z0-9][a-zA-Z0-9.-]*))?\s*$'
@@ -136,10 +137,51 @@ def classify_custom_proxy(raw: str) -> tuple[str, str]:
     path = parsed.path or ''
     if scheme == 'http':
         return ('http_proxy', text.rstrip('/'))
-    if path in ('', '/') and _is_ip_or_localhost(parsed.hostname) and parsed.port:
+    if path in ('', '/') and parsed.port and (_is_ip_or_localhost(parsed.hostname) or parsed.hostname):
         return ('http_proxy', text.rstrip('/'))
     normalized = text if text.endswith('/') else text + '/'
     return ('mirror_prefix', normalized)
+
+
+def get_effective_mirrors(store=None) -> tuple[tuple[str, str], ...]:
+    """合并用户自定义镜像与内置公益加速镜像（按前缀去重，用户项优先）。"""
+    merged: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    custom_items = []
+    try:
+        if store is None:
+            from engine.store import ParamStore
+            store = ParamStore()
+        loader = getattr(store, 'load_update_mirrors', None)
+        if callable(loader):
+            custom_items = loader() or []
+    except Exception:
+        custom_items = []
+
+    for item in custom_items:
+        if isinstance(item, dict):
+            name = str(item.get('name') or '').strip()
+            prefix = str(item.get('prefix') or '').strip()
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            name, prefix = str(item[0] or '').strip(), str(item[1] or '').strip()
+        else:
+            continue
+        if not prefix.lower().startswith(('http://', 'https://')):
+            continue
+        norm = prefix if prefix.endswith('/') else prefix + '/'
+        key = norm.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append((name or urllib.parse.urlparse(norm).netloc, norm))
+
+    for name, prefix in BUILTIN_GITHUB_PROXIES:
+        norm = prefix if prefix.endswith('/') else prefix + '/'
+        key = norm.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append((name, norm))
+    return tuple(merged)
 
 
 def _detect_system_proxy() -> str:
@@ -482,6 +524,7 @@ def check_for_updates(
     custom_proxy: str = '',
     timeout: float = 5.5,
     cancel: Optional[Callable[[], bool]] = None,
+    mirrors: Optional[tuple[tuple[str, str], ...]] = None,
 ) -> dict:
     """检查 GitHub 最新版本，按网络环境自动选择直连或国内公益加速代理。"""
     norm_mode = str(mode or 'auto').strip().lower()
@@ -491,7 +534,8 @@ def check_for_updates(
     sys_proxy = _detect_system_proxy()
     has_sys_proxy = bool(sys_proxy)
 
-    all_mirrors = [_make_mirror_route(name, prefix) for name, prefix in BUILTIN_GITHUB_PROXIES]
+    eff_mirrors = tuple(mirrors) if mirrors is not None else get_effective_mirrors()
+    all_mirrors = [_make_mirror_route(name, prefix) for name, prefix in eff_mirrors]
     direct_sys = _make_direct_route(use_system_proxy=True, has_sys_proxy=has_sys_proxy)
     direct_bypass = _make_direct_route(use_system_proxy=False, has_sys_proxy=True) if has_sys_proxy else None
 

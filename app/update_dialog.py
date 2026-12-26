@@ -31,6 +31,7 @@ from app.pages.base import make_combo
 from app.ui_utils import format_bytes as _format_bytes, open_local_path, retire_qthread
 from engine import update_ops
 from engine.store import ParamStore
+from engine.version import APP_VERSION
 
 _MODE_ITEMS = (
     ('auto', '自动选择（推荐：按网络环境智能切换直连 / 国内公益代理）'),
@@ -119,7 +120,7 @@ class UpdateDialog(QDialog):
     def __init__(self, parent=None, auto_check: bool = True):
         super().__init__(parent)
         self.main = parent
-        self.current_version = str(getattr(parent, 'APP_VERSION', '5.13.0') or '5.13.0')
+        self.current_version = str(getattr(parent, 'APP_VERSION', APP_VERSION) or APP_VERSION)
         self._theme = getattr(parent, 'theme', None)
         self._check_worker: Optional[_CheckUpdateWorker] = None
         self._dl_worker: Optional[_DownloadUpdateWorker] = None
@@ -186,9 +187,10 @@ class UpdateDialog(QDialog):
         form.addRow('自定义代理：', proxy_row)
         nc_l.addLayout(form)
 
-        builtin_names = ' / '.join(name for name, _prefix in update_ops.BUILTIN_GITHUB_PROXIES[:4])
+        eff_mirrors = update_ops.get_effective_mirrors()
+        builtin_names = ' / '.join(name for name, _prefix in eff_mirrors[:4])
         self.proxy_hint_lbl = QLabel(
-            f'内置国内公益加速：{builtin_names} 等（仅用于只读拉取公开版本与安装包，下载后自动校验 SHA-256）。'
+            f'可用加速节点（共 {len(eff_mirrors)} 个）：{builtin_names} 等（仅用于只读拉取公开版本与安装包，下载后自动校验 SHA-256）。'
         )
         self.proxy_hint_lbl.setProperty('role', 'muted')
         self.proxy_hint_lbl.setWordWrap(True)

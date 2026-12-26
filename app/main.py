@@ -21,24 +21,17 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QVBoxLayout, QWidget)
 
 from app import icons, motion, win32_dwm
+from app.page_registry import PAGE_SPECS, page_titles, pinned_definitions, section_headers
 from app.theme import Theme
 from app.toast import ToastHost
 from engine.store import ParamStore, data_dir
-
-APP_NAME = '青雁批量工具箱'
-APP_VERSION = '5.13.0'
+from engine.version import APP_NAME, APP_VERSION
 
 
 class NavGroupDelegate(QStyledItemDelegate):
     """Render clean Porcelain Atelier section headers, 3px celadon active strip, and icon rail."""
 
-    _HEADERS = {
-        1: '文档与媒体',
-        7: '整理与批处理',
-        15: '记录与流程',
-        19: '系统',
-        22: '智能助手',
-    }
+    _HEADERS = section_headers()
     _BAND = 24
 
     def __init__(self, parent=None):
@@ -277,12 +270,7 @@ class MainWindow(QMainWindow):
         dock_grid = QGridLayout()
         dock_grid.setContentsMargins(2, 0, 2, 0)
         dock_grid.setSpacing(6)
-        self._pinned_defs = (
-            (22, 'AI 工作台', 'ai'),
-            (18, '统一替换', 'unified'),
-            (10, '格式转换', 'convert'),
-            (17, '流水线', 'pipeline'),
-        )
+        self._pinned_defs = pinned_definitions()
         self._pinned_btns: dict[int, QPushButton] = {}
         for i, (p_idx, p_label, p_icon) in enumerate(self._pinned_defs):
             pb = QPushButton(p_label)
@@ -313,35 +301,12 @@ class MainWindow(QMainWindow):
         body.addWidget(self.stack, 1)
         v.addLayout(body, 1)
 
-        # 构建页面
-        from app.pages.ai_page import AiWorkbenchPage
-        from app.pages.unified_page import UnifiedPage
-        from app.pages.convert_page import ConvertPage
-        from app.pages.feature_pages import (ExcelPage, FilesPage, ImagePage,
-                                             PdfPage, PptPage, RenamePage,
-                                             TemplatePage, TextPage, WordPage)
-        from app.pages.print_page import PrintPage
-        from app.pages.special_pages import (AboutPage, HelpPage, HomePage,
-                                             MergePage, OfficeTemplatesPage,
-                                             PipelinePage, RecordsPage,
-                                             SettingsPage, ToolsPage,
-                                             TrashPage)
-        cls_map = {
-            '首页': None,
-            'Word 工具': WordPage, 'Excel 工具': ExcelPage, 'PPT 工具': PptPage,
-            'PDF 工具': PdfPage, '文本工具': TextPage, '图片工具': ImagePage,
-            '重命名工具': RenamePage, '文件整理工具': FilesPage,
-            '批量打印': PrintPage, '格式转换': ConvertPage,
-            '模板批量生成': TemplatePage, '办公模板库': OfficeTemplatesPage,
-            '合并与拆分': MergePage, '辅助工具': ToolsPage,
-            '任务台账': RecordsPage, '回收站': TrashPage,
-            '任务流水线': PipelinePage, '统一替换': UnifiedPage, '帮助中心': HelpPage,
-            '全局设置': SettingsPage, '关于': AboutPage,
-            'AI 智能工作台': AiWorkbenchPage,
-        }
-        self._page_defs = [(title, cls_map.get(title)) for title, _ in
-                           self._default_page_titles()]
-        for name, cls in self._page_defs:
+        # 构建页面（由 app/page_registry.py 声明式驱动，保持既有 23 页顺序）
+        from app.pages.special_pages import HomePage
+        self._page_defs = []
+        for spec in PAGE_SPECS:
+            cls = spec.loader() if spec.loader is not None else None
+            self._page_defs.append((spec.title, cls))
             if cls is None:
                 continue
             page = cls(self)
@@ -454,15 +419,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------- 页面定义
     @staticmethod
     def _default_page_titles():
-        return (('首页', None), ('Word 工具', None), ('Excel 工具', None),
-                ('PPT 工具', None), ('PDF 工具', None), ('文本工具', None),
-                ('图片工具', None), ('重命名工具', None),
-                ('文件整理工具', None), ('批量打印', None), ('格式转换', None),
-                ('模板批量生成', None),
-                ('办公模板库', None), ('合并与拆分', None),
-                ('辅助工具', None), ('任务台账', None), ('回收站', None),
-                ('任务流水线', None), ('统一替换', None), ('帮助中心', None),
-                ('全局设置', None), ('关于', None), ('AI 智能工作台', None))
+        return page_titles()
 
     # ------------------------------------------------------------- 主题
     def apply_theme(self, mode: str, accent: str, scale: float):

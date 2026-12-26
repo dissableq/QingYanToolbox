@@ -573,6 +573,49 @@ class ParamStore:
             }
             self._save_all(data)
 
+    def load_update_mirrors(self) -> list[dict]:
+        raw = self._load_all().get('update_mirrors')
+        if not isinstance(raw, list):
+            return []
+        return self._normalize_update_mirrors(raw)
+
+    def save_update_mirrors(self, mirrors: list) -> None:
+        normalized = self._normalize_update_mirrors(mirrors)
+        with _STORE_LOCK:
+            data = self._load_all(strict=True)
+            data['update_mirrors'] = normalized
+            self._save_all(data)
+
+    @staticmethod
+    def _normalize_update_mirrors(mirrors: list) -> list[dict]:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for item in mirrors or ():
+            if isinstance(item, dict):
+                name = str(item.get('name') or '').strip()
+                prefix = str(item.get('prefix') or '').strip()
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                name = str(item[0] or '').strip()
+                prefix = str(item[1] or '').strip()
+            elif isinstance(item, str):
+                prefix = item.strip()
+                name = ''
+            else:
+                continue
+            low = prefix.lower()
+            if not (low.startswith('http://') or low.startswith('https://')):
+                continue
+            norm = prefix if prefix.endswith('/') else prefix + '/'
+            key = norm.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if not name:
+                import urllib.parse
+                name = urllib.parse.urlparse(norm).netloc or norm
+            out.append({'name': name, 'prefix': norm})
+        return out
+
     # ------------------------------------------------------- v5.4: workers
     @staticmethod
     def default_max_workers() -> int:

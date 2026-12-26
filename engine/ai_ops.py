@@ -16,6 +16,7 @@ from engine.extra_ops import _style_header_row
 from engine.office_ops import _open_docx_compat, _uniq_path
 from engine.ops import read_text_auto
 from engine.safety import atomic_save, validate_filename
+from engine.version import APP_VERSION
 from engine.web_ai_bridge import (
     WEB_AI_CHANNELS,
     WEB_BRIDGE_PREFIX,
@@ -41,7 +42,7 @@ AI_PRESETS = (
 )
 
 IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
-_USER_AGENT = 'QingYanToolbox/5.13 (OpenAI-Compatible Client)'
+_USER_AGENT = f'QingYanToolbox/{APP_VERSION} (OpenAI-Compatible Client)'
 _FIXED_TEMP_MODEL_RE = re.compile(r'^(?:o1|o3|o4)(?:$|-)', re.I)
 
 

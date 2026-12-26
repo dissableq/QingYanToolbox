@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = '青雁批量工具箱'
-VERSION_FILES = {'app/main.py': 'APP_VERSION', 'installer_entry.py': 'VERSION',
+VERSION_FILES = {'engine/version.py': 'APP_VERSION', 'installer_entry.py': 'VERSION',
                  'make_installer.py': 'VERSION'}
 
 
@@ -43,6 +43,10 @@ def version(tag=None):
     for key in ('FileVersion', 'ProductVersion'):
         if f"StringStruct('{key}', '{value}.0')" not in info:
             raise ValueError(f'version_info.py {key} disagrees with {value}')
+    pyproject = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    pmatch = re.findall(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', pyproject, re.M)
+    if len(pmatch) != 1 or pmatch[0] != value:
+        raise ValueError(f'pyproject.toml version disagrees with {value}: {pmatch}')
     if tag and tag != f'v{value}':
         raise ValueError(f'Tag {tag} disagrees with product version v{value}')
     return value
@@ -68,6 +72,9 @@ def bump(new):
     updates[path] = text
     readme = ROOT / 'README.md'
     updates[readme] = readme.read_text(encoding='utf-8').replace(f'**v{old}**', f'**v{new}**')
+    pyproject_path = ROOT / 'pyproject.toml'
+    updates[pyproject_path] = pyproject_path.read_text(encoding='utf-8').replace(
+        f'version = "{old}"', f'version = "{new}"', 1)
     for path, text in updates.items():
         path.write_text(text, encoding='utf-8', newline='\n')
     print(f'Updated v{old} -> v{version()}; update CHANGELOG and release notes next')
