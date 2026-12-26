@@ -30,7 +30,12 @@ class RenamePage(FunctionPage):
     ALWAYS_VISIBLE = ()
     # 重命名页早期没设必填: 查找留空时 base.replace('', 'X') 会把单字符
     # 逐个插进文件名 (report.txt → XrXeXpXoXrXtX.txt), 其他页都有拦截。
-    REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),)}
+    REQUIRED_FIELDS = {
+        '查找替换': (('find', '查找内容'),),
+        '扩展名替换': (('new_ext', '新扩展名'),),
+        'Excel 对照表改名(文件)': (('excel_edit', 'Excel 对照'),),
+        'Excel 对照表改名(文件夹)': (('excel_edit', 'Excel 对照'),),
+    }
     OP_FIELDS = {
         '序号编排': ('seq_start', 'seq_pad', 'prefix'),
         '查找替换': ('find', 'replace'),

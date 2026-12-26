@@ -50,7 +50,10 @@ class ExcelPage(FunctionPage):
            '转 HTML', '清空元数据', '修改元数据', '压缩重存',
            '提取图片', '敏感信息一键脱敏', '表格一键美化')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
-                       '添加水印': (('wm', '水印文字'),)}
+                       '添加水印': (('wm', '水印文字'),),
+                       'Sheet 改名': (('find', '查找内容'),),
+                       '删除指定 Sheet': (('sheet_names', '指定 Sheet'),),
+                       '插入 Sheet': (('sheet_new_name', '新名称'),)}
     OP_FIELDS = {
         '查找替换': ('find', 'replace', 'regex_cb'),
         '添加水印': ('wm',),
@@ -59,7 +62,7 @@ class ExcelPage(FunctionPage):
         '删除指定 Sheet': ('sheet_names',),
         '插入 Sheet': ('sheet_pos', 'sheet_new_name'),
         '按行数拆分': ('rows_per',),
-        '修改元数据': ('meta_author',),
+        '修改元数据': ('meta_author', 'meta_title'),
     }
 
     def build_options(self, form):
@@ -85,8 +88,7 @@ class ExcelPage(FunctionPage):
         rp.setValue(1000)
         self._field(form, 'rows_per', '每份行数(拆分)', rp)
         self._field(form, 'meta_author', '作者', QLineEdit())
-        self._field(form, 'reorder_mode', '重排方式',
-                    _combo(('页面倒序', '仅保留奇数页', '仅保留偶数页')))
+        self._field(form, 'meta_title', '标题', QLineEdit())
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -137,10 +139,9 @@ class ExcelPage(FunctionPage):
         elif op == '修改元数据':
             o['meta_mode'] = '修改'
             o['meta_author'] = self._widgets['meta_author'].text()
+            o['meta_title'] = self._widgets['meta_title'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
-        elif op == '页面倒序 / 奇偶页提取':
-            o['reorder_mode'] = self._widgets['reorder_mode'].currentText()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o

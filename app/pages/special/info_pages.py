@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QMessageBox, QPushButton,
                                QScrollArea, QTableWidget, QTableWidgetItem,
@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QFrame,
 from app import icons
 from app.design import PageHeader
 from app.layouts import WrapRow
+from app.pages.base import make_combo
 from app.pages.special.helpers import page_index
+from app.ui_utils import open_local_path
 
 
 class HelpPage(QWidget):
@@ -169,7 +171,8 @@ class HelpPage(QWidget):
         self._help_open_btn = QPushButton('打开数据目录')
         self._help_open_btn.setIcon(icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
         self._help_open_btn.setCursor(Qt.PointingHandCursor)
-        self._help_open_btn.clicked.connect(lambda: os.startfile(self.main.APP_DATA_DIR))
+        self._help_open_btn.clicked.connect(
+            lambda: open_local_path(self.main.APP_DATA_DIR, parent=self, app_name=self.main.APP_NAME, ensure_dir=True))
         dcl.addWidget(self._help_open_btn, 0, Qt.AlignLeft)
         dv.addWidget(dcard)
         dv.addStretch(1)
@@ -319,8 +322,7 @@ class OfficeTemplatesPage(QWidget):
         cv.setSpacing(10)
         form = QFormLayout()
         form.setSpacing(10)
-        self.tpl_combo = QComboBox()
-        self.tpl_combo.addItems(list_office_templates())
+        self.tpl_combo = make_combo(list_office_templates())
         form.addRow('选择模板', self.tpl_combo)
         self.out_edit = QLineEdit()
         self.out_edit.setPlaceholderText(

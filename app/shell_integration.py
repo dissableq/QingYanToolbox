@@ -40,15 +40,32 @@ def _get_winreg(_reg=None):
     return winreg
 
 
+def _extract_command_executable(cmd: str) -> str:
+    s = str(cmd or '').strip()
+    if not s:
+        return ''
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        if end > 1:
+            return s[1:end]
+    return s.split(None, 1)[0]
+
+
 def is_context_menu_enabled(_reg=None) -> bool:
-    """Return True when the HKCU Explorer menu entries are registered."""
+    """Return True when the HKCU Explorer menu entries are registered (and target exists on Windows)."""
     reg = _get_winreg(_reg)
     if reg is None:
         return False
     try:
         with reg.OpenKey(reg.HKEY_CURRENT_USER, FILE_KEY + r'\command') as key:
             val, _ = reg.QueryValueEx(key, '')
-            return bool(str(val or '').strip())
+            cmd = str(val or '').strip()
+            if not cmd:
+                return False
+            if _reg is None:
+                exe = _extract_command_executable(cmd)
+                return bool(exe and os.path.isfile(exe))
+            return True
     except OSError:
         return False
 

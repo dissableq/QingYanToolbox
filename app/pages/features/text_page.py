@@ -50,7 +50,8 @@ class TextPage(FunctionPage):
            '中文标点统一', '敏感信息一键脱敏', '批量提取联系信息→Excel',
            '文本行排序/筛选/加前后缀')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
-                       'Excel 规则批量替换': (('rules_edit', '规则 Excel'),)}
+                       'Excel 规则批量替换': (('rules_edit', '规则 Excel'),),
+                       '指定位置插入行': (('insert_text', '插入内容'),)}
     OP_FIELDS = {
         '查找替换': ('find', 'replace', 'regex_cb'),
         'Excel 规则批量替换': ('rules_edit',),

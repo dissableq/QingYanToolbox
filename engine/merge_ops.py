@@ -27,8 +27,8 @@ def merge_files(_path, options):
         pptx_merge_files(files, out)
     elif kind == 'PDF 合并':
         if options.get('pdf_bookmarks'):
-            from engine.archive_ops import pdf_merge_with_bookmarks
-            pdf_merge_with_bookmarks(files, out)
+            from engine.pdf_studio_ops import pdf_merge_with_bookmarks
+            return pdf_merge_with_bookmarks(files, out, add_bookmarks=True)
         else:
             from engine.office_ops import pdf_merge_files
             pdf_merge_files(files, out)

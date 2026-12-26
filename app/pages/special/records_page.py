@@ -35,7 +35,7 @@ class RecordsPage(QWidget):
         )
         v.addWidget(self._page_header)
 
-        self.stats_row = QHBoxLayout()
+        self.stats_row = WrapRow()
         self.stats_row.setSpacing(10)
         self._stat_cards = {}
         self._stat_frames = []
@@ -223,16 +223,20 @@ class RecordsPage(QWidget):
             'CSV (*.csv)')
         if not out:
             return
-        with open(out, 'w', encoding='utf-8-sig', newline='') as fh:
-            w = _csv.writer(fh)
-            w.writerow(('台账', str(r.get('task_id', ''))))
-            w.writerow(('时间', str(r.get('time', ''))))
-            w.writerow(('功能', str(r.get('title', ''))))
-            w.writerow(())
-            w.writerow(('文件', '状态', '说明', '输出'))
-            for fr in _rec_files(r):
-                w.writerow((fr.get('path', ''), fr.get('status', ''),
-                            fr.get('detail', ''), fr.get('output', '')))
+        try:
+            with open(out, 'w', encoding='utf-8-sig', newline='') as fh:
+                w = _csv.writer(fh)
+                w.writerow(('台账', str(r.get('task_id', ''))))
+                w.writerow(('时间', str(r.get('time', ''))))
+                w.writerow(('功能', str(r.get('title', ''))))
+                w.writerow(())
+                w.writerow(('文件', '状态', '说明', '输出'))
+                for fr in _rec_files(r):
+                    w.writerow((fr.get('path', ''), fr.get('status', ''),
+                                fr.get('detail', ''), fr.get('output', '')))
+        except OSError as exc:
+            QMessageBox.warning(self, self.main.APP_NAME, f'导出 CSV 失败：{exc}')
+            return
         self.main.show_status('已导出: ' + out)
 
     def export_all_excel(self):
@@ -297,7 +301,11 @@ class RecordsPage(QWidget):
         for col, wd in (('A', 30), ('B', 22), ('C', 46), ('D', 8), ('E', 28),
                         ('F', 40)):
             ws2.column_dimensions[col].width = wd
-        wb.save(out)
+        try:
+            wb.save(out)
+        except OSError as exc:
+            QMessageBox.warning(self, self.main.APP_NAME, f'导出 Excel 失败：{exc}')
+            return
         self.main.show_status('已导出全部台账 Excel: ' + out)
 
     def _sync_record_undo(self, task_id: str, remaining: list,
@@ -361,7 +369,8 @@ class RecordsPage(QWidget):
         self.main.show_status(msg)
         if hasattr(self.main, 'show_toast'):
             self.main.show_toast(msg, tone='ok' if not fails else 'warn')
-        QMessageBox.information(self, self.main.APP_NAME, msg)
+        if fails:
+            QMessageBox.warning(self, self.main.APP_NAME, msg)
         self.refresh()
 
     def undo_last(self):
@@ -402,5 +411,6 @@ class RecordsPage(QWidget):
         self.main.show_status(msg)
         if hasattr(self.main, 'show_toast'):
             self.main.show_toast(msg, tone='ok' if not fails else 'warn')
-        QMessageBox.information(self, self.main.APP_NAME, msg)
+        if fails:
+            QMessageBox.warning(self, self.main.APP_NAME, msg)
         self.refresh()

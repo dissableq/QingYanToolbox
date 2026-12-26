@@ -16,7 +16,7 @@ import os
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox,
-                               QComboBox, QDialog, QDoubleSpinBox,
+                               QColorDialog, QComboBox, QDialog, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu,
@@ -27,10 +27,11 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox,
 
 from engine.core import BatchWorker, FileResult, TaskSpec
 from engine.store import ParamStore
-from app import icons, motion
+from app import icons, motion, search_utils
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
 from app.preview_drawer import FilePreviewDrawer
+from app.ui_utils import open_local_path
 
 
 class _WheelPassComboBox(QComboBox):
@@ -104,6 +105,10 @@ class FunctionPage(QWidget):
         self._last_task_id = ''
         self._widgets: dict = {}
         self._field_rows: dict = {}
+        self._field_defaults: dict = {}
+        self._in_restore_state: bool = False
+        self._restoring_auto: bool = False
+        self._invalid_date_msg: str = ''
         self._noparam_hint = None
         self._extra: dict = {}      # 页面级缓存(规则表/计划等)
         self._summary_counts = {'ok': 0, 'fail': 0, 'skipped': 0}
@@ -603,7 +608,8 @@ class FunctionPage(QWidget):
             except OSError:
                 pass
         self.count_label.setText(
-            f'已选 {n} 个文件' + (f' · 共 {total / 1048576:.1f} MB' if total else ''))
+            f'已选 {n} 个文件' + (f' · 共 {total / 1048576:.1f} MB' if total else '')
+            + (f' · {self._invalid_date_msg}' if getattr(self, '_invalid_date_msg', '') else ''))
         # v3: 首次选到文件时自动展开文件清单, 让新手直观看到将处理什么
         if n > 0 and not self.expand_btn.isChecked() \
                 and not getattr(self, '_auto_expanded', False):
@@ -648,18 +654,26 @@ class FunctionPage(QWidget):
         from datetime import datetime, timedelta
         min_kb = 0
         d_from = d_to = None
+        invalid_dates = []
         if hasattr(self, 'filter_min_kb'):
             min_kb = self.filter_min_kb.value()
             s1 = self.filter_date_from.text().strip()
             s2 = self.filter_date_to.text().strip()
-            try:
-                if s1:
+            if s1:
+                try:
                     d_from = datetime.strptime(s1, '%Y-%m-%d').timestamp()
-                if s2:
+                except ValueError:
+                    invalid_dates.append('起始日期')
+            if s2:
+                try:
                     d_to = (datetime.strptime(s2, '%Y-%m-%d')
                             + timedelta(days=1)).timestamp()
-            except ValueError:
-                pass
+                except ValueError:
+                    invalid_dates.append('结束日期')
+        self._invalid_date_msg = (
+            f'日期格式错误（需 YYYY-MM-DD）：{"/".join(invalid_dates)}'
+            if invalid_dates else ''
+        )
         out = []
         seen = set()
         selection, excluded = getattr(self, '_excluded_selection', ('', set()))
@@ -718,6 +732,175 @@ class FunctionPage(QWidget):
         form.addRow(label, row_w)
         return od
 
+    def _file_field(self, form, attr, label, placeholder='', btn_text='浏览…',
+                    filt='', slot=None):
+        """注册同行文件选择框(输入框 + 浏览按钮), 避免按钮独占整行。"""
+        edit = QLineEdit()
+        edit.setPlaceholderText(placeholder)
+        edit.setClearButtonEnabled(True)
+        edit.setObjectName(self.kind + '_' + attr)
+        edit.setAccessibleName(label or attr)
+        btn = QPushButton(btn_text)
+        btn.setCursor(Qt.PointingHandCursor)
+        if slot is not None:
+            btn.clicked.connect(slot)
+        else:
+            def _pick(_checked=False, e=edit, flt=filt, ttl=label or '选择文件'):
+                p, _ = QFileDialog.getOpenFileName(self, f'选择{ttl}', '', flt)
+                if p:
+                    e.setText(p)
+            btn.clicked.connect(_pick)
+        row_w = QWidget()
+        hl = QHBoxLayout(row_w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        hl.addWidget(edit, 1)
+        hl.addWidget(btn)
+        self._widgets[attr] = edit
+        self._field_rows[attr] = row_w
+        form.addRow(label, row_w)
+        return edit
+
+    def _color_field(self, form, attr, label, default='', placeholder='#RRGGBB'):
+        """注册同行颜色输入框(色块取色按钮 + Hex 输入框)。"""
+        edit = QLineEdit()
+        edit.setPlaceholderText(placeholder)
+        if default:
+            edit.setText(default)
+        edit.setObjectName(self.kind + '_' + attr)
+        edit.setAccessibleName(label or attr)
+        btn = QPushButton('取色')
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedWidth(56)
+
+        def _sync_btn(txt=None):
+            val = (edit.text() if txt is None else txt).strip()
+            c = QColor(val) if val else QColor()
+            if c.isValid():
+                lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+                fg = '#141C1B' if lum > 150 else '#FFFFFF'
+                btn.setStyleSheet(
+                    f'background:{c.name()};color:{fg};border-radius:8px;padding:4px 6px;')
+            else:
+                btn.setStyleSheet('')
+
+        def _pick_color():
+            initial = QColor(edit.text().strip()) if edit.text().strip() else QColor('#FFFFFF')
+            chosen = QColorDialog.getColor(initial if initial.isValid() else QColor('#FFFFFF'), self, f'选择{label or "颜色"}')
+            if chosen.isValid():
+                edit.setText(chosen.name().upper())
+
+        btn.clicked.connect(_pick_color)
+        edit.textChanged.connect(_sync_btn)
+        _sync_btn()
+        row_w = QWidget()
+        hl = QHBoxLayout(row_w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        hl.addWidget(edit, 1)
+        hl.addWidget(btn)
+        self._widgets[attr] = edit
+        self._field_rows[attr] = row_w
+        form.addRow(label, row_w)
+        return edit
+
+    def _install_op_search_bar(self, combo: QComboBox):
+        """为操作数 >= 12 的功能页增加可搜索/拼音过滤按钮，不改变底层 QComboBox API。"""
+        if combo is None or combo.count() < 12 or hasattr(self, '_op_search_btn'):
+            return
+        try:
+            row_idx, role = self.form.getWidgetPosition(combo)
+        except Exception:
+            return
+        if row_idx < 0 or role != QFormLayout.FieldRole:
+            return
+        lbl_item = self.form.itemAt(row_idx, QFormLayout.LabelRole)
+        lbl_txt = lbl_item.widget().text() if (lbl_item and isinstance(lbl_item.widget(), QLabel)) else '操作'
+        # Wrap existing combo beside a compact filter trigger button
+        holder = QWidget(self._form_box)
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        self.form.takeAt(self.form.indexOf(combo))
+        hl.addWidget(combo, 1)
+        sbtn = QPushButton('筛选…', holder)
+        sbtn.setObjectName(self.kind + '_opSearchBtn')
+        sbtn.setProperty('chip', True)
+        sbtn.setCursor(Qt.PointingHandCursor)
+        sbtn.setToolTip('按关键词、拼音首字母或同义词快速筛选操作')
+        sbtn.setIcon(icons.get_icon('search', 13, self.main.theme.ACCENT_BRIGHT))
+        sbtn.clicked.connect(self._open_op_search_dialog)
+        hl.addWidget(sbtn)
+        self._op_search_btn = sbtn
+        self._field_rows[self._op_key() or 'op'] = holder
+        self.form.setWidget(row_idx, QFormLayout.FieldRole, holder)
+        if lbl_item is not None and lbl_item.widget() is not None:
+            lbl_item.widget().setText(lbl_txt)
+
+    def _open_op_search_dialog(self):
+        combo = self._op_widget()
+        if combo is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'{self.title} — 快速筛选操作')
+        dlg.resize(480, 400)
+        dv = QVBoxLayout(dlg)
+        dv.setContentsMargins(14, 14, 14, 14)
+        dv.setSpacing(8)
+        inp = QLineEdit(dlg)
+        inp.setClearButtonEnabled(True)
+        inp.setPlaceholderText('输入中文、拼音首字母或同义词（回车切换）…')
+        dv.addWidget(inp)
+        lst = QListWidget(dlg)
+        dv.addWidget(lst, 1)
+        hints = getattr(self, 'OP_HINTS', {}) or {}
+        cats = getattr(self, 'OP_CATEGORIES', {}) or {}
+        ops_all = [(i, combo.itemText(i)) for i in range(combo.count())]
+
+        def _refill(query: str = ''):
+            lst.clear()
+            scored = []
+            for idx, name in ops_all:
+                cat = cats.get(name, '')
+                sc = search_utils.score_match(query, name, cat, hints.get(name, '')) if query.strip() else 1
+                if sc > 0:
+                    scored.append((sc, -idx, idx, name, cat))
+            if query.strip():
+                scored.sort(reverse=True)
+            for _sc, _neg, idx, name, cat in scored:
+                txt = f'[{cat}] {name}' if cat else name
+                it = QListWidgetItem(txt)
+                it.setData(Qt.UserRole, idx)
+                tip = hints.get(name, '')
+                if tip:
+                    it.setToolTip(tip)
+                lst.addItem(it)
+            if lst.count() > 0:
+                lst.setCurrentRow(0)
+            else:
+                empty = QListWidgetItem('未找到匹配的操作')
+                empty.setFlags(Qt.NoItemFlags)
+                lst.addItem(empty)
+
+        def _pick(it=None):
+            cur = it or lst.currentItem()
+            if cur is None:
+                return
+            idx = cur.data(Qt.UserRole)
+            if isinstance(idx, int) and 0 <= idx < combo.count():
+                combo.setCurrentIndex(idx)
+                dlg.accept()
+
+        inp.textChanged.connect(_refill)
+        inp.returnPressed.connect(lambda: _pick())
+        lst.itemActivated.connect(_pick)
+        _refill('')
+        inp.setFocus()
+        dlg.exec()
+
+    def _snapshot_field_defaults(self):
+        self._field_defaults = self.capture_state(include_files=False)
+
     def _op_widget(self):
         """操作/模式下拉(兼容 op 与 mode 两种命名)。"""
         w = self._widgets.get('op')
@@ -745,10 +928,37 @@ class FunctionPage(QWidget):
     def _setup_op_fields(self):
         combo = self._op_widget()
         if combo is not None and isinstance(combo, QComboBox):
-            combo.currentIndexChanged.connect(lambda _=None: self.apply_op_fields())
+            self._install_op_search_bar(combo)
+            combo.currentIndexChanged.connect(lambda _=None: self._on_op_switched())
         self._make_op_hint()
+        self._snapshot_field_defaults()
         self.apply_op_fields()
         self._wire_run_hint()
+
+    def _on_op_switched(self):
+        self.apply_op_fields()
+        if getattr(self, '_in_restore_state', False) or getattr(self, '_restoring_auto', False):
+            return
+        if not getattr(self, '_restored_once', False):
+            return
+        combo = self._op_widget()
+        if combo is None:
+            return
+        op = combo.currentText()
+        try:
+            saved = ParamStore().load_auto(self.kind, op)
+            if saved:
+                saved = dict(saved)
+                saved.pop('file_edit', None)
+                saved.pop(self._op_key() or 'op', None)
+                saved.pop('op_name', None)
+                self._restoring_auto = True
+                try:
+                    self.restore_state(saved)
+                finally:
+                    self._restoring_auto = False
+        except Exception:
+            pass
 
     def _make_op_hint(self):
         """v3: 操作白话说明 — 在操作下拉下方显示一句人话解释。"""
@@ -927,43 +1137,48 @@ class FunctionPage(QWidget):
         return state
 
     def restore_state(self, state: dict):
-        for attr, w in self._widgets.items():
-            if attr not in state:
-                continue
-            v = state[attr]
-            try:
-                if isinstance(w, QLineEdit) and isinstance(v, str):
-                    w.setText(v)
-                elif isinstance(w, QPlainTextEdit) and isinstance(v, str):
-                    w.setPlainText(v)
-                elif isinstance(w, QComboBox) and isinstance(v, str):
-                    pos = w.findText(v)
-                    if pos >= 0:
-                        w.setCurrentIndex(pos)
-                elif isinstance(w, QCheckBox):
-                    w.setChecked(bool(v))
-                elif isinstance(w, QSpinBox):
-                    w.setValue(int(v))
-                elif isinstance(w, QDoubleSpinBox):
-                    w.setValue(float(v))
-            except Exception:
-                continue
-        # 文件路径: 空值表示"保持现状"(自动记忆场景), 非空才覆盖
-        fe = getattr(self, 'file_edit', None)
-        v = state.get('file_edit')
-        if fe is not None and isinstance(v, str) and v:
-            fe.setText(v)
-        # 操作/模式下拉兜底: state['op'] 可能是机内名(如 'del_blank'),
-        # 下拉框是显示名 — findText 失败时用 op_name 反查(v3 修复)
-        op_w = self._op_widget()
-        if op_w is not None:
-            vo = state.get('op')
-            if isinstance(vo, str) and vo and op_w.findText(vo) < 0:
-                disp = state.get('op_name')
-                if isinstance(disp, str) and disp:
-                    pos = op_w.findText(disp)
-                    if pos >= 0:
-                        op_w.setCurrentIndex(pos)
+        prev_in = getattr(self, '_in_restore_state', False)
+        self._in_restore_state = True
+        try:
+            for attr, w in self._widgets.items():
+                if attr not in state:
+                    continue
+                v = state[attr]
+                try:
+                    if isinstance(w, QLineEdit) and isinstance(v, str):
+                        w.setText(v)
+                    elif isinstance(w, QPlainTextEdit) and isinstance(v, str):
+                        w.setPlainText(v)
+                    elif isinstance(w, QComboBox) and isinstance(v, str):
+                        pos = w.findText(v)
+                        if pos >= 0:
+                            w.setCurrentIndex(pos)
+                    elif isinstance(w, QCheckBox):
+                        w.setChecked(bool(v))
+                    elif isinstance(w, QSpinBox):
+                        w.setValue(int(v))
+                    elif isinstance(w, QDoubleSpinBox):
+                        w.setValue(float(v))
+                except Exception:
+                    continue
+            # 文件路径: 空值表示"保持现状"(自动记忆场景), 非空才覆盖
+            fe = getattr(self, 'file_edit', None)
+            v = state.get('file_edit')
+            if fe is not None and isinstance(v, str) and v:
+                fe.setText(v)
+            # 操作/模式下拉兜底: state['op'] 可能是机内名(如 'del_blank'),
+            # 下拉框是显示名 — findText 失败时用 op_name 反查(v3 修复)
+            op_w = self._op_widget()
+            if op_w is not None:
+                vo = state.get('op')
+                if isinstance(vo, str) and vo and op_w.findText(vo) < 0:
+                    disp = state.get('op_name')
+                    if isinstance(disp, str) and disp:
+                        pos = op_w.findText(disp)
+                        if pos >= 0:
+                            op_w.setCurrentIndex(pos)
+        finally:
+            self._in_restore_state = prev_in
         self.apply_op_fields()
 
     def _state_attrs(self):
@@ -1003,24 +1218,36 @@ class FunctionPage(QWidget):
 
     # -------------------------------------------------------- 方案菜单
     def _reset_params(self):
-        for attr, w in self._widgets.items():
-            try:
-                if isinstance(w, QLineEdit):
-                    w.setText('')
-                elif isinstance(w, QPlainTextEdit):
-                    w.setPlainText('')
-                elif isinstance(w, QCheckBox):
-                    w.setChecked(False)
-                elif isinstance(w, QComboBox):
-                    w.setCurrentIndex(0)
-                elif isinstance(w, QSpinBox):
-                    w.setValue(0)
-                elif isinstance(w, QDoubleSpinBox):
-                    w.setValue(0.0)
-            except Exception:
-                continue
+        defaults = getattr(self, '_field_defaults', {}) or {}
+        op_key = self._op_key()
+        prev_in = getattr(self, '_in_restore_state', False)
+        self._in_restore_state = True
+        try:
+            for attr, w in self._widgets.items():
+                if attr == op_key:
+                    continue
+                has_def = attr in defaults
+                dv = defaults.get(attr)
+                try:
+                    if isinstance(w, QLineEdit):
+                        w.setText(str(dv) if has_def and isinstance(dv, str) else '')
+                    elif isinstance(w, QPlainTextEdit):
+                        w.setPlainText(str(dv) if has_def and isinstance(dv, str) else '')
+                    elif isinstance(w, QCheckBox):
+                        w.setChecked(bool(dv) if has_def else False)
+                    elif isinstance(w, QComboBox):
+                        pos = w.findText(dv) if (has_def and isinstance(dv, str)) else 0
+                        w.setCurrentIndex(pos if pos >= 0 else 0)
+                    elif isinstance(w, QSpinBox):
+                        w.setValue(int(dv) if has_def else w.minimum() if w.minimum() > 0 else 0)
+                    elif isinstance(w, QDoubleSpinBox):
+                        w.setValue(float(dv) if has_def else w.minimum() if w.minimum() > 0 else 0.0)
+                except Exception:
+                    continue
+        finally:
+            self._in_restore_state = prev_in
         self.apply_op_fields()
-        self.main.show_status('参数已重置')
+        self.main.show_status('参数已重置为默认值')
         if hasattr(self.main, 'show_toast'):
             self.main.show_toast('已重置当前操作参数', tone='info')
 
@@ -1074,6 +1301,12 @@ class FunctionPage(QWidget):
             r = t.currentRow()
             if r >= 0:
                 name = t.item(r, 0).text()
+                ret = QMessageBox.question(
+                    dlg, self.main.APP_NAME,
+                    f'确定删除参数方案「{name}」吗？',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ret != QMessageBox.Yes:
+                    return
                 ParamStore().delete_preset(name)
                 t.removeRow(r)
 
@@ -1348,10 +1581,7 @@ class FunctionPage(QWidget):
                     if os.path.isdir(d) and d not in dirs:
                         dirs.append(d)
             for d in dirs[:2]:
-                try:
-                    os.startfile(d)
-                except Exception:
-                    pass
+                open_local_path(d, parent=self, app_name=self.main.APP_NAME, show_error=False)
         # v3: 完成后快捷条
         outs = []
         for r in results:
@@ -1413,6 +1643,8 @@ class FunctionPage(QWidget):
             self.banner_undo_btn.setIcon(icons.get_icon('undo', 14, th.INK))
         if hasattr(self, '_banner_close_btn'):
             self._banner_close_btn.setIcon(icons.get_icon('close', 14, th.MUTED))
+        if hasattr(self, '_op_search_btn'):
+            self._op_search_btn.setIcon(icons.get_icon('search', 13, th.ACCENT_BRIGHT))
         if hasattr(self, 'preview_drawer'):
             self.preview_drawer.refresh_theme_icons(th)
         if hasattr(self, '_splitter'):
@@ -1482,9 +1714,7 @@ class FunctionPage(QWidget):
     # ------------------------------------------------- 完成后快捷条动作
     def _banner_open(self):
         for d in self._banner_outputs[:1]:
-            try:
-                os.startfile(d)
-            except Exception:
+            if not open_local_path(d, parent=self, app_name=self.main.APP_NAME, show_error=False):
                 self.main.show_status('打开失败: ' + d)
 
     def _banner_undo(self):
@@ -1566,10 +1796,7 @@ class FunctionPage(QWidget):
         menu.exec(self.result_table.viewport().mapToGlobal(pos))
 
     def _open_path(self, path):
-        try:
-            os.startfile(path)
-        except Exception:
-            QMessageBox.warning(self, self.main.APP_NAME, '打开失败: ' + path)
+        open_local_path(path, parent=self, app_name=self.main.APP_NAME)
 
     def _set_result_filter(self, key: str):
         self._result_filter = key
@@ -1619,7 +1846,12 @@ class FunctionPage(QWidget):
             orientation = Qt.Vertical if self.width() < 880 else Qt.Horizontal
             if splitter.orientation() != orientation:
                 splitter.setOrientation(orientation)
-                splitter.setSizes([600, 350])
+                if orientation == Qt.Vertical:
+                    h = max(320, splitter.height() or self.height())
+                    splitter.setSizes([int(h * 0.58), int(h * 0.42)])
+                else:
+                    w = max(720, splitter.width() or self.width())
+                    splitter.setSizes([int(w * 0.55), int(w * 0.45)])
         self._update_result_empty()
 
     def dragEnterEvent(self, event):

@@ -84,10 +84,13 @@ class PdfPage(FunctionPage):
         '单页盖章 / 电子签名': (('seal_edit', '印章/签名图片'),),
         '全页链接': (('link_url', '链接网址'),),
         '删除指定页': (('pages_spec', '删除页码'),),
+        '在指定页前/后插入合并 PDF': (('insert_pdf_edit', '待插入 PDF'),),
+        '按自定义页码段拆分': (('split_ranges', '拆分页码段'),),
+        '添加水印': (('wm', '水印文字'),),
     }
     OP_FIELDS = {
         '双面扫描奇偶交叉合并': ('reverse_even',),
-        '在指定页前/后插入合并 PDF': ('insert_pdf_edit', 'insert_pdf_btn', 'insert_at', 'insert_position'),
+        '在指定页前/后插入合并 PDF': ('insert_pdf_edit', 'insert_at', 'insert_position'),
         '每N页拆分': ('chunk',),
         '按自定义页码段拆分': ('split_ranges',),
         '按目标大小(MB)拆分': ('max_mb',),
@@ -102,13 +105,13 @@ class PdfPage(FunctionPage):
         '添加页眉页脚': ('header', 'footer'),
         '添加动态页码': ('pn_template', 'pn_position', 'pn_start', 'pn_font_size', 'pn_skip_first'),
         '添加水印': ('wm', 'wm_opacity'),
-        '单页盖章 / 电子签名': ('seal_edit', 'seal_btn', 'stamp_pages', 'stamp_pages_spec',
+        '单页盖章 / 电子签名': ('seal_edit', 'stamp_pages', 'stamp_pages_spec',
                          'stamp_position', 'stamp_scale_pct', 'stamp_opacity'),
-        '添加骑缝章': ('seal_edit', 'seal_btn'),
+        '添加骑缝章': ('seal_edit',),
         '加密': ('pwd',),
         '解密': ('pwd',),
         '全页链接': ('link_url',),
-        '修改元数据': ('meta_author',),
+        '修改元数据': ('meta_author', 'meta_title'),
         '强力瘦身压缩(大图/扫描件)': ('compress_level',),
         '敏感信息永久涂黑脱敏': ('redact_preset', 'redact_keywords', 'redact_regex'),
         '防复制防编辑(转图片PDF)': ('flatten_dpi',),
@@ -191,13 +194,11 @@ class PdfPage(FunctionPage):
         ia.setValue(1)
         ia.setToolTip('空白页插入位置(第N页前) / 插入合并 PDF 时的基准页码')
         self._field(form, 'insert_at', '插入位置', ia)
-        ip = QLineEdit()
-        ip.setPlaceholderText('选择要插入合并的另一份 PDF 文件路径')
-        self._field(form, 'insert_pdf_edit', '待插入 PDF', ip)
-        ipb = QPushButton('选插入的 PDF…')
-        ipb.setCursor(Qt.PointingHandCursor)
-        ipb.clicked.connect(self.pick_insert_pdf)
-        self._field(form, 'insert_pdf_btn', '', ipb)
+        self._file_field(
+            form, 'insert_pdf_edit', '待插入 PDF',
+            placeholder='选择要插入合并的另一份 PDF 文件路径',
+            btn_text='选 PDF…', slot=self.pick_insert_pdf,
+        )
         self._field(form, 'insert_position', '插入方位',
                     _combo(('指定页之前', '指定页之后')))
         cm = QLineEdit()
@@ -239,15 +240,15 @@ class PdfPage(FunctionPage):
         wo.setRange(3, 100)
         wo.setValue(15)
         self._field(form, 'wm_opacity', '水印透明度%', wo)
-        se = QLineEdit()
-        se.setPlaceholderText('选择印章或签名 PNG/JPG 图片路径')
-        self._field(form, 'seal_edit', '印章/签名', se)
-        sb = QPushButton('选印章图片')
-        sb.clicked.connect(self.pick_seal)
-        self._field(form, 'seal_btn', '', sb)
+        self._file_field(
+            form, 'seal_edit', '印章/签名',
+            placeholder='选择印章或签名 PNG/JPG 图片路径',
+            btn_text='选图片…', slot=self.pick_seal,
+        )
 
-        self._field(form, 'stamp_pages', '盖章页范围',
-                    _combo(('全部页', '仅首页', '仅末页', '指定页码')))
+        stamp_pg = self._field(form, 'stamp_pages', '盖章页范围',
+                               _combo(('全部页', '仅首页', '仅末页', '指定页码')))
+        stamp_pg.currentIndexChanged.connect(lambda _=None: self._sync_dynamic_labels())
         sps = QLineEdit()
         sps.setPlaceholderText('选「指定页码」时填写，如 1, 3-5')
         self._field(form, 'stamp_pages_spec', '指定盖章页', sps)
@@ -273,6 +274,7 @@ class PdfPage(FunctionPage):
         pwd.setToolTip('口令(加密/解密)')
         self._field(form, 'pwd', '口令', pwd)
         self._field(form, 'meta_author', '作者', QLineEdit())
+        self._field(form, 'meta_title', '标题', QLineEdit())
 
         self._field(form, 'compress_level', '压缩档位', _combo((
             '均衡（推荐 · 144 DPI）',
@@ -304,24 +306,26 @@ class PdfPage(FunctionPage):
                         btn_text='输出到…', slot=self.pick_out)
         self.ext_edit.setText('.pdf')
 
+    def _sync_dynamic_labels(self):
+        op_w = self._widgets.get('op')
+        op = op_w.currentText() if op_w is not None else ''
+        ch_w = self._widgets.get('chunk')
+        if ch_w is not None:
+            lbl = self.form.labelForField(self._field_rows.get('chunk', ch_w))
+            if lbl is not None:
+                lbl.setText('总页数' if op == '生成空白 PDF' else '每份页数(拆分)')
+        if op == '单页盖章 / 电子签名':
+            sp_w = self._widgets.get('stamp_pages')
+            vis = bool(sp_w is not None and sp_w.currentText() == '指定页码')
+            self._set_row_visible('stamp_pages_spec', vis)
+
+    def apply_op_fields(self):
+        super().apply_op_fields()
+        self._sync_dynamic_labels()
+
     def _reset_params(self):
         super()._reset_params()
-        try:
-            self._widgets['reverse_even'].setChecked(True)
-            self._widgets['chunk'].setValue(1)
-            self._widgets['insert_at'].setValue(1)
-            self._widgets['insert_position'].setCurrentIndex(0)
-            self._widgets['max_mb'].setValue(10.0)
-            self._widgets['p_from'].setValue(1)
-            self._widgets['pn_template'].setText('第 {page} 页 / 共 {total} 页')
-            self._widgets['pn_start'].setValue(1)
-            self._widgets['pn_font_size'].setValue(10)
-            self._widgets['pn_skip_first'].setChecked(False)
-            self._widgets['wm_opacity'].setValue(15)
-            self._widgets['stamp_scale_pct'].setValue(18)
-            self._widgets['stamp_opacity'].setValue(85)
-        except Exception:
-            pass
+        self._sync_dynamic_labels()
 
     def pick_insert_pdf(self):
         f, _ = QFileDialog.getOpenFileName(self, '选择要插入合并的 PDF', '',
@@ -441,6 +445,7 @@ class PdfPage(FunctionPage):
         elif op == '修改元数据':
             o['meta_mode'] = '修改'
             o['meta_author'] = self._widgets['meta_author'].text()
+            o['meta_title'] = self._widgets['meta_title'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
         elif op == '强力瘦身压缩(大图/扫描件)':

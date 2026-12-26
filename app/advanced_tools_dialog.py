@@ -10,11 +10,11 @@ from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.pages.base import make_combo
+from app.ui_utils import open_local_path, retire_qthread
 from engine import (
     archive_ops,
     imposition_ops,
@@ -39,6 +41,7 @@ from engine import (
 )
 from engine.office_ops import _uniq_path
 from engine.safety import atomic_save
+from engine.store import ParamStore
 
 
 class _DropLineEdit(QLineEdit):
@@ -93,13 +96,19 @@ class _AdvTaskWorker(QThread):
     def __init__(self, work_fn: Callable[[], object], parent=None):
         super().__init__(parent)
         self._work_fn = work_fn
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
 
     def run(self):
         try:
             result = self._work_fn()
-            self.succeeded.emit(result)
+            if not self._cancelled:
+                self.succeeded.emit(result)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if not self._cancelled:
+                self.failed.emit(str(exc))
 
 
 def _pick_row(parent: QWidget, placeholder: str, mode: str = 'file', flt: str = '') -> tuple[QHBoxLayout, QLineEdit]:
@@ -133,12 +142,7 @@ def _open_directory(path: str) -> None:
     if not path:
         return
     target = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
-    if not os.path.isdir(target):
-        return
-    if sys.platform == 'win32':
-        os.startfile(target)
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+    open_local_path(target, show_error=False)
 
 
 class AdvancedToolsDialog(QDialog):
@@ -153,6 +157,7 @@ class AdvancedToolsDialog(QDialog):
         self.setMinimumSize(660, 460)
         self._watcher: Optional[watch_folder.WatchFolderService] = None
         self._worker: Optional[_AdvTaskWorker] = None
+        self._main = parent
         self._last_out_dir: str = ''
         self._action_btns: list[QPushButton] = []
         self._watch_file_detected.connect(self._on_watch_file_detected)
@@ -183,14 +188,57 @@ class AdvancedToolsDialog(QDialog):
         self.progress_bar.setMaximumWidth(140)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setVisible(False)
+        self.cancel_btn = QPushButton('取消')
+        self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self._cancel_task)
         self.open_out_btn = QPushButton('打开输出目录')
         self.open_out_btn.setCursor(Qt.PointingHandCursor)
         self.open_out_btn.setVisible(False)
         self.open_out_btn.clicked.connect(lambda: _open_directory(self._last_out_dir))
         footer.addWidget(self.status_lbl, 1)
         footer.addWidget(self.progress_bar)
+        footer.addWidget(self.cancel_btn)
         footer.addWidget(self.open_out_btn)
         root.addLayout(footer)
+        self._restore_saved_paths()
+
+    def _saved_path_edits(self) -> dict[str, QLineEdit]:
+        return {
+            'rec_out': self.rec_out,
+            'imp_out': self.imp_out,
+            'inv_out': self.inv_out,
+            'st_out': self.st_out,
+            'watch_dir': self.watch_dir,
+            'watch_exts': self.watch_exts,
+            'mm_out': self.mm_out,
+            'arc_out': self.arc_out,
+        }
+
+    def _restore_saved_paths(self):
+        try:
+            saved = (ParamStore().load_ui().get('advanced_tools_paths') or {})
+            for k, ed in self._saved_path_edits().items():
+                val = saved.get(k)
+                if isinstance(val, str) and val:
+                    ed.setText(val)
+        except Exception:
+            pass
+
+    def _save_paths(self):
+        try:
+            data = {k: ed.text().strip() for k, ed in self._saved_path_edits().items()}
+            ParamStore().save_ui({'advanced_tools_paths': data})
+        except Exception:
+            pass
+
+    def _cancel_task(self):
+        w = self._worker
+        if w is not None and w.isRunning():
+            w.cancel()
+            retire_qthread(w, timeout_ms=200, disconnect_signals=('succeeded', 'failed'))
+            self._worker = None
+            self._set_busy(False, '已请求取消当前扩展工具任务（后台线程正在安全收尾）')
 
     def _register_btn(self, btn: QPushButton) -> QPushButton:
         self._action_btns.append(btn)
@@ -198,6 +246,8 @@ class AdvancedToolsDialog(QDialog):
 
     def _set_busy(self, busy: bool, msg: str = '') -> None:
         self.progress_bar.setVisible(busy)
+        if hasattr(self, 'cancel_btn'):
+            self.cancel_btn.setVisible(busy)
         for btn in self._action_btns:
             btn.setEnabled(not busy)
         if msg:
@@ -235,6 +285,8 @@ class AdvancedToolsDialog(QDialog):
         worker.start()
 
     def _stop_watcher(self):
+        if self._main is not None and hasattr(self._main, 'stop_background_watch'):
+            self._main.stop_background_watch()
         if self._watcher is not None:
             self._watcher.stop()
             self._watcher = None
@@ -243,20 +295,27 @@ class AdvancedToolsDialog(QDialog):
         self.watch_log.appendPlainText(f'检测到新文件：{path}')
 
     def closeEvent(self, event):
+        self._save_paths()
         if self._worker is not None and self._worker.isRunning():
             if not self._worker.wait(200):
-                QMessageBox.information(self, '任务进行中', '后台处理尚未结束，请稍候片刻再关闭窗口。')
+                QMessageBox.information(self, '任务进行中', '后台处理尚未结束，请点击「取消」或稍候再关闭窗口。')
                 event.ignore()
                 return
-        self._stop_watcher()
+        # Note: background watcher owned by MainWindow intentionally keeps running after dialog closes.
+        if self._watcher is not None and (self._main is None or not hasattr(self._main, 'start_background_watch')):
+            self._watcher.stop()
+            self._watcher = None
         super().closeEvent(event)
 
     def done(self, result):
+        self._save_paths()
         if self._worker is not None and self._worker.isRunning():
             if not self._worker.wait(200):
-                QMessageBox.information(self, '任务进行中', '后台处理尚未结束，请稍候片刻再关闭窗口。')
+                QMessageBox.information(self, '任务进行中', '后台处理尚未结束，请点击「取消」或稍候再关闭窗口。')
                 return
-        self._stop_watcher()
+        if self._watcher is not None and (self._main is None or not hasattr(self._main, 'start_background_watch')):
+            self._watcher.stop()
+            self._watcher = None
         super().done(result)
 
     def _set_status(self, msg: str):
@@ -266,35 +325,41 @@ class AdvancedToolsDialog(QDialog):
     def _build_reconcile_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        form = QFormLayout()
+        lay.setSpacing(10)
+
+        gb_rec = QGroupBox('两表差异对账')
+        f_rec = QFormLayout(gb_rec)
         r_l, self.rec_left = _pick_row(w, '选择或拖入左表（基准 Excel .xlsx）', 'file', 'Excel (*.xlsx *.xlsm)')
         r_r, self.rec_right = _pick_row(w, '选择或拖入右表（核对 Excel .xlsx）', 'file', 'Excel (*.xlsx *.xlsm)')
         self.rec_key = QLineEdit()
         self.rec_key.setPlaceholderText('例如：订单号 / 工号 / 身份证号')
-        r_out, self.rec_out = _pick_row(w, '选择或拖入输出目录', 'dir')
-        r_merge, self.merge_files = _pick_row(w, '多表智能合并：选择或拖入多个 .xlsx 文件', 'files', 'Excel (*.xlsx *.xlsm)')
-        self.merge_src_cb = QCheckBox('合并时追加「来源文件」列')
-        self.merge_src_cb.setChecked(True)
-        form.addRow('对账左表：', r_l)
-        form.addRow('对账右表：', r_r)
-        form.addRow('主键列名：', self.rec_key)
-        form.addRow('合并文件：', r_merge)
-        form.addRow('', self.merge_src_cb)
-        form.addRow('输出目录：', r_out)
-        lay.addLayout(form)
-
-        btns = QHBoxLayout()
+        f_rec.addRow('对账左表：', r_l)
+        f_rec.addRow('对账右表：', r_r)
+        f_rec.addRow('主键列名：', self.rec_key)
         b_rec = self._register_btn(QPushButton('执行两表差异对账'))
         b_rec.setProperty('accent', True)
         b_rec.setCursor(Qt.PointingHandCursor)
         b_rec.clicked.connect(self._run_reconcile)
+        f_rec.addRow('', b_rec)
+        lay.addWidget(gb_rec)
+
+        gb_mrg = QGroupBox('多表智能合并')
+        f_mrg = QFormLayout(gb_mrg)
+        r_merge, self.merge_files = _pick_row(w, '选择或拖入多个 .xlsx 文件', 'files', 'Excel (*.xlsx *.xlsm)')
+        self.merge_src_cb = QCheckBox('合并时追加「来源文件」列')
+        self.merge_src_cb.setChecked(True)
+        f_mrg.addRow('合并文件：', r_merge)
+        f_mrg.addRow('', self.merge_src_cb)
         b_mrg = self._register_btn(QPushButton('执行多表智能合并'))
         b_mrg.setCursor(Qt.PointingHandCursor)
         b_mrg.clicked.connect(self._run_smart_merge)
-        btns.addWidget(b_rec)
-        btns.addWidget(b_mrg)
-        btns.addStretch(1)
-        lay.addLayout(btns)
+        f_mrg.addRow('', b_mrg)
+        lay.addWidget(gb_mrg)
+
+        out_form = QFormLayout()
+        r_out, self.rec_out = _pick_row(w, '选择或拖入共用输出目录（留空=源文件旁）', 'dir')
+        out_form.addRow('输出目录：', r_out)
+        lay.addLayout(out_form)
         lay.addStretch(1)
         return w
 
@@ -507,8 +572,7 @@ class AdvancedToolsDialog(QDialog):
         form = QFormLayout()
         r_pdf, self.st_pdf = _pick_row(w, '选择或拖入待盖章 PDF', 'file', 'PDF (*.pdf)')
         r_img, self.st_img = _pick_row(w, '选择或拖入透明 PNG 印章或签名', 'file', 'Images (*.png)')
-        self.st_pages = QComboBox()
-        self.st_pages.addItems(['仅最后一页 (last)', '仅第一页 (first)', '全部页面 (all)'])
+        self.st_pages = make_combo(['仅最后一页 (last)', '仅第一页 (first)', '全部页面 (all)'])
         self.st_width = QDoubleSpinBox()
         self.st_width.setRange(10.0, 120.0)
         self.st_width.setValue(42.0)
@@ -608,27 +672,42 @@ class AdvancedToolsDialog(QDialog):
         form = QFormLayout()
         r_dir, self.watch_dir = _pick_row(w, '选择或拖入需要监控的收件目录', 'dir')
         self.watch_exts = QLineEdit('.pdf,.png,.jpg,.xlsx,.docx')
+        self.watch_pipe_combo = make_combo(())
+        self.watch_pipe_combo.addItem('（仅记录检测到新文件，不自动执行）', '')
+        try:
+            for pname in sorted(ParamStore().load_pipelines()):
+                self.watch_pipe_combo.addItem(pname, pname)
+        except Exception:
+            pass
         form.addRow('监控目录：', r_dir)
         form.addRow('过滤后缀：', self.watch_exts)
+        form.addRow('联动流水线：', self.watch_pipe_combo)
         lay.addLayout(form)
 
+        active = bool(self._main is not None and getattr(self._main, '_bg_watcher', None) is not None)
         btns = QHBoxLayout()
-        self.watch_start_btn = QPushButton('启动后台监控')
+        self.watch_start_btn = QPushButton('停止监控' if active else '启动后台监控')
         self.watch_start_btn.setProperty('accent', True)
         self.watch_start_btn.setCursor(Qt.PointingHandCursor)
         self.watch_start_btn.clicked.connect(self._toggle_watch)
+        note = QLabel('关闭此弹窗后监控仍会在主窗口底部状态栏继续运行')
+        note.setProperty('role', 'muted')
         btns.addWidget(self.watch_start_btn)
+        btns.addWidget(note)
         btns.addStretch(1)
         lay.addLayout(btns)
 
         self.watch_log = QPlainTextEdit()
         self.watch_log.setReadOnly(True)
         self.watch_log.setPlaceholderText('启动后，新放入目录且写入稳定的文件会记录在这里…')
+        if self._main is not None and getattr(self._main, '_bg_watch_log', None):
+            self.watch_log.setPlainText('\n'.join(self._main._bg_watch_log[-100:]))
         lay.addWidget(self.watch_log, 1)
         return w
 
     def _toggle_watch(self):
-        if self._watcher is not None:
+        running_bg = bool(self._main is not None and getattr(self._main, '_bg_watcher', None) is not None)
+        if self._watcher is not None or running_bg:
             self._stop_watcher()
             self.watch_start_btn.setText('启动后台监控')
             self._set_status('已停止目录监控')
@@ -638,14 +717,19 @@ class AdvancedToolsDialog(QDialog):
             QMessageBox.information(self, '自动监控目录', '请先选择有效的监控目录')
             return
         exts = [x.strip() for x in self.watch_exts.text().split(',') if x.strip()]
+        pipe_name = str(self.watch_pipe_combo.currentData() or '')
 
         def _on_new(path: str):
             self._watch_file_detected.emit(path)
 
-        self._watcher = watch_folder.WatchFolderService(d, _on_new, poll_interval_sec=2.0, extensions=exts)
-        self._watcher.start()
+        if self._main is not None and hasattr(self._main, 'start_background_watch'):
+            self._watcher = self._main.start_background_watch(d, exts, pipeline_name=pipe_name, on_detect=_on_new)
+        else:
+            self._watcher = watch_folder.WatchFolderService(d, _on_new, poll_interval_sec=2.0, extensions=exts)
+            self._watcher.start()
         self.watch_start_btn.setText('停止监控')
-        self._set_status(f'正在监控：{d}')
+        tip = f'并联动流水线「{pipe_name}」' if pipe_name else ''
+        self._set_status(f'正在后台监控：{d} {tip}'.strip())
 
     # ------------------------------------------------------------ Tab 6: 批量模板套打
     def _build_mail_merge_tab(self) -> QWidget:

@@ -152,25 +152,31 @@ def _run_with_com(kind: str, progs: list[tuple[str, str]],
     import pythoncom
 
     pythoncom.CoInitialize()
-    last_err = None
-    tried = []
-    for prog, _k in progs:
-        tried.append(prog)
-        app, err = _dispatch_single_prog(kind, prog)
-        if app is None:
-            last_err = err
-            continue
-        try:
-            return worker_fn(app, prog)
-        except Exception as exc:
-            last_err = exc
-            _log.debug('COM 独立实例执行异常 (%s/%s): %s', kind, prog, exc)
-        finally:
+    try:
+        last_err = None
+        tried = []
+        for prog, _k in progs:
+            tried.append(prog)
+            app, err = _dispatch_single_prog(kind, prog)
+            if app is None:
+                last_err = err
+                continue
             try:
-                app.Quit()
-            except Exception as ex:
-                _log.debug('COM Quit(%s) 异常: %s', prog, ex)
-    raise _NoOfficeError(build_err(tried, last_err))
+                return worker_fn(app, prog)
+            except Exception as exc:
+                last_err = exc
+                _log.debug('COM 独立实例执行异常 (%s/%s): %s', kind, prog, exc)
+            finally:
+                try:
+                    app.Quit()
+                except Exception as ex:
+                    _log.debug('COM Quit(%s) 异常: %s', prog, ex)
+        raise _NoOfficeError(build_err(tried, last_err))
+    finally:
+        try:
+            pythoncom.CoUninitialize()
+        except Exception as ex:
+            _log.debug('CoUninitialize 异常: %s', ex)
 
 
 def _xls_to_xlsx(path: str, workdir: str) -> str:

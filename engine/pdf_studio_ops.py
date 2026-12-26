@@ -362,12 +362,18 @@ def pdf_split_by_bookmarks(path: str, options: dict) -> FileResult:
         chapters.sort(key=lambda x: x[0])
         if not chapters:
             return FileResult(path, 'skipped', '未提取到有效顶层书签')
+        if chapters[0][0] > 0:
+            # Preserve front-matter pages before the first bookmark instead of dropping them silently.
+            chapters.insert(0, (0, '封面与前言'))
 
         out_dir = (options.get('out_dir') or '').strip() or os.path.dirname(os.path.abspath(path))
         os.makedirs(out_dir, exist_ok=True)
         stem = os.path.splitext(os.path.basename(path))[0]
+        cancel_fn = options.get('_cancel')
 
         for idx, (start_pg, ch_title) in enumerate(chapters, 1):
+            if cancel_fn and cancel_fn():
+                return FileResult(path, 'skipped', '已取消按书签拆分')
             end_pg = (chapters[idx][0] - 1) if idx < len(chapters) else (total - 1)
             if end_pg < start_pg:
                 continue
@@ -442,33 +448,43 @@ def pdf_split_by_size_mb(path: str, options: dict) -> FileResult:
                 except Exception:
                     pass
 
-        cur_pages: List[int] = []
-        vol = 1
-        probe_doc = pymupdf.open()
-        try:
-            for p_idx in range(total):
-                if not cur_pages:
-                    cur_pages.append(p_idx)
-                    probe_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-                    continue
-                probe_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-                cur_bytes = len(probe_doc.tobytes(garbage=3, deflate=True))
-                if cur_bytes > limit_bytes:
-                    outputs.append(_flush_chunk(cur_pages, vol))
-                    vol += 1
-                    probe_doc.close()
-                    probe_doc = pymupdf.open()
-                    probe_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
-                    cur_pages = [p_idx]
-                else:
-                    cur_pages.append(p_idx)
-            if cur_pages:
-                outputs.append(_flush_chunk(cur_pages, vol))
-        finally:
+        def _probe_range_bytes(start_idx: int, end_idx: int) -> int:
+            pd = pymupdf.open()
             try:
-                probe_doc.close()
-            except Exception:
-                pass
+                pd.insert_pdf(doc, from_page=start_idx, to_page=end_idx)
+                return len(pd.tobytes(garbage=3, deflate=True))
+            finally:
+                try:
+                    pd.close()
+                except Exception:
+                    pass
+
+        cancel_fn = options.get('_cancel')
+        vol = 1
+        pos = 0
+        # Exponential doubling + binary search cuts tobytes() calls from O(N^2) to O(K log N).
+        while pos < total:
+            if cancel_fn and cancel_fn():
+                return FileResult(path, 'skipped', '已取消按体积拆分')
+            if _probe_range_bytes(pos, total - 1) <= limit_bytes:
+                outputs.append(_flush_chunk(list(range(pos, total)), vol))
+                break
+            hi = pos
+            step = 1
+            while hi + step < total and _probe_range_bytes(pos, hi + step) <= limit_bytes:
+                hi += step
+                step *= 2
+            lo = hi
+            right = min(total - 1, hi + step)
+            while lo < right:
+                mid = (lo + right + 1) // 2
+                if _probe_range_bytes(pos, mid) <= limit_bytes:
+                    lo = mid
+                else:
+                    right = mid - 1
+            outputs.append(_flush_chunk(list(range(pos, lo + 1)), vol))
+            vol += 1
+            pos = lo + 1
     except Exception as exc:
         return FileResult(path, 'fail', f'按体积拆分失败: {exc}')
     finally:
@@ -776,6 +792,12 @@ def pdf_add_page_numbers(path: str, options: dict) -> FileResult:
                 )
             written += 1
 
+        if cjk_fontfile and hasattr(doc, 'subset_fonts'):
+            try:
+                doc.subset_fonts()
+            except Exception:
+                pass
+
         atomic_save(
             lambda tmp: doc.save(tmp, garbage=3, deflate=True),
             out,
@@ -1053,11 +1075,18 @@ def pdf_clean_annots_and_forms(path: str, options: dict) -> FileResult:
             if bake_forms:
                 baked_widgets += len(list(pg.widgets() or ()))
 
-        if bake_forms and baked_widgets > 0 and hasattr(doc, 'bake'):
-            doc.bake(annots=False, widgets=True)
+        baked_unsupported = False
+        if bake_forms and baked_widgets > 0:
+            if hasattr(doc, 'bake'):
+                doc.bake(annots=False, widgets=True)
+            else:
+                baked_widgets = 0
+                baked_unsupported = True
 
         if removed_annots == 0 and baked_widgets == 0:
             doc.close()
+            if baked_unsupported:
+                return FileResult(path, 'skipped', '当前 PyMuPDF 版本不支持固化表单（缺少 bake 接口）')
             return FileResult(path, 'skipped', '未检测到可清理的批注或可固化的表单控件')
 
         atomic_save(

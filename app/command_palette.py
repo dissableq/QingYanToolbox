@@ -108,7 +108,12 @@ class CommandPaletteDialog(QDialog):
             sc = search_utils.score_match(q, title, cat, hint) if q else 1
             if sc <= 0:
                 continue
-            freq = self._recent_freq.get((cat if kind == 'op' else title, title if kind == 'op' else ''), 0)
+            if kind == 'op':
+                freq = self._recent_freq.get((cat, title), 0)
+            elif kind == 'page':
+                freq = sum(v for (pg, _op), v in self._recent_freq.items() if pg == title)
+            else:
+                freq = 0
             boost = min(20, freq * 2) if kind != 'action' else 5
             matches.append((sc + boost, -idx, kind, title, cat, hint, cb))
         if q:
@@ -121,6 +126,10 @@ class CommandPaletteDialog(QDialog):
             self.listw.addItem(it)
         if self.listw.count() > 0:
             self.listw.setCurrentRow(0)
+        else:
+            empty_it = QListWidgetItem('未找到匹配的工具或命令')
+            empty_it.setFlags(Qt.NoItemFlags)
+            self.listw.addItem(empty_it)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -139,9 +148,21 @@ class CommandPaletteDialog(QDialog):
     def eventFilter(self, obj, event):
         if obj is self.search_edit and event.type() == QEvent.KeyPress:
             key = event.key()
-            if key in (Qt.Key_Down, Qt.Key_Up) and self.listw.count() > 0:
+            if key in (Qt.Key_Down, Qt.Key_Up, Qt.Key_PageDown, Qt.Key_PageUp, Qt.Key_Home, Qt.Key_End) and self.listw.count() > 0:
+                cnt = self.listw.count()
                 cur = self.listw.currentRow()
-                nxt = (cur + 1) % self.listw.count() if key == Qt.Key_Down else (cur - 1) % self.listw.count()
+                if key == Qt.Key_Down:
+                    nxt = (cur + 1) % cnt
+                elif key == Qt.Key_Up:
+                    nxt = (cur - 1) % cnt
+                elif key == Qt.Key_PageDown:
+                    nxt = min(cnt - 1, max(0, cur) + 8)
+                elif key == Qt.Key_PageUp:
+                    nxt = max(0, cur - 8)
+                elif key == Qt.Key_Home:
+                    nxt = 0
+                else:
+                    nxt = cnt - 1
                 self.listw.setCurrentRow(nxt)
                 return True
             if key in (Qt.Key_Return, Qt.Key_Enter):

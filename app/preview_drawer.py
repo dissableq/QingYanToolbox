@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QVBoxLayout)
 
 from app import icons
+from app.ui_utils import format_bytes, open_local_path
 
 _IMG_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff', '.gif'})
 _TXT_EXTS = frozenset({
@@ -178,10 +179,7 @@ class FilePreviewDrawer(QFrame):
             if self.main is not None and hasattr(self.main, 'open_path'):
                 self.main.open_path(self._current_path)
             else:
-                try:
-                    os.startfile(self._current_path)
-                except OSError:
-                    pass
+                open_local_path(self._current_path, parent=self, show_error=False)
 
     def _set_pdf_nav_visible(self, visible: bool):
         for w in (self.pdf_prev_btn, self.pdf_page_lbl, self.pdf_next_btn):
@@ -194,15 +192,17 @@ class FilePreviewDrawer(QFrame):
         if nxt != self._pdf_page_idx:
             self._render_pdf_page(nxt)
 
-    def _render_pdf_page(self, page_idx: int) -> None:
+    def _render_pdf_page(self, page_idx: int, doc=None) -> None:
         import pymupdf
 
         if not self._current_path or not os.path.isfile(self._current_path):
             return
-        doc = pymupdf.open(self._current_path)
+        owns_doc = doc is None
         try:
-            if doc.is_encrypted:
-                doc.authenticate('')
+            if owns_doc:
+                doc = pymupdf.open(self._current_path)
+                if doc.is_encrypted:
+                    doc.authenticate('')
             n_pages = len(doc)
             self._pdf_page_count = n_pages
             if n_pages == 0:
@@ -212,8 +212,19 @@ class FilePreviewDrawer(QFrame):
             pix = doc[idx].get_pixmap(matrix=pymupdf.Matrix(1.35, 1.35), alpha=False)
             qimg = QImage(bytes(pix.samples), pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
             pm = QPixmap.fromImage(qimg)
+        except Exception as exc:
+            self._set_pdf_nav_visible(False)
+            self.meta_lbl.setText('PDF 预览异常')
+            self.meta_lbl.show()
+            self.empty_lbl.setText(f'渲染 PDF 页面失败：{exc}')
+            self.stack.setCurrentIndex(0)
+            return
         finally:
-            doc.close()
+            if owns_doc and doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
         if pm.width() > 680 or pm.height() > 620:
             pm = pm.scaled(680, 620, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self._pdf_page_idx = idx
@@ -329,11 +340,11 @@ class FilePreviewDrawer(QFrame):
                         self.empty_lbl.setText('空白 PDF（0 页）')
                         self.stack.setCurrentIndex(0)
                         return 'pdf'
+                    self._pdf_page_count = n_pages
+                    self._pdf_sz = sz
+                    self._render_pdf_page(0, doc=doc)
                 finally:
                     doc.close()
-                self._pdf_page_count = n_pages
-                self._pdf_sz = sz
-                self._render_pdf_page(0)
                 return 'pdf'
 
             if ext in ('.docx', '.docm'):
@@ -379,6 +390,7 @@ class FilePreviewDrawer(QFrame):
             if ext in ('.xlsx', '.xlsm'):
                 import openpyxl
                 wb = openpyxl.load_workbook(clean, read_only=True, data_only=True)
+                truncated_rows = False
                 try:
                     ws = wb.active
                     ws_title = ws.title if ws is not None else 'Sheet1'
@@ -386,12 +398,14 @@ class FilePreviewDrawer(QFrame):
                     if ws is not None:
                         for r_i, row in enumerate(ws.iter_rows(values_only=True)):
                             if r_i >= 25:
+                                truncated_rows = True
                                 break
                             rows.append(['' if v is None else str(v) for v in row[:12]])
                 finally:
                     wb.close()
                 self._fill_table(rows)
-                self.meta_lbl.setText(f'Excel · {ws_title}' + (f' · {sz}' if sz else ''))
+                trunc_tag = '（已截取前 25 行）' if truncated_rows else ''
+                self.meta_lbl.setText(f'Excel · {ws_title}' + (f' · {sz}' if sz else '') + trunc_tag)
                 self.meta_lbl.show()
                 self.stack.setCurrentIndex(3)
                 return 'xlsx'
@@ -402,12 +416,14 @@ class FilePreviewDrawer(QFrame):
                 delim = '\t' if ext == '.tsv' else ','
                 reader = csv.reader(io.StringIO(raw), delimiter=delim)
                 rows = []
+                truncated_rows = False
                 for r_i, row in enumerate(reader):
                     if r_i >= 25:
+                        truncated_rows = True
                         break
                     rows.append([str(c) for c in row[:12]])
                 self._fill_table(rows)
-                trunc_tag = '（已截取前 25 行）' if truncated else ''
+                trunc_tag = '（已截取前 25 行）' if (truncated or truncated_rows) else ''
                 self.meta_lbl.setText(f'{ext.lstrip(".").upper()}' + (f' · {sz}' if sz else '') + trunc_tag)
                 self.meta_lbl.show()
                 self.stack.setCurrentIndex(3)

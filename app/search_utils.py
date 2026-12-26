@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from itertools import product
 
 # Standard GB2312 Level-1 Pinyin initial boundaries (3,755 common Hanzi)
 _GBK_BOUNDARIES = (
@@ -86,32 +87,45 @@ def gbk_pinyin_initial(ch: str) -> str:
 
 @lru_cache(maxsize=2048)
 def pinyin_initials_variants(text: str) -> tuple[str, ...]:
-    """Return 1-2 compact pinyin-initial strings for text (handling key polyphones)."""
-    primary = []
-    alternate = []
-    has_alt = False
+    """Return compact pinyin-initial variants for text (bounded Cartesian combos for polyphones)."""
+    char_opts: list[str] = []
     for ch in text:
         ini = gbk_pinyin_initial(ch)
         if not ini:
             continue
-        primary.append(ini[0])
-        if len(ini) > 1:
-            alternate.append(ini[1])
-            has_alt = True
-        else:
-            alternate.append(ini[0])
-    p_str = ''.join(primary)
-    if has_alt:
-        a_str = ''.join(alternate)
-        if a_str != p_str:
-            return (p_str, a_str)
-    return (p_str,)
+        uniq = ''.join(dict.fromkeys(ini))
+        if uniq:
+            char_opts.append(uniq)
+    if not char_opts:
+        return ('',)
+    variants: list[str] = []
+    seen: set[str] = set()
+    # Cap combinations so long hint strings stay fast while covering multi-polyphone titles.
+    for combo in product(*char_opts):
+        cand = ''.join(combo)
+        if cand not in seen:
+            seen.add(cand)
+            variants.append(cand)
+            if len(variants) >= 24:
+                break
+    return tuple(variants)
 
 
 def _expand_token(tok: str) -> tuple[str, ...]:
-    """Expand a lowercase query token with curated synonyms."""
+    """Expand a lowercase query token with curated synonyms (exact + substring fallback)."""
     if tok in _SYNONYM_MAP:
         return _SYNONYM_MAP[tok]
+    if len(tok) >= 2:
+        found: list[str] = [tok]
+        for key, group in _SYNONYM_MAP.items():
+            if len(key) >= 2 and (key in tok or tok in key):
+                for term in group:
+                    if term not in found:
+                        found.append(term)
+                if len(found) >= 32:
+                    break
+        if len(found) > 1:
+            return tuple(found)
     return (tok,)
 
 
@@ -140,21 +154,22 @@ def score_match(query: str, title: str, category: str = '', hint: str = '') -> i
     total = 0
     for tok in tokens:
         best = 0
+        is_alnum = tok.isascii() and tok.isalnum()
         if tok == t_low:
             best = 120
         elif t_low.startswith(tok):
             best = 95
         elif tok in t_low:
             best = 75
-        elif tok.isascii() and tok.isalpha() and any(tok in v for v in t_ini):
+        elif is_alnum and any(tok in v for v in t_ini):
             best = 62
         elif tok in c_low:
             best = 48
-        elif tok.isascii() and tok.isalpha() and any(tok in v for v in c_ini):
+        elif is_alnum and any(tok in v for v in c_ini):
             best = 42
         elif tok in h_low:
             best = 36
-        elif tok.isascii() and tok.isalpha() and any(tok in v for v in full_ini):
+        elif is_alnum and any(tok in v for v in full_ini):
             best = 32
         else:
             for syn in _expand_token(tok):

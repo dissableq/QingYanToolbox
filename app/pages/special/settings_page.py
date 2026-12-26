@@ -5,14 +5,17 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout,
                                QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QMessageBox, QPushButton, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QScrollArea,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from app import icons
 from app.design import PageHeader
 from app.layouts import WrapRow
+from app.pages.base import make_combo
+from app.ui_utils import open_local_path
 from engine.store import ParamStore
 
 
@@ -33,6 +36,17 @@ class SettingsPage(QWidget):
         )
         v.addWidget(self._page_header)
 
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        body_w = QWidget()
+        bv = QVBoxLayout(body_w)
+        bv.setContentsMargins(0, 0, 4, 0)
+        bv.setSpacing(12)
+        scroll.setWidget(body_w)
+        v.addWidget(scroll, 1)
+
         # 外观与启动卡片
         appear_box = QFrame()
         appear_box.setProperty('surfaceCard', True)
@@ -45,10 +59,9 @@ class SettingsPage(QWidget):
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignLeft)
         form.setSpacing(10)
-        self.startup_combo = QComboBox()
+        self.startup_combo = make_combo(('首页', '任务台账', '办公模板库',
+                                         '任务流水线'))
         self.startup_combo.setMaximumWidth(280)
-        self.startup_combo.addItems(('首页', '任务台账', '办公模板库',
-                                     '任务流水线'))
         ui = ParamStore().load_ui()
         last = ui.get('startup_page', '首页')
         if last in ('任务台账', '办公模板库', '任务流水线'):
@@ -56,15 +69,15 @@ class SettingsPage(QWidget):
         form.addRow('启动时显示', self.startup_combo)
         self.startup_combo.currentIndexChanged.connect(self._save_startup)
 
-        self.mode_combo = QComboBox()
+        self.mode_combo = make_combo(('浅色', '深色'))
         self.mode_combo.setMaximumWidth(280)
-        self.mode_combo.addItems(('浅色', '深色'))
         th = ParamStore().get_theme()
         self.mode_combo.setCurrentIndex(1 if th.get('mode') == 'dark' else 0)
         form.addRow('界面主题', self.mode_combo)
         self.mode_combo.currentIndexChanged.connect(self._change_theme)
 
-        self.accent_combo = QComboBox(self)
+        self.accent_combo = make_combo(())
+        self.accent_combo.setParent(self)
         from app.theme import ACCENT_PRESETS
         for name, _hex in ACCENT_PRESETS:
             self.accent_combo.addItem(name)
@@ -98,16 +111,15 @@ class SettingsPage(QWidget):
         sh.addStretch(1)
         form.addRow('强调色', swatch_row)
 
-        self.font_combo = QComboBox()
+        self.font_combo = make_combo(('标准', '大', '特大'))
         self.font_combo.setMaximumWidth(280)
-        self.font_combo.addItems(('标准', '大', '特大'))
         fs = th.get('font_scale', 1.0)
         self.font_combo.setCurrentIndex(0 if fs <= 1.0 else (1 if fs <= 1.12
                                                              else 2))
         form.addRow('字号', self.font_combo)
         self.font_combo.currentIndexChanged.connect(self._change_theme)
 
-        self.workers_combo = QComboBox()
+        self.workers_combo = make_combo(())
         self.workers_combo.setMaximumWidth(280)
         self.workers_combo.setToolTip(
             '图片、PDF、文本及 Office 独立文件批处理自动并发提速；'
@@ -162,7 +174,7 @@ class SettingsPage(QWidget):
         form.addRow('软件更新', upd_row)
 
         appear_v.addLayout(form)
-        v.addWidget(appear_box)
+        bv.addWidget(appear_box)
         self._style_swatches()
 
         gb = QFrame()
@@ -184,9 +196,9 @@ class SettingsPage(QWidget):
         brow = WrapRow()
         self._dir_btns = []
         for label, fn in (
-            ('打开数据目录', lambda: os.startfile(self.main.APP_DATA_DIR)),
-            ('打开日志目录', lambda: os.startfile(os.path.join(self.main.APP_DATA_DIR, 'logs'))),
-            ('打开回收备份区', lambda: os.startfile(self.main.TRASH_DIR)),
+            ('打开数据目录', lambda: open_local_path(self.main.APP_DATA_DIR, parent=self, app_name=self.main.APP_NAME, ensure_dir=True)),
+            ('打开日志目录', lambda: open_local_path(os.path.join(self.main.APP_DATA_DIR, 'logs'), parent=self, app_name=self.main.APP_NAME, ensure_dir=True)),
+            ('打开回收备份区', lambda: open_local_path(self.main.TRASH_DIR, parent=self, app_name=self.main.APP_NAME, ensure_dir=True)),
         ):
             btn = QPushButton(label)
             btn.setIcon(icons.get_icon('folder_open', 14, self.main.theme.ACCENT_BRIGHT))
@@ -196,7 +208,7 @@ class SettingsPage(QWidget):
             brow.addWidget(btn)
         brow.addStretch(1)
         gv.addLayout(brow)
-        v.addWidget(gb)
+        bv.addWidget(gb)
 
         gb2 = QFrame()
         gb2.setProperty('surfaceCard', True)
@@ -233,7 +245,7 @@ class SettingsPage(QWidget):
             pb.addWidget(b)
         pb.addStretch(1)
         g2v.addLayout(pb)
-        v.addWidget(gb2, 1)
+        bv.addWidget(gb2, 1)
         self._presets_loaded = False
 
     def _pick_accent(self, idx: int):
@@ -347,6 +359,12 @@ class SettingsPage(QWidget):
                                     '请先选择要删除的方案')
             return
         name = self.preset_table.item(r, 0).text()
+        ret = QMessageBox.question(
+            self, self.main.APP_NAME,
+            f'确定删除参数方案「{name}」吗？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
         ParamStore().delete_preset(name)
         self.refresh_presets()
         self.main.show_status('已删除方案: ' + name)

@@ -159,6 +159,14 @@ class MainWindow(QMainWindow):
         self.theme = Theme(th.get('mode', 'light'), th.get('accent', '#0F6B6B'),
                            th.get('font_scale', 1.0))
         self.records_dirty = False
+        self.home_recent_dirty = False
+        self.trash_dirty = False
+        self.presets_dirty = False
+        self.pipelines_dirty = False
+        self._bg_watcher = None
+        self._bg_watch_dir = ''
+        self._bg_watch_pipeline = ''
+        self._bg_watch_log: list[str] = []
 
         self.APP_DATA_DIR = data_dir()
         self.RECORDS_DIR = os.path.join(self.APP_DATA_DIR, 'records')
@@ -376,8 +384,15 @@ class MainWindow(QMainWindow):
         self.cancel_btn = QPushButton('取消任务')
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self._cancel_current)
+        self.watch_status_btn = QPushButton('')
+        self.watch_status_btn.setObjectName('footerWatchStatusBtn')
+        self.watch_status_btn.setProperty('chip', True)
+        self.watch_status_btn.setCursor(Qt.PointingHandCursor)
+        self.watch_status_btn.setVisible(False)
+        self.watch_status_btn.clicked.connect(lambda: self.open_advanced_tools(4))
         bv.addWidget(self.status_icon)
         bv.addWidget(self.status_label, 1)
+        bv.addWidget(self.watch_status_btn)
         bv.addWidget(self.progress)
         bv.addWidget(self.progress_label)
         bv.addWidget(self.cancel_btn)
@@ -728,11 +743,61 @@ class MainWindow(QMainWindow):
     def show_status(self, text):
         self.status_label.setText(text)
 
+    def start_background_watch(self, watch_dir: str, extensions: list[str],
+                               pipeline_name: str = '', on_detect=None):
+        from engine import watch_folder
+        self.stop_background_watch()
+
+        def _handle(path: str):
+            self._bg_watch_log.append(f'检测到稳定新文件：{path}')
+            if len(self._bg_watch_log) > 200:
+                self._bg_watch_log = self._bg_watch_log[-200:]
+            if on_detect is not None:
+                try:
+                    on_detect(path)
+                except Exception:
+                    pass
+            if pipeline_name:
+                try:
+                    from app.cli import run_headless_pipeline
+                    run_headless_pipeline(pipeline_name, [path])
+                    self._bg_watch_log.append(f'已自动触发流水线「{pipeline_name}」：{os.path.basename(path)}')
+                except Exception as exc:
+                    self._bg_watch_log.append(f'自动触发流水线失败：{exc}')
+
+        svc = watch_folder.WatchFolderService(watch_dir, _handle, poll_interval_sec=2.0, extensions=extensions)
+        svc.start()
+        self._bg_watcher = svc
+        self._bg_watch_dir = watch_dir
+        self._bg_watch_pipeline = pipeline_name
+        self._sync_watch_pill()
+        return svc
+
+    def stop_background_watch(self):
+        svc = getattr(self, '_bg_watcher', None)
+        self._bg_watcher = None
+        self._bg_watch_dir = ''
+        if svc is not None:
+            try:
+                svc.stop()
+            except Exception:
+                pass
+        self._sync_watch_pill()
+
+    def _sync_watch_pill(self):
+        if not hasattr(self, 'watch_status_btn'):
+            return
+        if getattr(self, '_bg_watcher', None) is not None and self._bg_watch_dir:
+            name = os.path.basename(self._bg_watch_dir.rstrip('\\/')) or self._bg_watch_dir
+            self.watch_status_btn.setText(f'监控中：{name}')
+            self.watch_status_btn.setToolTip(f'后台监控：{self._bg_watch_dir}（点击查看或停止）')
+            self.watch_status_btn.setVisible(True)
+        else:
+            self.watch_status_btn.setVisible(False)
+
     def open_path(self, path):
-        try:
-            os.startfile(path)
-        except Exception:
-            QMessageBox.warning(self, APP_NAME, '打开失败: ' + str(path))
+        from app.ui_utils import open_local_path
+        open_local_path(path, parent=self, app_name=APP_NAME)
 
     # ------------------------------------------------------------- 欢迎
     def _maybe_welcome(self):
@@ -829,23 +894,32 @@ class MainWindow(QMainWindow):
             try:
                 page.refresh()
                 self.records_dirty = False
+                self.home_recent_dirty = True
             except Exception:
                 pass
-        elif title == '回收站' and not getattr(page, '_loaded', True):
+        elif title == '回收站' and (getattr(self, 'trash_dirty', False) or not getattr(page, '_loaded', True)):
             try:
                 page.refresh()
+                self.trash_dirty = False
             except Exception:
                 pass
-        elif title == '全局设置' and not getattr(page, '_presets_loaded', True):
+        elif title == '全局设置' and (getattr(self, 'presets_dirty', False) or not getattr(page, '_presets_loaded', True)):
             try:
                 page.refresh_presets()
+                self.presets_dirty = False
             except Exception:
                 pass
-        elif hasattr(page, 'refresh_recent') and self.records_dirty:
-            # 首页「最近使用」也得跟着新台账刷新: 早期它只在 __init__ 里
-            # 读一次, 启动后执行的任务永远不会出现在首页。
+        elif title == '任务流水线' and getattr(self, 'pipelines_dirty', False):
+            try:
+                if hasattr(page, '_reload_pipelines'):
+                    page._reload_pipelines()
+                self.pipelines_dirty = False
+            except Exception:
+                pass
+        elif hasattr(page, 'refresh_recent') and (self.records_dirty or getattr(self, 'home_recent_dirty', False)):
             try:
                 page.refresh_recent()
+                self.home_recent_dirty = False
             except Exception:
                 pass
 
@@ -903,6 +977,7 @@ class MainWindow(QMainWindow):
         if not allow_exit(self):
             event.ignore()
             return
+        self.stop_background_watch()
         try:
             is_max = bool(self.isMaximized())
             geom = self.normalGeometry() if is_max else None

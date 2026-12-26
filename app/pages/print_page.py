@@ -122,7 +122,7 @@ class _PrintLayoutPreview(QFrame):
         self._opts: dict = normalize_print_options({})
         self.setObjectName('printLayoutPreview')
         self.setProperty('subtleCard', True)
-        self.setFixedHeight(108)
+        self.setMinimumHeight(108)
 
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 10, 14, 10)
@@ -398,6 +398,19 @@ class PrintPage(FunctionPage):
 
         self._field(form, 'duplex', '双面打印', _combo([k for k, _ in DUPLEX_OPTIONS]))
         self._field(form, 'print_dpi', '打印清晰度', _combo([k for k, _ in DPI_OPTIONS]))
+        self._adv_toggle_btn = QPushButton('高级打印选项（色彩/缩放/边距/页码/份数/纯文本字号）', self._form_box)
+        self._adv_toggle_btn.setObjectName('printAdvToggleBtn')
+        self._adv_toggle_btn.setProperty('chip', True)
+        self._adv_toggle_btn.setCheckable(True)
+        self._adv_toggle_btn.setChecked(False)
+        self._adv_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._adv_toggle_btn.toggled.connect(self._sync_print_visibility)
+        form.addRow('', self._adv_toggle_btn)
+
+        self._adv_attrs = (
+            'color_mode', 'scale_mode', 'margin_mode', 'page_range',
+            'page_parity', 'copies', 'collate', 'text_font_size',
+        )
         self._field(form, 'color_mode', '色彩模式', _combo([k for k, _ in COLOR_OPTIONS]))
         self._field(form, 'scale_mode', '缩放方式', _combo([k for k, _ in SCALE_OPTIONS]))
         self._field(form, 'margin_mode', '页边距', _combo([k for k, _ in MARGIN_OPTIONS]))
@@ -452,9 +465,38 @@ class PrintPage(FunctionPage):
 
         self._wire_preview_signals()
         self._reload_printers()
+        self._sync_print_visibility()
         self._update_layout_preview()
 
+    def _sync_print_visibility(self, *_args):
+        nup_w = self._widgets.get('pages_per_sheet')
+        nup = _lookup(NUP_OPTIONS, nup_w.currentText(), 1) if nup_w is not None else 1
+        is_nup = nup > 1
+        for attr in ('combine_mode', 'draw_border', 'print_label'):
+            self._set_row_visible(attr, is_nup)
+        adv_open = bool(getattr(self, '_adv_toggle_btn', None) and self._adv_toggle_btn.isChecked())
+        for attr in getattr(self, '_adv_attrs', ()):
+            self._set_row_visible(attr, adv_open)
+        try:
+            from engine.print_ops import is_virtual_pdf_printer
+            pw = self._widgets.get('printer')
+            pname = pw.currentText().strip() if pw is not None else ''
+            is_pdf = bool(pname and not pname.startswith('未检测到') and is_virtual_pdf_printer(pname))
+        except Exception:
+            is_pdf = True
+        self._set_row_visible('pdf_out_dir', is_pdf)
+
+    def apply_op_fields(self):
+        super().apply_op_fields()
+        self._sync_print_visibility()
+
     def _wire_preview_signals(self):
+        pw = self._widgets.get('printer')
+        if pw is not None and hasattr(pw, 'currentIndexChanged'):
+            pw.currentIndexChanged.connect(self._sync_print_visibility)
+        npw = self._widgets.get('pages_per_sheet')
+        if npw is not None and hasattr(npw, 'currentIndexChanged'):
+            npw.currentIndexChanged.connect(self._sync_print_visibility)
         for attr in (
             'orientation',
             'paper_size',

@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButto
     QTableWidget,QTableWidgetItem,QHeaderView,QFileDialog,QMessageBox)
 from app import icons, motion
 from app.design import PageHeader
+from app.ui_utils import open_local_path
 from engine import backups
 
 
@@ -67,8 +68,7 @@ class BackupDialog(QDialog):
         i=self.table.currentRow()
         if i<0 and self.rows:i=0
         if i>=0:
-            try:os.startfile(str(Path(self.rows[i]['path']).parent))
-            except OSError as exc:QMessageBox.warning(self,'无法打开',str(exc))
+            open_local_path(str(Path(self.rows[i]['path']).parent), parent=self, app_name='无法打开')
 
     def migrate(self):
         directory=QFileDialog.getExistingDirectory(self,'选择需要整理旧备份的文件夹')
@@ -93,6 +93,13 @@ class BackupDialog(QDialog):
         except Exception as exc:QMessageBox.warning(self,'清理未完成',str(exc));return False
 
     def clean_exit(self):
+        if not self.rows:
+            self.accept();return
+        if QMessageBox.question(
+                self, '清理并退出',
+                f'确定删除本次产生的 {len(self.rows)} 份备份并退出吗？\n删除后将无法通过这些备份恢复原文件内容。',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         if self.clean(self.rows):self.accept()
 
     def clean_selected(self):

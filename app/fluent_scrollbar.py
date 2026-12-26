@@ -232,11 +232,37 @@ class FluentScrollBarFilter(QObject):
             QEvent.HoverMove, QEvent.MouseMove,
             QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
             QEvent.Leave, QEvent.HoverLeave,
-            QEvent.Hide, QEvent.Paint,
+            QEvent.Wheel, QEvent.Hide, QEvent.Paint,
         ):
             return False
 
+        if etype == QEvent.Hide:
+            st = self._states.get(id(obj))
+            if st is None:
+                return False
+            if st.collapse_timer is not None:
+                try:
+                    st.collapse_timer.stop()
+                except RuntimeError:
+                    pass
+            if st.anim is not None:
+                try:
+                    st.anim.stop()
+                except RuntimeError:
+                    pass
+                st.anim = None
+            st.hovered = False
+            st.handle_hovered = False
+            st.pressed = False
+            st.expand = 0.0
+            return False
+
         st = self._state_for(obj)
+
+        if etype == QEvent.Wheel:
+            self._expand(obj, st)
+            self._schedule_collapse(obj, st)
+            return False
 
         if etype in (QEvent.Enter, QEvent.HoverEnter):
             st.hovered = True
@@ -277,24 +303,6 @@ class FluentScrollBarFilter(QObject):
             obj.update()
             return False
 
-        if etype == QEvent.Hide:
-            if st.collapse_timer is not None:
-                try:
-                    st.collapse_timer.stop()
-                except RuntimeError:
-                    pass
-            if st.anim is not None:
-                try:
-                    st.anim.stop()
-                except RuntimeError:
-                    pass
-                st.anim = None
-            st.hovered = False
-            st.handle_hovered = False
-            st.pressed = False
-            st.expand = 0.0
-            return False
-
         if etype == QEvent.Paint:
             self._paint_scrollbar(obj, st)
             return True
@@ -318,7 +326,11 @@ class FluentScrollBarFilter(QObject):
                 dark = (getattr(th, 'mode', 'light') == 'dark')
                 muted = QColor(getattr(th, 'MUTED', '#5E6D6A'))
                 ink = QColor(getattr(th, 'INK', '#141C1B'))
-                track_hex = getattr(th, 'c', {}).get('PAPER3', '#F2F5F4')
+                colors = getattr(th, 'c', {}) or {}
+                track_hex = (
+                    colors.get('SIDEBAR_HOVER') or colors.get('LINE2') or colors.get('PAPER3', '#2A3331')
+                    if dark else colors.get('PAPER3', '#F2F5F4')
+                )
                 accent_hex = getattr(th, 'ACCENT_BRIGHT', '#0F6B6B') if dark else getattr(th, 'ACCENT', '#0F6B6B')
                 accent = QColor(accent_hex)
             else:

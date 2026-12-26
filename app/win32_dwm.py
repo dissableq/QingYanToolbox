@@ -79,15 +79,23 @@ def sync_all_windows(dark: bool) -> int:
 class WindowChromeFilter(QObject):
     """App-level filter that syncs native dark titlebars for every shown window/dialog."""
 
-    def __init__(self, main_window):
-        super().__init__(main_window)
+    def __init__(self, main_window, parent=None):
+        app_inst = parent or QApplication.instance()
+        super().__init__(app_inst)
         self._main = main_window
 
     def eventFilter(self, obj, event):
         etype = event.type()
         if etype in (QEvent.Show, QEvent.WinIdChange):
             try:
-                if isinstance(obj, QWidget) and obj.isWindow():
+                from PySide6.QtCore import Qt
+                from PySide6.QtWidgets import QMenu
+                if isinstance(obj, QWidget) and obj.isWindow() and not isinstance(obj, QMenu):
+                    wtype = obj.windowFlags() & Qt.WindowType_Mask
+                    if wtype in (Qt.Popup, Qt.ToolTip):
+                        return super().eventFilter(obj, event)
+                    if obj.metaObject().className() == 'QComboBoxPrivateContainer':
+                        return super().eventFilter(obj, event)
                     dark = getattr(getattr(self._main, 'theme', None), 'mode', 'light') == 'dark'
                     apply_window_chrome(obj, dark)
             except Exception:

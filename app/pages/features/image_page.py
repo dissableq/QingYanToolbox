@@ -32,7 +32,10 @@ class ImagePage(FunctionPage):
     desc = '图片批量处理：压缩/按KB控大小/尺寸/裁剪去白边/旋转/水印/格式/颜色/分割/擦除/元数据'
     OPS = ('格式转换', '压缩', '按目标体积(KB)压缩', '调整尺寸', '添加水印', '旋转', '翻转', '裁剪',
            '自动裁剪白边', '颜色模式', '网格分割', '擦除区域', '清空元数据')
-    REQUIRED_FIELDS = {'擦除区域': (('erase_rect', '擦除区域坐标'),)}
+    REQUIRED_FIELDS = {'擦除区域': (('erase_rect', '擦除区域坐标'),),
+                       '裁剪': (('crop', '裁剪边距'),),
+                       '网格分割': (('grid', '分割网格'),),
+                       '添加水印': (('wm_text', '水印文字'),)}
     OP_FIELDS = {
         '格式转换': ('fmt', 'quality'),
         '压缩': ('quality', 'max_width'),
@@ -93,9 +96,7 @@ class ImagePage(FunctionPage):
         er.setPlaceholderText('x,y,宽,高 像素')
         self._field(form, 'erase_rect', '擦除区域', er)
         self._field(form, 'erase_mode', '擦除方式', _combo(('纯色', '马赛克')))
-        ec = QLineEdit()
-        ec.setPlaceholderText('#FFFFFF')
-        self._field(form, 'erase_color', '擦除颜色', ec)
+        self._color_field(form, 'erase_color', '擦除颜色', default='#FFFFFF', placeholder='#FFFFFF')
         self._field(form, 'wm_text', '水印文字', QLineEdit())
         self._field(form, 'wm_pos', '水印位置',
                     _combo(('右下', '中下', '左下', '右中', '居中', '左中',
@@ -111,7 +112,7 @@ class ImagePage(FunctionPage):
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地输出(原文件保留)',
                         btn_text='输出到…', slot=self.pick_out)
-        self.ext_edit.setText('.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.gif')
+        self.ext_edit.setText('.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff')
 
     def pick_out(self):
         d = QFileDialog.getExistingDirectory(self, '选择输出目录')

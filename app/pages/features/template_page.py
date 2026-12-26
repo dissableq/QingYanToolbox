@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtWidgets import QFileDialog, QLineEdit, QMessageBox, QPushButton
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QMessageBox
 
 from app.pages.base import FunctionPage
 from engine.core import FileResult
@@ -14,26 +14,63 @@ from engine import office_ops
 class TemplatePage(FunctionPage):
     title = '模板批量生成'
     kind = 'template'
+    MODIFIES_SOURCE = False
     desc = ('模板用 {{字段}} 占位; 数据源 Excel 每行一条, 列名=字段名。\n'
             '支持 docx/xlsx/pptx/txt 模板, 每行数据生成一个文件。')
     OPS = ('生成文档',)
 
+    def _build_ui(self):
+        super()._build_ui()
+        if hasattr(self, 'file_box'):
+            self.file_box.hide()
+
     def build_options(self, form):
-        self._field(form, 'tpl_edit', '模板', QLineEdit())
-        self._field(form, 'tpl_btn', '', QPushButton('选模板'))
-        self._widgets['tpl_btn'].clicked.connect(
-            lambda: self._pick(self._widgets['tpl_edit'],
-                               '模板文件 (*.docx *.xlsx *.pptx *.txt)'))
-        self._field(form, 'data_edit', '数据源', QLineEdit())
-        self._field(form, 'data_btn', '', QPushButton('选数据源'))
-        self._widgets['data_btn'].clicked.connect(
-            lambda: self._pick(self._widgets['data_edit'], 'Excel (*.xlsx)'))
+        self._file_field(
+            form, 'tpl_edit', '模板',
+            placeholder='选择 docx / xlsx / pptx / txt 模板文件',
+            btn_text='选模板',
+            filt='模板文件 (*.docx *.xlsx *.pptx *.txt)',
+        )
+        self._file_field(
+            form, 'data_edit', '数据源',
+            placeholder='选择包含数据的 Excel (.xlsx) 文件',
+            btn_text='选数据源',
+            filt='Excel (*.xlsx)',
+        )
         self._field(form, 'name_col', '文件名列', QLineEdit())
         self._widgets['name_col'].setPlaceholderText('输出文件名列(留空=序号)')
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='输出目录(必填)',
                         btn_text='选目录', slot=self.pick_out)
+        for attr in ('tpl_edit', 'data_edit', 'out_dir'):
+            w = self._widgets.get(attr)
+            if isinstance(w, QLineEdit):
+                w.textChanged.connect(lambda _=None: self._update_run_hint())
         self.apply_op_fields = lambda: None
+
+    def _update_run_hint(self, file_count=None, use_cached=False):
+        hint_w = getattr(self, 'run_hint', None)
+        if hint_w is None:
+            return
+        from app.design import repolish
+        tpl = self._widgets['tpl_edit'].text().strip() if 'tpl_edit' in self._widgets else ''
+        data = self._widgets['data_edit'].text().strip() if 'data_edit' in self._widgets else ''
+        out_dir = self._widgets['out_dir'].text().strip() if 'out_dir' in self._widgets else ''
+        missing = []
+        if not tpl:
+            missing.append('模板文件')
+        if not data:
+            missing.append('数据源 Excel')
+        if not out_dir:
+            missing.append('输出目录')
+        if missing:
+            hint_w.setText('请先填写以下必填项：' + '、'.join(missing))
+            hint_w.setProperty('tone', 'muted')
+        else:
+            hint_w.setText(f'就绪：将按数据源逐行套用模板，输出到：{out_dir}（模板与数据源保持不变）')
+            hint_w.setProperty('tone', 'ok')
+        repolish(hint_w)
+        hint_w.setVisible(True)
 
     def _pick(self, edit, filt):
         f, _ = QFileDialog.getOpenFileName(self, '选择文件', '', filt)

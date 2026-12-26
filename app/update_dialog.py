@@ -10,7 +10,6 @@ from typing import Optional
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -19,15 +18,17 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from app import icons
 from app.design import repolish
+from app.pages.base import make_combo
+from app.ui_utils import format_bytes as _format_bytes, open_local_path, retire_qthread
 from engine import update_ops
 from engine.store import ParamStore
 
@@ -39,55 +40,12 @@ _MODE_ITEMS = (
 )
 
 
-def _format_bytes(num: float) -> str:
-    n = float(max(0.0, num))
-    if n < 1024.0:
-        return f'{int(n)} B'
-    if n < 1024.0 * 1024.0:
-        return f'{n / 1024.0:.1f} KB'
-    return f'{n / (1024.0 * 1024.0):.2f} MB'
-
-
 def _open_local(path: str) -> None:
-    if not path or not os.path.exists(path):
-        return
-    if sys.platform == 'win32':
-        os.startfile(path)
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-
-
-_DETACHED_WORKERS: set = set()
+    open_local_path(path, show_error=False)
 
 
 def _retire_worker(worker, timeout_ms: int = 1500) -> None:
-    """Safely stop a QThread without aborting if a slow socket outlives the dialog."""
-    if worker is None:
-        return
-    try:
-        worker.cancel()
-    except Exception:
-        pass
-    for sig_name in ('ready', 'failed', 'progress'):
-        sig = getattr(worker, sig_name, None)
-        if sig is not None:
-            try:
-                sig.disconnect()
-            except Exception:
-                pass
-    try:
-        running = worker.isRunning()
-    except RuntimeError:
-        return
-    if not running:
-        worker.deleteLater()
-        return
-    if worker.wait(timeout_ms):
-        worker.deleteLater()
-        return
-    worker.setParent(None)
-    _DETACHED_WORKERS.add(worker)
-    worker.finished.connect(lambda _w=worker: (_DETACHED_WORKERS.discard(_w), _w.deleteLater()))
+    retire_qthread(worker, timeout_ms=timeout_ms, disconnect_signals=('ready', 'failed', 'progress'))
 
 
 class _CheckUpdateWorker(QThread):
@@ -208,7 +166,7 @@ class UpdateDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(8)
-        self.mode_combo = QComboBox()
+        self.mode_combo = make_combo(())
         for key, label in _MODE_ITEMS:
             self.mode_combo.addItem(label, key)
 
@@ -242,8 +200,9 @@ class UpdateDialog(QDialog):
         notes_lbl.setProperty('role', 'section')
         root.addWidget(notes_lbl)
 
-        self.notes_view = QPlainTextEdit()
+        self.notes_view = QTextBrowser()
         self.notes_view.setReadOnly(True)
+        self.notes_view.setOpenExternalLinks(True)
         self.notes_view.setPlaceholderText('点击「重新检查」获取最新版本发布说明与网络通道探测结果…')
         root.addWidget(self.notes_view, 1)
 
@@ -427,7 +386,10 @@ class UpdateDialog(QDialog):
                 for a in attempts
             ]
             notes = notes + '\n\n---\n本次通道探测：\n' + '\n'.join(diag_lines)
-        self.notes_view.setPlainText(notes)
+        if hasattr(self.notes_view, 'setMarkdown'):
+            self.notes_view.setMarkdown(notes)
+        else:
+            self.notes_view.setPlainText(notes)
 
     def _on_check_failed(self, msg: str) -> None:
         w = self._check_worker

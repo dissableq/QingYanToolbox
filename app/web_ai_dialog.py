@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -37,21 +38,21 @@ class WebAiBridgeDialog(QDialog):
 
         guide = QLabel(
             f'当前通道：{ch_name}（免 API Key）\n'
-            '1. 青雁已自动将本次任务提示词复制到剪贴板；\n'
-            '2. 点击「打开网页窗口」进入网页版 AI，按 Ctrl+V 发送；\n'
-            '3. 待网页版生成完毕后复制回复，点击下方「从剪贴板粘贴」并「确认继续执行」，青雁将自动生成最终文件。'
+            '1. 点击「复制提示词并打开网页」（避免自动覆盖您当前剪贴板），在网页版按 Ctrl+V 发送；\n'
+            '2. 待网页版生成完毕后复制回复；\n'
+            '3. 点击下方「从剪贴板粘贴」并「确认并继续执行」（或按 Ctrl+Enter），青雁将自动生成最终文件。'
         )
         guide.setWordWrap(True)
         root.addWidget(guide)
 
         # ---- 提示词预览与快捷操作
         p_hdr = QHBoxLayout()
-        p_lbl = QLabel('已生成的任务提示词（已自动复制）：')
+        p_lbl = QLabel('已生成的任务提示词：')
         p_lbl.setProperty('role', 'section')
-        self.open_web_btn = QPushButton(f'打开 {ch_name} 窗口')
+        self.open_web_btn = QPushButton(f'复制并打开 {ch_name}')
         self.open_web_btn.setCursor(Qt.PointingHandCursor)
-        self.open_web_btn.clicked.connect(self._open_web)
-        self.copy_prompt_btn = QPushButton('重新复制提示词')
+        self.open_web_btn.clicked.connect(self._copy_and_open_web)
+        self.copy_prompt_btn = QPushButton('复制提示词')
         self.copy_prompt_btn.setCursor(Qt.PointingHandCursor)
         self.copy_prompt_btn.clicked.connect(self._copy_prompt)
         p_hdr.addWidget(p_lbl)
@@ -89,7 +90,7 @@ class WebAiBridgeDialog(QDialog):
         )
         root.addWidget(self.reply_edit, 1)
 
-        self.status_lbl = QLabel('提示词已复制到剪贴板，可直接去网页窗口 Ctrl+V 发送。')
+        self.status_lbl = QLabel('就绪：请点击「复制提示词」或「复制并打开网页」开始（不会擅自覆盖剪贴板）。')
         self.status_lbl.setProperty('role', 'muted')
         root.addWidget(self.status_lbl)
 
@@ -106,14 +107,20 @@ class WebAiBridgeDialog(QDialog):
         btn_row.addWidget(self.ok_btn)
         root.addLayout(btn_row)
 
+        for seq in ('Ctrl+Return', 'Ctrl+Enter'):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(self._confirm)
+
+    def _copy_and_open_web(self):
         self._copy_prompt(silent=True)
+        self._open_web()
 
     def _copy_prompt(self, silent: bool = False):
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(self.prompt_text)
         if not silent:
-            self.status_lbl.setText('已重新复制提示词到剪贴板。')
+            self.status_lbl.setText('已复制提示词到剪贴板，请去网页窗口 Ctrl+V 发送。')
 
     def _open_web(self):
         ok, msg = open_web_ai_window(self.channel.get('key') or self.channel.get('url') or '')
@@ -137,6 +144,10 @@ class WebAiBridgeDialog(QDialog):
         txt = self.reply_edit.toPlainText().strip()
         if not txt:
             QMessageBox.information(self, '网页 AI 反代桥接', '请先粘贴网页版 AI 的回复内容。')
+            self.reply_edit.setFocus()
+            return
+        if txt == self.prompt_text.strip():
+            QMessageBox.warning(self, '网页 AI 反代桥接', '粘贴的内容仍是发出的提示词，请先复制网页版 AI 的回复再确认。')
             self.reply_edit.setFocus()
             return
         self.reply_text = txt

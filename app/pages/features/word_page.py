@@ -77,9 +77,7 @@ class WordPage(FunctionPage):
         self._field(form, 'wm', '水印文字', wm)
         self._field(form, 'header', '页眉', QLineEdit())
         self._field(form, 'footer', '页脚', QLineEdit())
-        bgc = QLineEdit()
-        bgc.setPlaceholderText('#RRGGBB, 如 #EAF5F9')
-        self._field(form, 'bg_color', '背景', bgc)
+        self._color_field(form, 'bg_color', '背景', placeholder='#RRGGBB, 如 #EAF5F9')
         self._field(form, 'bg_remove', '', QCheckBox('删除背景'))
         # 引擎支持 删除 / 转为纯文本 两种处理, 但早期 UI 从不发 field_mode,
         # 于是「删除域」永远只会删掉, 提示里承诺的"可选转为普通文字"做不到。

@@ -6,15 +6,17 @@ import json
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
 from app import icons
 from app.design import PageHeader
 from app.layouts import WrapRow
+from app.pages.base import make_combo
 from app.pages.special.helpers import page_index
-from engine.store import ParamStore
+from engine.store import ParamStore, _atomic_write
 
 
 class PipelinePage(QWidget):
@@ -67,7 +69,7 @@ class PipelinePage(QWidget):
         saverow.setContentsMargins(14, 10, 14, 10)
         saverow.setSpacing(8)
         saverow.addWidget(QLabel('命名方案:'))
-        self.pipe_combo = QComboBox()
+        self.pipe_combo = make_combo(())
         self._reload_pipelines()
         saverow.addWidget(self.pipe_combo, 1)
         saveb = QPushButton('保存当前流水线')
@@ -123,26 +125,29 @@ class PipelinePage(QWidget):
         cur = stack.currentIndex()
         dlg = QDialog(self)
         dlg.setWindowTitle(title)
-        dlg.resize(860, 720)
+        scr = QGuiApplication.primaryScreen()
+        avail_h = scr.availableGeometry().height() if scr is not None else 768
+        avail_w = scr.availableGeometry().width() if scr is not None else 1366
+        dlg.resize(min(860, max(640, avail_w - 80)), min(720, max(480, avail_h - 80)))
         dv = QVBoxLayout(dlg)
         hidden = [page._splitter.widget(1), page.action_bar]
         states = [widget.isHidden() for widget in hidden]
-        for widget in hidden:
-            widget.hide()
-        dv.addWidget(page)
-        page.show()
-        if note_text:
-            note = QLabel(note_text)
-            note.setWordWrap(True)
-            note.setStyleSheet(f'color:{self.main.theme.MUTED};')
-            dv.addWidget(note)
-        okb = QPushButton('确定')
-        okb.clicked.connect(dlg.accept)
-        dv.addWidget(okb)
-        cancelb = QPushButton('取消')
-        cancelb.clicked.connect(dlg.reject)
-        dv.addWidget(cancelb)
         try:
+            for widget in hidden:
+                widget.hide()
+            dv.addWidget(page)
+            page.show()
+            if note_text:
+                note = QLabel(note_text)
+                note.setWordWrap(True)
+                note.setStyleSheet(f'color:{self.main.theme.MUTED};')
+                dv.addWidget(note)
+            okb = QPushButton('确定')
+            okb.clicked.connect(dlg.accept)
+            dv.addWidget(okb)
+            cancelb = QPushButton('取消')
+            cancelb.clicked.connect(dlg.reject)
+            dv.addWidget(cancelb)
             dlg.exec()
         finally:
             stack.insertWidget(idx, page)
@@ -180,6 +185,7 @@ class PipelinePage(QWidget):
         if combo is not None:
             ops_list = [combo.itemText(i) for i in range(combo.count())]
         op_name = None
+        before = page.capture_state()
         if ops_list:
             op_name, ok2 = QInputDialog.getItem(self, '添加步骤 - 选择操作',
                                                 '操作:', ops_list, 0, False)
@@ -192,15 +198,21 @@ class PipelinePage(QWidget):
             page, f'步骤参数 — {name} / {op_name or "(无操作下拉)"}',
             '提示: 「文件/文件夹」可不填 — 若此步不是第一步，运行时自动使用'
             '上一步的输出目录；若是第一步则执行时询问。')
-        # 对话框右上角 X = rejected, 早期不检查返回值, 用户"取消"了
-        # 参数设置, 步骤照样被加进列表。
         if dlg is not None and hasattr(dlg, 'result') \
                 and dlg.result() != QDialog.Accepted:
+            page.restore_state(before)
             return
         options = page.collect_options()
         options.pop('_rows', None)
-        # ui_state: 控件级快照(下拉为显示名), 保证运行时能精确还原
         ui_state = page.capture_state()
+        # Keep the standalone page state unchanged after creating a step snapshot.
+        page.restore_state(before)
+        if isinstance(options, dict):
+            actual_op = str(options.get('op_name') or options.get('op') or '')
+            if actual_op and (combo is not None and combo.findText(actual_op) >= 0):
+                op_name = actual_op
+            elif combo is not None:
+                op_name = str(ui_state.get(page._op_key() or 'op') or op_name or '')
         self._steps.append({'page': name, 'op': op_name or '',
                             'page_obj': page, 'options': options,
                             'ui_state': ui_state})
@@ -328,9 +340,17 @@ class PipelinePage(QWidget):
 
     def _delete_pipeline(self):
         name = self.pipe_combo.currentText()
-        if name:
-            ParamStore().delete_pipeline(name)
-            self._reload_pipelines()
+        if not name:
+            return
+        ret = QMessageBox.question(
+            self, self.main.APP_NAME,
+            f'确定删除流水线方案「{name}」吗？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+        ParamStore().delete_pipeline(name)
+        self._reload_pipelines()
+        self.main.pipelines_dirty = False
 
     # --------------------------------------------------------------- 执行
     def run_pipeline(self):
@@ -344,10 +364,6 @@ class PipelinePage(QWidget):
         task_id = now.strftime('%Y%m%d_%H%M%S_') + format(
             now.microsecond // 1000, '03d')
         try:
-            os.makedirs(os.path.dirname(self.main.UNDO_MANIFEST) or '.',
-                        exist_ok=True)
-            with open(self.main.UNDO_MANIFEST, 'w', encoding='utf-8') as fh:
-                json.dump({'task_id': task_id, 'actions': actions},
-                          fh, ensure_ascii=False, indent=1)
+            _atomic_write(self.main.UNDO_MANIFEST, {'task_id': task_id, 'actions': actions})
         except Exception:
             pass

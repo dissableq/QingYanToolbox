@@ -39,7 +39,8 @@ class PptPage(FunctionPage):
            '压缩')
     REQUIRED_FIELDS = {'查找替换': (('find', '查找内容'),),
                        '添加水印': (('wm', '水印文字'),),
-                       '删除指定页': (('pages_spec', '删除页码'),)}
+                       '删除指定页': (('pages_spec', '删除页码'),),
+                       '设置背景': (('bg_color', '背景色'),)}
     OP_FIELDS = {
         '查找替换': ('find', 'replace'),
         '删除指定页': ('pages_spec',),
@@ -47,7 +48,7 @@ class PptPage(FunctionPage):
         '设置背景': ('bg_color',),
         '按页拆分': ('p_chunk',),
         '提取页码范围': ('p_start', 'p_end'),
-        '修改元数据': ('meta_author',),
+        '修改元数据': ('meta_author', 'meta_title'),
     }
 
     def build_options(self, form):
@@ -55,9 +56,7 @@ class PptPage(FunctionPage):
         self._field(form, 'find', '查找', QLineEdit())
         self._field(form, 'replace', '替换为', QLineEdit())
         self._field(form, 'wm', '水印文字', QLineEdit())
-        bgc = QLineEdit()
-        bgc.setPlaceholderText('#RRGGBB')
-        self._field(form, 'bg_color', '背景色', bgc)
+        self._color_field(form, 'bg_color', '背景色', placeholder='#RRGGBB')
         ps = QSpinBox()
         ps.setRange(1, 100000)
         ps.setValue(1)
@@ -75,8 +74,7 @@ class PptPage(FunctionPage):
         pspec.setPlaceholderText('删除页码, 如 1,3,5-7')
         self._field(form, 'pages_spec', '删除页码', pspec)
         self._field(form, 'meta_author', '作者', QLineEdit())
-        self._field(form, 'reorder_mode', '重排方式',
-                    _combo(('页面倒序', '仅保留奇数页', '仅保留偶数页')))
+        self._field(form, 'meta_title', '标题', QLineEdit())
         self._dir_field(form, 'out_dir', '输出目录',
                         placeholder='留空=就地修改(自动保存到“备份”文件夹)',
                         btn_text='输出到…', slot=self.pick_out)
@@ -119,10 +117,9 @@ class PptPage(FunctionPage):
         elif op == '修改元数据':
             o['meta_mode'] = '修改'
             o['meta_author'] = self._widgets['meta_author'].text()
+            o['meta_title'] = self._widgets['meta_title'].text()
         elif op == '清空元数据':
             o['meta_mode'] = '清空'
-        elif op == '页面倒序 / 奇偶页提取':
-            o['reorder_mode'] = self._widgets['reorder_mode'].currentText()
         if 'out_dir' in self._widgets:
             o['out_dir'] = self._widgets['out_dir'].text().strip()
         return o

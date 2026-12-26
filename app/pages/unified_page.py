@@ -496,12 +496,29 @@ class UnifiedPage(QWidget):
         completed, remaining, errors = undo_actions(self.undo_actions)
         self.undo_actions = remaining
         self.undo_btn.setEnabled(bool(remaining))
-        from engine.store import data_dir, _atomic_write
-        p = Path(data_dir()) / 'last_undo.json'
-        if p.exists():
-            data = json.loads(p.read_text(encoding='utf-8'))
-            data['actions'] = [a for a in data.get('actions', []) if a not in completed]
-            _atomic_write(str(p), data)
+        from engine.store import _atomic_write, update_records_index
+        p = Path(getattr(self.main, 'UNDO_MANIFEST', '')) if getattr(self.main, 'UNDO_MANIFEST', '') else None
+        task_id = ''
+        if p is not None and p.exists():
+            try:
+                data = json.loads(p.read_text(encoding='utf-8'))
+                task_id = str(data.get('task_id') or '')
+                data['actions'] = [a for a in data.get('actions', []) if a not in completed]
+                _atomic_write(str(p), data)
+            except (OSError, ValueError) as exc:
+                errors.append('撤销记录保存失败：' + str(exc))
+        if task_id and getattr(self.main, 'RECORDS_DIR', ''):
+            rec_path = Path(self.main.RECORDS_DIR) / (task_id + '.json')
+            if rec_path.is_file():
+                try:
+                    rec = json.loads(rec_path.read_text(encoding='utf-8'))
+                    if isinstance(rec, dict):
+                        rec['undo_actions'] = list(remaining)
+                        _atomic_write(str(rec_path), rec)
+                        update_records_index(self.main.RECORDS_DIR, task_id + '.json', rec)
+                        self.main.records_dirty = True
+                except Exception:
+                    pass
         self.invalidate()
         self.summary.setText(f'已撤销 {len(completed)} 步。' + ('\n'.join(errors) if errors else '可用的撤销步骤已完成。'))
         self.main.show_status(self.summary.text())
@@ -529,7 +546,14 @@ class UnifiedPage(QWidget):
         if hasattr(self, 'drop_card'):
             self.drop_card.setProperty('dragActive', False)
             repolish(self.drop_card)
-        paths = [u.toLocalFile() for u in event.mimeData().urls()]
-        if paths and Path(paths[0]).is_dir() and not getattr(self.main, '_task_running', False):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if not paths or getattr(self.main, '_task_running', False):
+            return
+        if Path(paths[0]).is_dir():
             self.root_edit.setText(paths[0])
             event.acceptProposedAction()
+        elif Path(paths[0]).exists():
+            parent_dir = str(Path(paths[0]).resolve().parent)
+            self.main.show_status(f'统一替换仅支持文件夹，已跳过文件（如需处理所在目录请选择：{parent_dir}）')
+            if hasattr(self.main, 'show_toast'):
+                self.main.show_toast('请拖入文件夹（统一替换不支持直接拖入单个文件）', tone='warn')

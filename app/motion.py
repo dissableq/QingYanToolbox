@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEasingCurve, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QVariantAnimation
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 
@@ -42,7 +42,7 @@ def animate_fixed_width(widget: QWidget, target_width: int, duration: int = 210)
 
 
 def fade_in(widget: QWidget, duration: int = 165, start_opacity: float = 0.42) -> None:
-    """Gentle page/dialog reveal; detaches opacity effect cleanly on finish."""
+    """Gentle page/dialog reveal; uses windowOpacity for top-level windows."""
     if widget is None or not animations_enabled():
         return
     prev = getattr(widget, '_qy_fade_anim', None)
@@ -51,6 +51,28 @@ def fade_in(widget: QWidget, duration: int = 165, start_opacity: float = 0.42) -
             prev.stop()
         except Exception:
             pass
+    if widget.isWindow():
+        try:
+            widget.setWindowOpacity(float(start_opacity))
+            anim = QPropertyAnimation(widget, b'windowOpacity', widget)
+            anim.setDuration(duration)
+            anim.setStartValue(float(start_opacity))
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+
+            def _snap_win():
+                try:
+                    widget.setWindowOpacity(1.0)
+                except RuntimeError:
+                    pass
+
+            anim.finished.connect(_snap_win)
+            widget._qy_fade_anim = anim
+            anim.start(QVariantAnimation.DeleteWhenStopped)
+        except Exception:
+            pass
+        return
+
     effect = QGraphicsOpacityEffect(widget)
     effect.setOpacity(start_opacity)
     widget.setGraphicsEffect(effect)
@@ -59,12 +81,21 @@ def fade_in(widget: QWidget, duration: int = 165, start_opacity: float = 0.42) -
     anim.setStartValue(float(start_opacity))
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.OutCubic)
-    anim.valueChanged.connect(lambda v: effect.setOpacity(float(v)))
+
+    def _apply_opacity(v):
+        try:
+            effect.setOpacity(float(v))
+        except RuntimeError:
+            pass
 
     def _cleanup():
-        if widget.graphicsEffect() is effect:
-            widget.setGraphicsEffect(None)
+        try:
+            if widget.graphicsEffect() is effect:
+                widget.setGraphicsEffect(None)
+        except RuntimeError:
+            pass
 
+    anim.valueChanged.connect(_apply_opacity)
     anim.finished.connect(_cleanup)
     widget._qy_fade_anim = anim
     anim.start(QVariantAnimation.DeleteWhenStopped)
@@ -89,7 +120,21 @@ def animate_progress(bar, target: int, duration: int = 180) -> None:
     anim.setStartValue(bar.value())
     anim.setEndValue(tgt)
     anim.setEasingCurve(QEasingCurve.OutCubic)
-    anim.valueChanged.connect(lambda v: bar.setValue(int(v)))
+
+    def _apply_prog(v):
+        try:
+            bar.setValue(int(v))
+        except RuntimeError:
+            pass
+
+    def _finish_prog():
+        try:
+            bar.setValue(tgt)
+        except RuntimeError:
+            pass
+
+    anim.valueChanged.connect(_apply_prog)
+    anim.finished.connect(_finish_prog)
     bar._qy_prog_anim = anim
     anim.start(QVariantAnimation.DeleteWhenStopped)
 

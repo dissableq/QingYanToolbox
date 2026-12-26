@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import difflib
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit,
-                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QPushButton, QSplitter,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from app.design import PageHeader
+from app.pages.base import make_combo
 
 
 class ToolsPage(QWidget):
@@ -44,8 +47,7 @@ class ToolsPage(QWidget):
             f'color:{self.main.theme.ACCENT};font-weight:700;')
         self.rx_result.setWordWrap(True)
         rv.addWidget(self.rx_result)
-        self.rx_common = QComboBox()
-        self.rx_common.addItems(
+        self.rx_common = make_combo(
             ('— 常用模板 —', '邮箱: [\\w.+-]+@[\\w-]+\\.[\\w.]+',
              '手机号: 1[3-9]\\d{9}', '日期: \\d{4}-\\d{2}-\\d{2}',
              'URL: https?://[^\\s]+', '整数: -?\\d+',
@@ -60,21 +62,18 @@ class ToolsPage(QWidget):
         rg = QWidget()
         gv = QVBoxLayout(rg)
         form = QFormLayout()
-        self.rg_kind = QComboBox()
-        self.rg_kind.addItems(('单个任意文本', '单个数字', '单个汉字',
-                               '单个英文字母', '单个空白', '单个标点符号',
-                               '中国大陆手机号', '邮箱',
-                               '中国大陆18位身份证号', '网址', '日期', '整数',
-                               '自定义文本'))
+        self.rg_kind = make_combo(('单个任意文本', '单个数字', '单个汉字',
+                                   '单个英文字母', '单个空白', '单个标点符号',
+                                   '中国大陆手机号', '邮箱',
+                                   '中国大陆18位身份证号', '网址', '日期', '整数',
+                                   '自定义文本'))
         self.rg_text = QLineEdit()
         self.rg_text.setPlaceholderText('自定义文本内容(选自定义文本时)')
-        self.rg_count = QComboBox()
-        self.rg_count.addItems(('任意次 (*)', '1 次以上 (+)', '恰好 1 次',
-                                '恰好 2 次', '恰好 3 次', '恰好 4 次',
-                                '恰好 6 次', '恰好 11 次', '恰好 17 次',
-                                '恰好 18 次'))
-        self.rg_pos = QComboBox()
-        self.rg_pos.addItems(('', '某个文本的左边位置', '某个文本的右边位置'))
+        self.rg_count = make_combo(('任意次 (*)', '1 次以上 (+)', '恰好 1 次',
+                                    '恰好 2 次', '恰好 3 次', '恰好 4 次',
+                                    '恰好 6 次', '恰好 11 次', '恰好 17 次',
+                                    '恰好 18 次'))
+        self.rg_pos = make_combo(('', '某个文本的左边位置', '某个文本的右边位置'))
         self.rg_ref = QLineEdit()
         self.rg_ref.setPlaceholderText('参照文本(位置限定用)')
         form.addRow('内容类型', self.rg_kind)
@@ -118,27 +117,44 @@ class ToolsPage(QWidget):
         # 文本差异
         df = QWidget()
         dv = QVBoxLayout(df)
+        ab_split = QSplitter(Qt.Horizontal)
+        ab_split.setChildrenCollapsible(False)
         self.diff_a = QPlainTextEdit()
         self.diff_a.setPlaceholderText('文本 A')
         self.diff_b = QPlainTextEdit()
         self.diff_b.setPlaceholderText('文本 B')
-        dv.addWidget(self.diff_a)
-        dv.addWidget(self.diff_b)
+        ab_split.addWidget(self.diff_a)
+        ab_split.addWidget(self.diff_b)
         dbtn = QPushButton('对比')
         dbtn.clicked.connect(self._diff)
-        dv.addWidget(dbtn)
         self.diff_out = QPlainTextEdit()
         self.diff_out.setReadOnly(True)
-        dv.addWidget(self.diff_out, 1)
+        diff_vsplit = QSplitter(Qt.Vertical)
+        diff_vsplit.setChildrenCollapsible(False)
+        diff_vsplit.addWidget(ab_split)
+        diff_vsplit.addWidget(self.diff_out)
+        diff_vsplit.setSizes([240, 220])
+        dv.addWidget(dbtn, 0, Qt.AlignLeft)
+        dv.addWidget(diff_vsplit, 1)
         tabs.addTab(df, '文本差异')
 
         # 剪贴板
         cb = QWidget()
         cv = QVBoxLayout(cb)
+        cb_row = QHBoxLayout()
         cbbtn = QPushButton('读取当前剪贴板')
         cbbtn.clicked.connect(self._clip)
-        cv.addWidget(cbbtn)
+        cb_clear = QPushButton('清空历史')
+        cb_clear.clicked.connect(lambda: self.clip_list.clear())
+        cb_hint = QLabel('双击条目可将完整内容复制回剪贴板')
+        cb_hint.setProperty('role', 'muted')
+        cb_row.addWidget(cbbtn)
+        cb_row.addWidget(cb_clear)
+        cb_row.addWidget(cb_hint)
+        cb_row.addStretch(1)
+        cv.addLayout(cb_row)
         self.clip_list = QListWidget()
+        self.clip_list.itemDoubleClicked.connect(self._clip_restore)
         cv.addWidget(self.clip_list, 1)
         tabs.addTab(cb, '剪贴板')
 
@@ -218,4 +234,20 @@ class ToolsPage(QWidget):
     def _clip(self):
         text = QGuiApplication.clipboard().text()
         if text:
-            self.clip_list.insertItem(0, text[:500])
+            label = text.replace('\r', ' ').replace('\n', ' ')
+            if len(label) > 200:
+                label = label[:200] + f'… ({len(text)} 字)'
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, text)
+            it.setToolTip(f'共 {len(text)} 字，双击复制回剪贴板')
+            self.clip_list.insertItem(0, it)
+
+    def _clip_restore(self, item):
+        if item is None:
+            return
+        full = item.data(Qt.UserRole)
+        if full is None:
+            full = item.text()
+        QGuiApplication.clipboard().setText(str(full))
+        if hasattr(self.main, 'show_toast'):
+            self.main.show_toast('已复制回剪贴板', tone='ok')

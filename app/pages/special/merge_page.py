@@ -33,10 +33,19 @@ class FileDropList(QListWidget):
 
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
-            paths = [url.toLocalFile() for url in event.mimeData().urls() if os.path.isfile(url.toLocalFile())]
-            for path in paths:
-                self.addItem(path)
-            self.paths_dropped.emit(paths)
+            existing = {os.path.normcase(os.path.abspath(self.item(i).text())) for i in range(self.count())}
+            added = []
+            for url in event.mimeData().urls():
+                p = url.toLocalFile()
+                if not p or not os.path.isfile(p):
+                    continue
+                key = os.path.normcase(os.path.abspath(p))
+                if key in existing:
+                    continue
+                existing.add(key)
+                self.addItem(p)
+                added.append(p)
+            self.paths_dropped.emit(added)
             event.acceptProposedAction()
         else:
             super().dropEvent(event)
@@ -165,14 +174,27 @@ class MergePage(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        existing = {os.path.normcase(os.path.abspath(self.listw.item(i).text())) for i in range(self.listw.count())}
         n = 0
+        skipped_dirs = 0
         for url in event.mimeData().urls():
             p = url.toLocalFile()
-            if os.path.exists(p):
-                self.listw.addItem(p)
-                n += 1
+            if not p or not os.path.exists(p):
+                continue
+            if not os.path.isfile(p):
+                skipped_dirs += 1
+                continue
+            key = os.path.normcase(os.path.abspath(p))
+            if key in existing:
+                continue
+            existing.add(key)
+            self.listw.addItem(p)
+            n += 1
         if n:
-            self.main.show_status(f'已从拖放加入 {n} 项')
+            msg = f'已从拖放加入 {n} 个文件' + (f'（已忽略 {skipped_dirs} 个文件夹）' if skipped_dirs else '')
+            self.main.show_status(msg)
+        elif skipped_dirs:
+            self.main.show_status('合并与拆分仅支持拖入文件，不支持文件夹')
 
     def _sync_mode_fields(self, kind: str):
         is_pdf_merge = (kind == 'PDF 合并')
@@ -250,6 +272,17 @@ class MergePage(QWidget):
             QMessageBox.information(self, self.main.APP_NAME, '请先添加要合并的文件')
             return
         kind = self.type_box.currentText()
+        if kind == 'PDF 双面扫描奇偶交叉合并' and len(files) < 2:
+            QMessageBox.information(self, self.main.APP_NAME, '双面扫描奇偶交叉合并至少需要 2 个 PDF 文件（正面 + 反面）')
+            return
+        if kind.endswith('合并') or '合并(' in kind or kind in ('图片拼接长图', '图片合并 PDF'):
+            if len(files) < 2 and kind != 'PDF 合并(自动生成书签目录)':
+                ret = QMessageBox.question(
+                    self, self.main.APP_NAME,
+                    f'当前仅添加了 {len(files)} 个文件，确定仍要执行「{kind}」吗？',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ret != QMessageBox.Yes:
+                    return
         if kind == 'PDF 每 N 页拆分':
             out = QFileDialog.getExistingDirectory(self, '选择拆分输出目录')
         else:
@@ -275,10 +308,12 @@ class MergePage(QWidget):
         self.worker.finished_all.connect(self._merge_finished)
         self.worker.cancelled.connect(lambda: self._merge_finished(self.worker.results, ''))
         self.main.set_running(True, self.title)
+        self.run.setEnabled(False)
         self.status.setText('正在处理，请稍候…')
         self.worker.start()
 
     def _merge_finished(self, results, task_id):
+        self.run.setEnabled(True)
         self.main.set_running(False)
         self.main.records_dirty = True
         if results:

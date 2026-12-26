@@ -31,10 +31,12 @@ class WatchFolderService:
         } or None
 
         self._seen: dict[str, tuple[int, int]] = {}
-        self._processed: set[str] = set()
+        self._processed: dict[str, tuple[int, int]] = {}
+        self._initialized = False
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
 
     def _is_eligible(self, name: str) -> bool:
         low = name.lower()
@@ -72,19 +74,22 @@ class WatchFolderService:
             return triggered
 
         with self._lock:
-            if not self._seen and not trigger_existing and current:
-                # 首次扫描默认记录基线，避免误把历史文件全量重跑
-                self._seen = dict(current)
-                self._processed.update(current.keys())
+            if not self._initialized and not trigger_existing:
+                # 首次扫描默认记录基线（包括初始为空目录的场景，避免首个真实新文件被误吞为基线）
+                self._initialized = True
+                if current:
+                    self._seen = dict(current)
+                    self._processed = dict(current)
                 return triggered
+            self._initialized = True
 
             for path, sig in current.items():
-                if path in self._processed:
+                if self._processed.get(path) == sig:
                     continue
                 prev = self._seen.get(path)
                 if prev is not None and prev == sig:
-                    # 连续两轮大小与修改时间未变，视为写入完成
-                    self._processed.add(path)
+                    # 连续两轮大小与修改时间未变，视为写入完成（若文件后续被再次修改，sig 变化将重新触发）
+                    self._processed[path] = sig
                     triggered.append(path)
                 else:
                     self._seen[path] = sig
@@ -93,7 +98,7 @@ class WatchFolderService:
             stale = [p for p in self._seen if p not in current]
             for p in stale:
                 self._seen.pop(p, None)
-                self._processed.discard(p)
+                self._processed.pop(p, None)
 
         for path in triggered:
             try:
@@ -102,21 +107,28 @@ class WatchFolderService:
                 _LOG.warning('监控任务处理文件失败 (%s): %s', path, exc)
         return triggered
 
+    def is_running(self) -> bool:
+        with self._lifecycle_lock:
+            return bool(self._thread and self._thread.is_alive())
+
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self.scan_once(trigger_existing=False)
+        with self._lifecycle_lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self.scan_once(trigger_existing=False)
 
-        def _loop():
-            while not self._stop.wait(self.poll_interval_sec):
-                self.scan_once(trigger_existing=True)
+            def _loop():
+                while not self._stop.wait(self.poll_interval_sec):
+                    self.scan_once(trigger_existing=True)
 
-        self._thread = threading.Thread(target=_loop, name='QingYanWatchFolder', daemon=True)
-        self._thread.start()
+            self._thread = threading.Thread(target=_loop, name='QingYanWatchFolder', daemon=True)
+            self._thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
-        self._thread = None
+        with self._lifecycle_lock:
+            self._stop.set()
+            th = self._thread
+            self._thread = None
+        if th and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=timeout)

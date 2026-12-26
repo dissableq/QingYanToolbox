@@ -2,7 +2,9 @@
 """青雁批量工具箱 — PDF 导出格式转换（Word / 图片 / TXT / HTML / Excel / PPT）。"""
 from __future__ import annotations
 
+import math
 import os
+import re
 import shutil
 import tempfile
 
@@ -52,7 +54,20 @@ def _map_cjk_font(font: str) -> str:
     return ''
 
 
-def _underline_spans(page, line_bbox):
+def _extract_horiz_lines(page) -> list:
+    """Extract horizontal line segments once per page for fast underline checks."""
+    hlines = []
+    for d in page.get_drawings():
+        for item in d['items']:
+            if item[0] != 'l':
+                continue
+            p1, p2 = item[1], item[2]
+            if abs(p1.y - p2.y) <= 1.0:
+                hlines.append((p1.y, min(p1.x, p2.x), max(p1.x, p2.x)))
+    return hlines
+
+
+def _underline_spans(page, line_bbox, hlines=None):
     """判断一行文字是否带下划线: 页面画线里找落在该行文字下方的短线。
 
     PDF 下划线是独立画线(无文字属性), 只能靠几何关系推断。
@@ -60,19 +75,12 @@ def _underline_spans(page, line_bbox):
     """
     y_hi = line_bbox[3]
     x0, x1 = line_bbox[0], line_bbox[2]
-    for d in page.get_drawings():
-        for item in d['items']:
-            if item[0] != 'l':
-                continue
-            p1, p2 = item[1], item[2]
-            if abs(p1.y - p2.y) > 1.0:
-                continue                      # 只要水平线
-            ly = p1.y
-            if not (y_hi - 1.0 <= ly <= y_hi + 4.0):
-                continue                      # 线必须在文字下方贴身
-            lx0, lx1 = min(p1.x, p2.x), max(p1.x, p2.x)
-            if min(x1, lx1) - max(x0, lx0) > 2.0:
-                return True
+    lines = _extract_horiz_lines(page) if hlines is None else hlines
+    for ly, lx0, lx1 in lines:
+        if not (y_hi - 1.0 <= ly <= y_hi + 4.0):
+            continue
+        if min(x1, lx1) - max(x0, lx0) > 2.0:
+            return True
     return False
 
 
@@ -127,6 +135,7 @@ def _pdf_blocks_to_docx(pdf_path: str, out_path: str) -> int:
             pass
 
         n_par = 0
+        hlines_cache: dict[int, list] = {}
         for page, b, line, spans in raw_blocks:
             text = ''.join(s['text'] for s in spans).strip()
             if not text:
@@ -138,7 +147,10 @@ def _pdf_blocks_to_docx(pdf_path: str, out_path: str) -> int:
             pw = page.rect.width
             centered = (abs(x0 - (pw - x1)) < 20 and size >= base) \
                 if pw else False
-            underlined = _underline_spans(page, line['bbox'])
+            pg_key = page.number
+            if pg_key not in hlines_cache:
+                hlines_cache[pg_key] = _extract_horiz_lines(page)
+            underlined = _underline_spans(page, line['bbox'], hlines_cache[pg_key])
 
             p = d_doc.add_paragraph()
             # 标题层级: 相对基准字号的比例
@@ -220,19 +232,21 @@ def convert_pdf_to_images(path: str, options: dict) -> FileResult:
     try:
         import pymupdf
         doc = pymupdf.open(path)
-        stem = os.path.splitext(os.path.basename(path))[0]
-        mat = pymupdf.Matrix(dpi / 72, dpi / 72)
-        n = 0
-        first = None
-        outputs = []
-        for page in doc:
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            out = _uniq_path(os.path.join(out_dir, f'{stem}_p{page.number + 1}.png'))
-            pix.save(out)
-            first = first or out
-            outputs.append(out)
-            n += 1
-        doc.close()
+        try:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            mat = pymupdf.Matrix(dpi / 72, dpi / 72)
+            n = 0
+            first = None
+            outputs = []
+            for page in doc:
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                out = _uniq_path(os.path.join(out_dir, f'{stem}_p{page.number + 1}.png'))
+                pix.save(out)
+                first = first or out
+                outputs.append(out)
+                n += 1
+        finally:
+            doc.close()
     except Exception as e:
         return FileResult(path, 'fail', f'PDF→图片失败: {e}')
     return FileResult(path, 'ok', f'→ {n} 张 PNG 图片', first or '', outputs=outputs)
@@ -246,11 +260,13 @@ def convert_pdf_to_text(path: str, options: dict) -> FileResult:
     try:
         import pymupdf
         doc = pymupdf.open(path)
-        parts = []
-        for page in doc:
-            parts.append(f'\n===== 第 {page.number + 1} 页 =====\n')
-            parts.append(page.get_text('text'))
-        doc.close()
+        try:
+            parts = []
+            for page in doc:
+                parts.append(f'\n===== 第 {page.number + 1} 页 =====\n')
+                parts.append(page.get_text('text'))
+        finally:
+            doc.close()
         with open(out, 'w', encoding='utf-8') as fh:
             fh.write(''.join(parts))
     except Exception as e:
@@ -275,71 +291,74 @@ def convert_pdf_to_html(path: str, options: dict) -> FileResult:
                '.pg{border-bottom:1px dashed #ccc;padding:1em 0;}'
                '.c{text-align:center;}'
                '</style></head><body>']
-        for page in doc:
-            buf.append('<div class="pg">')
-            d = page.get_text('dict')
-            sizes = []
-            lines_raw = []
-            for b in d.get('blocks', []):
-                if b.get('type') != 0:
-                    continue
-                for line in b.get('lines', []):
-                    spans = [s for s in line.get('spans', [])
-                             if s.get('text', '').strip()]
-                    if spans:
-                        lines_raw.append((line, spans))
-                        sizes.extend(round(s.get('size', 0), 1)
-                                     for s in spans)
-            if not lines_raw:
-                continue
-            # 同 PDF→Word: 众数字号为正文基准
-            from collections import Counter
-            cnt = Counter(sizes)
-            best = max(cnt.values())
-            base = min(sz for sz, c in cnt.items() if c == best) or 11
-            for line, spans in lines_raw:
-                text = ''.join(s['text'] for s in spans).strip()
-                if not text:
-                    continue
-                size = max(s.get('size', base) for s in spans)
-                x0, _y0, x1, _y1 = line['bbox']
-                centered = abs(x0 - (page.rect.width - x1)) < 20
-                # cls 对所有分支生效: 居中的标题也要居中, 不能只给 <p>
-                cls = ' class="c"' if centered and size >= base else ''
-                # 行内按 span 切: 每个 span 保留自己的粗斜体/颜色/字号,
-                # 混排行(黑色正文里嵌红色加粗词)不再被抹平成一种格式
-                parts = []
-                for s in spans:
-                    st = (s.get('text') or '')
-                    if not st:
+        try:
+            for page in doc:
+                d = page.get_text('dict')
+                sizes = []
+                lines_raw = []
+                for b in d.get('blocks', []):
+                    if b.get('type') != 0:
                         continue
-                    f = _span_fmt(s)
-                    frag = escape(st)
-                    if f['italic']:
-                        frag = f'<em>{frag}</em>'
-                    if f['bold']:
-                        frag = f'<strong>{frag}</strong>'
-                    styles = []
-                    if f['color']:
-                        styles.append(f'color:#{f["color"]:06X}')
-                    if f['size'] and abs(f['size'] - base) > 0.5:
-                        styles.append(f'font-size:{round(f["size"], 1)}pt')
-                    if styles:
-                        frag = f'<span style="{";".join(styles)}">{frag}</span>'
-                    parts.append(frag)
-                inline = ''.join(parts)
-                underlined = _underline_spans(page, line['bbox'])
-                if underlined:
-                    inline = f'<u>{inline}</u>'
-                if size >= base * 1.6:
-                    tag = 'h1' if size >= base * 2.2 else 'h2'
-                    buf.append(f'<{tag}{cls}>{inline}</{tag}>')
-                elif size >= base * 1.25:
-                    buf.append(f'<h3{cls}>{inline}</h3>')
-                else:
-                    buf.append(f'<p{cls}>{inline}</p>')
-            buf.append('</div>')
-        doc.close()
+                    for line in b.get('lines', []):
+                        spans = [s for s in line.get('spans', [])
+                                 if s.get('text', '').strip()]
+                        if spans:
+                            lines_raw.append((line, spans))
+                            sizes.extend(round(s.get('size', 0), 1)
+                                         for s in spans)
+                if not lines_raw:
+                    continue
+                buf.append('<div class="pg">')
+                hlines = _extract_horiz_lines(page)
+                # 同 PDF→Word: 众数字号为正文基准
+                from collections import Counter
+                cnt = Counter(sizes)
+                best = max(cnt.values())
+                base = min(sz for sz, c in cnt.items() if c == best) or 11
+                for line, spans in lines_raw:
+                    text = ''.join(s['text'] for s in spans).strip()
+                    if not text:
+                        continue
+                    size = max(s.get('size', base) for s in spans)
+                    x0, _y0, x1, _y1 = line['bbox']
+                    centered = abs(x0 - (page.rect.width - x1)) < 20
+                    # cls 对所有分支生效: 居中的标题也要居中, 不能只给 <p>
+                    cls = ' class="c"' if centered and size >= base else ''
+                    # 行内按 span 切: 每个 span 保留自己的粗斜体/颜色/字号,
+                    # 混排行(黑色正文里嵌红色加粗词)不再被抹平成一种格式
+                    parts = []
+                    for s in spans:
+                        st = (s.get('text') or '')
+                        if not st:
+                            continue
+                        f = _span_fmt(s)
+                        frag = escape(st)
+                        if f['italic']:
+                            frag = f'<em>{frag}</em>'
+                        if f['bold']:
+                            frag = f'<strong>{frag}</strong>'
+                        styles = []
+                        if f['color']:
+                            styles.append(f'color:#{f["color"]:06X}')
+                        if f['size'] and abs(f['size'] - base) > 0.5:
+                            styles.append(f'font-size:{round(f["size"], 1)}pt')
+                        if styles:
+                            frag = f'<span style="{";".join(styles)}">{frag}</span>'
+                        parts.append(frag)
+                    inline = ''.join(parts)
+                    underlined = _underline_spans(page, line['bbox'], hlines)
+                    if underlined:
+                        inline = f'<u>{inline}</u>'
+                    if size >= base * 1.6:
+                        tag = 'h1' if size >= base * 2.2 else 'h2'
+                        buf.append(f'<{tag}{cls}>{inline}</{tag}>')
+                    elif size >= base * 1.25:
+                        buf.append(f'<h3{cls}>{inline}</h3>')
+                    else:
+                        buf.append(f'<p{cls}>{inline}</p>')
+                buf.append('</div>')
+        finally:
+            doc.close()
         buf.append('</body></html>')
         with open(out, 'w', encoding='utf-8') as fh:
             fh.write('\n'.join(buf))
@@ -401,24 +420,38 @@ def _dedup_lines(grid):
 def _num_cell(text: str):
     """单元格文本 → 数字(可解析时), 否则原样返回字符串。
 
-    保真: PDF 表格里的 1234.5 写成 Excel 文本就没法求和了, 必须转真数字。
-    带千分位/货币符号/百分号/括号负数的都认; 认不出就保持字符串。
+    保真: 保护前导零编号、15 位以上身份证/银行卡/单号以及 NaN/Inf，避免 Excel 失真。
     """
     t = (text or '').strip()
     if not t:
         return t
     neg = t.startswith('(') and t.endswith(')')
     body = t[1:-1] if neg else t
-    body = body.replace(',', '').replace('，', '')
+    body = body.replace(',', '').replace('，', '').strip()
+    if not body:
+        return t
+    if body.lower() in ('nan', 'inf', '+inf', '-inf', 'infinity', '+infinity', '-infinity'):
+        return t
     pct = body.endswith('%')
     if pct:
-        body = body[:-1]
+        body = body[:-1].strip()
+    has_currency = False
     for sym in ('¥', '$', '￥'):
         if body.startswith(sym):
-            body = body[len(sym):]
+            body = body[len(sym):].strip()
+            has_currency = True
+    # Preserve leading-zero codes (e.g. '00123') and long numeric identifiers (>=15 digits).
+    raw_digits = body.lstrip('+-')
+    if not has_currency and not pct:
+        if re.fullmatch(r'0\d+', raw_digits):
+            return t
+        if raw_digits.isdigit() and len(raw_digits) >= 15:
+            return t
     try:
         v = float(body)
     except (TypeError, ValueError):
+        return t
+    if not math.isfinite(v):
         return t
     if pct:
         v = v / 100.0
@@ -512,27 +545,29 @@ def convert_pdf_to_ppt(path: str, options: dict) -> FileResult:
         from pptx import Presentation
         from pptx.util import Emu
         doc = pymupdf.open(path)
-        n_pages = len(doc)
-        if n_pages == 0:
-            return FileResult(path, 'skipped', 'PDF 无页面')
-        prs = Presentation()
-        prs.slide_width = Emu(12192000)     # 16:9
-        prs.slide_height = Emu(6858000)
-        blank = prs.slide_layouts[6]
-        sw, sh = prs.slide_width, prs.slide_height
-        n = 0
-        for page in doc:
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
-            png = os.path.join(tmp, f'p{n + 1}.png')
-            pix.save(png)
-            iw, ih = pix.width, pix.height
-            scale = min(sw / iw, sh / ih)
-            w, h = int(iw * scale), int(ih * scale)
-            slide = prs.slides.add_slide(blank)
-            slide.shapes.add_picture(png, (sw - w) // 2, (sh - h) // 2,
-                                     width=w, height=h)
-            n += 1
-        doc.close()
+        try:
+            n_pages = len(doc)
+            if n_pages == 0:
+                return FileResult(path, 'skipped', 'PDF 无页面')
+            prs = Presentation()
+            prs.slide_width = Emu(12192000)     # 16:9
+            prs.slide_height = Emu(6858000)
+            blank = prs.slide_layouts[6]
+            sw, sh = prs.slide_width, prs.slide_height
+            n = 0
+            for page in doc:
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+                png = os.path.join(tmp, f'p{n + 1}.png')
+                pix.save(png)
+                iw, ih = pix.width, pix.height
+                scale = min(sw / iw, sh / ih)
+                w, h = int(iw * scale), int(ih * scale)
+                slide = prs.slides.add_slide(blank)
+                slide.shapes.add_picture(png, (sw - w) // 2, (sh - h) // 2,
+                                         width=w, height=h)
+                n += 1
+        finally:
+            doc.close()
         atomic_save(prs.save, out)
     except Exception as e:
         return FileResult(path, 'fail', f'PDF→PPT 失败: {e}')

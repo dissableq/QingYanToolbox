@@ -66,7 +66,14 @@ class FilesPage(FunctionPage):
            '文本行统计', '修改时间批改(固定时间)',
            '修改时间批改(按文件名日期)',
            '目录拍平(提取全部子文件)', '双文件夹差异对比')
-    REQUIRED_FIELDS = {'双文件夹差异对比': (('compare_dir', '对比文件夹'),)}
+    REQUIRED_FIELDS = {
+        '双文件夹差异对比': (('compare_dir', '对比文件夹'),),
+        '复制到多目录': (('targets', '目标目录'),),
+        '多源复制到一处': (('merge_target', '汇总目标'),),
+        'Excel 清单批量复制': (('excel_edit', 'Excel 清单'),),
+        'Excel 批量创建文件/文件夹': (('excel_edit', 'Excel 清单'),),
+        '修改时间批改(固定时间)': (('ts_fixed', '目标时间'),),
+    }
     OP_FIELDS = {
         '复制到多目录': ('targets',),
         '多源复制到一处': ('merge_target',),

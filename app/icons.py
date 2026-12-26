@@ -6,14 +6,40 @@
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
-_CACHE: dict = {}
-_MEDALLION_CACHE: dict = {}
+_CACHE: OrderedDict = OrderedDict()
+_MEDALLION_CACHE: OrderedDict = OrderedDict()
+_CACHE_MAX = 512
 _DEFAULT_COLOR = '#141C1B'
+
+
+def _lru_get(cache: OrderedDict, key):
+    val = cache.get(key)
+    if val is not None:
+        cache.move_to_end(key)
+    return val
+
+
+def _lru_put(cache: OrderedDict, key, val) -> None:
+    cache[key] = val
+    cache.move_to_end(key)
+    while len(cache) > _CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def _target_dpr() -> float:
+    try:
+        scr = QGuiApplication.primaryScreen()
+        if scr is not None:
+            return max(2.0, min(4.0, float(scr.devicePixelRatio())))
+    except Exception:
+        pass
+    return 2.0
 
 
 def _pen(color: str, width: float = 1.75) -> QPen:
@@ -265,10 +291,14 @@ def _paint_24(p: QPainter, name: str, color: str) -> None:
         p.setPen(_pen(color, 1.75))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(6.5, 3.4, 11.0, 4.8), 1.4, 1.4)
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(3.4, 8.2, 17.2, 8.4), 2.6, 2.6)
+        paper_cut = QPainterPath()
+        paper_cut.addRoundedRect(QRectF(6.8, 13.8, 10.4, 6.4), 1.5, 1.5)
         p.setBrush(fill)
-        p.drawRoundedRect(QRectF(3.4, 8.2, 17.2, 8.4), 2.6, 2.6)
-        p.setBrush(QColor('#FFFFFF'))
-        p.drawRoundedRect(QRectF(6.8, 13.8, 10.4, 6.4), 1.5, 1.5)
+        p.drawPath(body.subtracted(paper_cut))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(paper_cut)
         p.setPen(_pen(color, 2.0))
         p.drawPoint(QPointF(17.2, 11.2))
 
@@ -364,9 +394,9 @@ def _paint_24(p: QPainter, name: str, color: str) -> None:
         for pt in pts[1:]:
             gear.lineTo(pt)
         gear.closeSubpath()
-        p.drawPath(gear)
-        p.setBrush(QColor('#FFFFFF'))
-        p.drawEllipse(QPointF(12.0, 12.0), 2.7, 2.7)
+        hole = QPainterPath()
+        hole.addEllipse(QPointF(12.0, 12.0), 2.7, 2.7)
+        p.drawPath(gear.subtracted(hole))
 
     elif name == 'about':
         p.setPen(_pen(color, 1.75))
@@ -574,22 +604,25 @@ def _paint_24(p: QPainter, name: str, color: str) -> None:
 
 
 def get_icon_pixmap(name: str, size: int = 20, color: str = None) -> QPixmap:
-    """返回 2× HiDPI 清晰的矢量图标 QPixmap。"""
+    """返回 HiDPI 清晰的矢量图标 QPixmap（带上限 LRU 缓存）。"""
     if color is None:
         color = _DEFAULT_COLOR
     sz = max(8, int(size))
-    key = (name, sz, color)
-    if key in _CACHE:
-        return _CACHE[key]
-    pm = QPixmap(sz * 2, sz * 2)
-    pm.setDevicePixelRatio(2.0)
+    dpr = _target_dpr()
+    key = (name, sz, color, round(dpr, 2))
+    cached = _lru_get(_CACHE, key)
+    if cached is not None:
+        return cached
+    px = max(16, int(round(sz * dpr)))
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
     p.scale(sz / 24.0, sz / 24.0)
     _paint_24(p, name, color)
     p.end()
-    _CACHE[key] = pm
+    _lru_put(_CACHE, key, pm)
     return pm
 
 
@@ -600,13 +633,16 @@ def get_icon(name: str, size: int = 20, color: str = None) -> QIcon:
 def get_medallion_pixmap(name: str, box_size: int = 40, icon_size: int = 20,
                          bg_color: str = '#E4F2F0', fg_color: str = '#0F6B6B',
                          radius: int = 12) -> QPixmap:
-    """生成带圆润柔色底托的 2× HiDPI 双色调图标徽章。"""
-    key = (name, int(box_size), int(icon_size), bg_color, fg_color, int(radius))
-    if key in _MEDALLION_CACHE:
-        return _MEDALLION_CACHE[key]
+    """生成带圆润柔色底托的 HiDPI 双色调图标徽章。"""
+    dpr = _target_dpr()
+    key = (name, int(box_size), int(icon_size), bg_color, fg_color, int(radius), round(dpr, 2))
+    cached = _lru_get(_MEDALLION_CACHE, key)
+    if cached is not None:
+        return cached
     bs = max(16, int(box_size))
-    pm = QPixmap(bs * 2, bs * 2)
-    pm.setDevicePixelRatio(2.0)
+    px = max(32, int(round(bs * dpr)))
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
@@ -617,7 +653,7 @@ def get_medallion_pixmap(name: str, box_size: int = 40, icon_size: int = 20,
     offset = (bs - icon_size) / 2.0
     p.drawPixmap(QPointF(offset, offset), icon_pm)
     p.end()
-    _MEDALLION_CACHE[key] = pm
+    _lru_put(_MEDALLION_CACHE, key, pm)
     return pm
 
 

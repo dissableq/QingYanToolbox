@@ -7,16 +7,17 @@ import re
 import threading
 
 from PySide6.QtCore import QEvent, Qt, QThread, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout,
                                QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-                               QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
 from app import icons
 from app.design import PageHeader, repolish
 from app.layouts import WrapRow
+from app.pages.base import make_combo
 from app.preview_drawer import FilePreviewDrawer
 from app.web_ai_dialog import WebAiBridgeDialog
 from engine import ai_agent, ai_ops, web_ai_bridge
@@ -111,17 +112,17 @@ class AiWorkbenchPage(QWidget):
         cfg_v = QVBoxLayout(cfg_box)
         cfg_v.setContentsMargins(14, 12, 14, 12)
         cfg_v.setSpacing(8)
-        r1 = QHBoxLayout()
+        r1 = WrapRow()
         r1.setSpacing(8)
-        self.preset_combo = QComboBox()
-        self.preset_combo.setMinimumWidth(165)
+        self.preset_combo = make_combo(())
+        self.preset_combo.setMinimumWidth(140)
         for name, _u, _m in ai_ops.AI_PRESETS:
             self.preset_combo.addItem(name)
         self.base_url_edit = QLineEdit()
-        self.base_url_edit.setMinimumWidth(260)
+        self.base_url_edit.setMinimumWidth(180)
         self.base_url_edit.setPlaceholderText('Base URL，如 http://127.0.0.1:11434/v1')
         self.model_edit = QLineEdit()
-        self.model_edit.setMinimumWidth(140)
+        self.model_edit.setMinimumWidth(120)
         self.model_edit.setPlaceholderText('模型名，如 qwen2.5:7b')
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.Password)
@@ -148,7 +149,7 @@ class AiWorkbenchPage(QWidget):
         r1.addWidget(self.fetch_models_btn)
         cfg_v.addLayout(r1)
 
-        r2 = QHBoxLayout()
+        r2 = WrapRow()
         r2.setSpacing(8)
         r2.addWidget(QLabel('API Key：'))
         r2.addWidget(self.api_key_edit, 1)
@@ -181,11 +182,18 @@ class AiWorkbenchPage(QWidget):
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(8)
+        self._main_splitter = splitter
 
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setContentsMargins(0, 0, 4, 0)
         lv.setSpacing(10)
+        left_scroll = QScrollArea()
+        left_scroll.setWidget(left)
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_scroll.setMinimumWidth(340)
+        left_scroll.viewport().setAutoFillBackground(False)
 
         file_box = QFrame()
         file_box.setProperty('dropZone', True)
@@ -448,7 +456,7 @@ class AiWorkbenchPage(QWidget):
         self.followup_box.hide()
         rv.addWidget(self.followup_box)
 
-        splitter.addWidget(left)
+        splitter.addWidget(left_scroll)
         splitter.addWidget(right)
         splitter.setSizes([540, 520])
         root.addWidget(splitter, 1)
@@ -840,6 +848,11 @@ class AiWorkbenchPage(QWidget):
             if it is None:
                 return
             name = it.text()
+            ret = QMessageBox.question(
+                dlg, '我的模板', f'确定删除需求模板「{name}」吗？',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                return
             store.delete_ai_template(name)
             tpls.pop(name, None)
             self.main.show_status(f'已删除需求模板「{name}」')
@@ -1231,6 +1244,16 @@ class AiWorkbenchPage(QWidget):
         msg = f'已撤销 {len(completed)} 项。' + ('\n'.join(errors[:3]) if errors else '')
         self.result_summary.setText(msg)
         self.main.show_status(msg)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        sp = getattr(self, '_main_splitter', None)
+        if sp is not None:
+            orient = Qt.Vertical if self.width() < 920 else Qt.Horizontal
+            if sp.orientation() != orient:
+                sp.setOrientation(orient)
+                total = max(360, sp.height() if orient == Qt.Vertical else sp.width())
+                sp.setSizes([int(total * 0.52), int(total * 0.48)])
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():

@@ -14,6 +14,7 @@ from engine.safety import atomic_save
 IMG_OCR_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'})
 _OCR_ENGINE = None
 _OCR_LOCK = threading.Lock()
+_OCR_INFER_LOCK = threading.Lock()
 
 
 def _get_ocr():
@@ -53,7 +54,8 @@ def ocr_image_boxes(img_or_path) -> List[Tuple[List[Tuple[float, float]], str, f
         with Image.open(img_or_path) as im:
             img = ImageOps.exif_transpose(im).convert('RGB')
     arr = np.asarray(img)
-    result, _ = ocr(arr)
+    with _OCR_INFER_LOCK:
+        result, _ = ocr(arr)
     if not result:
         return []
     boxes: List[Tuple[List[Tuple[float, float]], str, float]] = []
@@ -96,7 +98,7 @@ def _render_pdf_page_image(page, target_dpi: int = 240, max_side: int = 3200):
     return Image.frombytes('RGB', [pix.width, pix.height], pix.samples)
 
 
-def ocr_pdf_pages(path: str, zoom: float = 2.0, preprocess: bool = True) -> List[Tuple[int, str]]:
+def ocr_pdf_pages(path: str, zoom: float = 2.0, preprocess: bool = True, cancel=None) -> List[Tuple[int, str]]:
     """Render each PDF page to RGB and recognize text offline."""
     import pymupdf
     from engine.ocr_layout import preprocess_scan_image
@@ -106,11 +108,19 @@ def ocr_pdf_pages(path: str, zoom: float = 2.0, preprocess: bool = True) -> List
     try:
         target_dpi = max(144, round(float(zoom or 2.0) * 72.0))
         for idx, page in enumerate(doc, 1):
+            if cancel and cancel():
+                break
             im = _render_pdf_page_image(page, target_dpi=target_dpi)
-            if preprocess:
-                im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
-            text = ocr_image_to_text(im)
-            pages.append((idx, text))
+            try:
+                if preprocess:
+                    im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
+                text = ocr_image_to_text(im)
+                pages.append((idx, text))
+            finally:
+                try:
+                    im.close()
+                except Exception:
+                    pass
     finally:
         doc.close()
     return pages
@@ -286,9 +296,12 @@ def ocr_file_to_txt(path: str, options: dict) -> FileResult:
     stem = os.path.splitext(os.path.basename(path))[0]
     out = _uniq_path(os.path.join(out_dir, f'{stem}_ocr.txt'))
     preprocess = bool(options.get('ocr_preprocess', True))
+    cancel_fn = options.get('_cancel')
     try:
         if ext == '.pdf':
-            page_texts = ocr_pdf_pages(path, zoom=3.0, preprocess=preprocess)
+            page_texts = ocr_pdf_pages(path, zoom=3.0, preprocess=preprocess, cancel=cancel_fn)
+            if cancel_fn and cancel_fn():
+                return FileResult(path, 'skipped', '已取消离线 OCR')
             if not page_texts:
                 return FileResult(path, 'skipped', 'PDF 无页面')
             chunks = []
@@ -300,16 +313,37 @@ def ocr_file_to_txt(path: str, options: dict) -> FileResult:
             body = '\n\n'.join(chunks) + '\n'
             detail = f'离线 OCR 识别 {len(page_texts)} 页（有效 {non_empty} 页）'
         else:
-            from PIL import Image, ImageOps
-            with Image.open(path) as raw:
-                im = ImageOps.exif_transpose(raw).convert('RGB')
-            if preprocess:
-                from engine.ocr_layout import preprocess_scan_image
-                im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
-            body = ocr_image_to_text(im)
-            if not body.strip():
+            st, img_iter, reason = _iter_scan_page_images(path, target_dpi=240)
+            if st != 'ok':
+                return FileResult(path, st, reason)
+            chunks = []
+            non_empty = 0
+            total_frames = 0
+            for pno, im in enumerate(img_iter, 1):
+                if cancel_fn and cancel_fn():
+                    return FileResult(path, 'skipped', '已取消离线 OCR')
+                total_frames += 1
+                try:
+                    if preprocess:
+                        from engine.ocr_layout import preprocess_scan_image
+                        im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
+                    txt = ocr_image_to_text(im)
+                    if txt.strip():
+                        non_empty += 1
+                    chunks.append((pno, txt))
+                finally:
+                    try:
+                        im.close()
+                    except Exception:
+                        pass
+            if non_empty == 0:
                 return FileResult(path, 'skipped', '未识别到文字')
-            detail = f'离线 OCR 识别 {len(body.splitlines())} 行文字'
+            if total_frames == 1:
+                body = chunks[0][1]
+                detail = f'离线 OCR 识别 {len(body.splitlines())} 行文字'
+            else:
+                body = '\n\n'.join(f'--- 第 {pno} 页 ---\n{txt}'.rstrip() for pno, txt in chunks) + '\n'
+                detail = f'离线 OCR 识别 {total_frames} 帧（有效 {non_empty} 帧）'
 
         def _save(dst):
             with open(dst, 'w', encoding='utf-8', newline='\n') as fh:
@@ -321,32 +355,54 @@ def ocr_file_to_txt(path: str, options: dict) -> FileResult:
         return FileResult(path, 'fail', f'离线 OCR 失败: {exc}')
 
 
-def _load_scan_page_images(path: str, target_dpi: int = 240) -> tuple[str, list, str]:
-    """统一读取图片或扫描 PDF 每页为 RGB PIL.Image 列表。"""
+def _iter_scan_page_images(path: str, target_dpi: int = 240):
+    """流式逐页/逐帧生成 RGB PIL.Image，避免多页高分辨率扫描件撑爆内存（支持多页 TIFF）。"""
     ext = os.path.splitext(path)[1].lower()
     if ext in IMG_OCR_EXTS:
-        from PIL import Image, ImageOps
-        with Image.open(path) as raw:
-            im = ImageOps.exif_transpose(raw).convert('RGB')
-        return 'ok', [im], ''
+        from PIL import Image, ImageOps, ImageSequence
+
+        def _img_gen():
+            with Image.open(path) as raw:
+                n_frames = int(getattr(raw, 'n_frames', 1) or 1)
+                if ext in ('.tif', '.tiff') and n_frames > 1:
+                    for frame in ImageSequence.Iterator(raw):
+                        yield ImageOps.exif_transpose(frame).convert('RGB')
+                else:
+                    yield ImageOps.exif_transpose(raw).convert('RGB')
+
+        return 'ok', _img_gen(), ''
     if ext == '.pdf':
         import pymupdf
         doc = pymupdf.open(path)
-        try:
+        if doc.is_encrypted:
+            try:
+                doc.authenticate('')
+            except Exception:
+                pass
             if doc.is_encrypted:
-                try:
-                    doc.authenticate('')
-                except Exception:
-                    pass
-                if doc.is_encrypted:
-                    return 'fail', [], 'PDF 已加密，请先解密后再执行 OCR'
-            if len(doc) == 0:
-                return 'skipped', [], 'PDF 无页面'
-            imgs = [_render_pdf_page_image(pg, target_dpi=target_dpi) for pg in doc]
-            return 'ok', imgs, ''
-        finally:
+                doc.close()
+                return 'fail', iter(()), 'PDF 已加密，请先解密后再执行 OCR'
+        if len(doc) == 0:
             doc.close()
-    return 'skipped', [], f'OCR 暂不支持 {ext}'
+            return 'skipped', iter(()), 'PDF 无页面'
+
+        def _pdf_gen():
+            try:
+                for pg in doc:
+                    yield _render_pdf_page_image(pg, target_dpi=target_dpi)
+            finally:
+                doc.close()
+
+        return 'ok', _pdf_gen(), ''
+    return 'skipped', iter(()), f'OCR 暂不支持 {ext}'
+
+
+def _load_scan_page_images(path: str, target_dpi: int = 240) -> tuple[str, list, str]:
+    """统一读取图片或扫描 PDF 每页为 RGB PIL.Image 列表（保留兼容包装）。"""
+    st, gen, reason = _iter_scan_page_images(path, target_dpi=target_dpi)
+    if st != 'ok':
+        return st, [], reason
+    return 'ok', list(gen), ''
 
 
 def _resolve_ai_vision_config(options: dict) -> dict:
@@ -472,10 +528,11 @@ def ocr_file_to_excel(path: str, options: dict) -> FileResult:
         stem = os.path.splitext(os.path.basename(path))[0]
         out = _uniq_path(os.path.join(out_dir, f'{stem}_ocr.xlsx'))
 
-    st, page_imgs, reason = _load_scan_page_images(path, target_dpi=240)
+    st, page_imgs, reason = _iter_scan_page_images(path, target_dpi=240)
     if st != 'ok':
         return FileResult(path, st, reason)
 
+    cancel_fn = options.get('_cancel')
     use_vision = bool(options.get('use_ai_vision', False))
     preprocess = bool(options.get('ocr_preprocess', True))
     table_mode = str(options.get('ocr_table_mode', 'auto') or 'auto').strip().lower()
@@ -505,61 +562,53 @@ def ocr_file_to_excel(path: str, options: dict) -> FileResult:
         deskew_cnt = 0
 
         for pno, raw_im in enumerate(page_imgs, 1):
+            if cancel_fn and cancel_fn():
+                return FileResult(path, 'skipped', '已取消 OCR 转 Excel')
             im = raw_im
-            if preprocess:
-                im, meta = preprocess_scan_image(im, enhance=True, deskew=True)
-                if abs(meta.get('angle', 0.0)) >= 0.45:
-                    deskew_cnt += 1
+            try:
+                if preprocess:
+                    im, meta = preprocess_scan_image(im, enhance=True, deskew=True)
+                    if abs(meta.get('angle', 0.0)) >= 0.45:
+                        deskew_cnt += 1
 
-            if use_vision:
-                vres = ai_vision_extract_page(im, 'excel', vision_cfg, client_fn=vision_fn)
-                for tidx, tbl in enumerate(vres.get('tables') or (), 1):
-                    rows = tbl.get('rows') or []
-                    if not any(any(str(c or '').strip() for c in r) for r in rows):
-                        continue
-                    extracted_tables.append({
-                        'sheet': tbl.get('title') or (f'第{pno}页' if tidx == 1 else f'第{pno}页_{tidx}'),
-                        'rows': rows,
-                        'merges': list(tbl.get('merges') or []),
-                        'col_widths': [],
-                    })
-                continue
+                if use_vision:
+                    vres = ai_vision_extract_page(im, 'excel', vision_cfg, client_fn=vision_fn)
+                    for tidx, tbl in enumerate(vres.get('tables') or (), 1):
+                        rows = tbl.get('rows') or []
+                        if not any(any(str(c or '').strip() for c in r) for r in rows):
+                            continue
+                        extracted_tables.append({
+                            'sheet': tbl.get('title') or (f'第{pno}页' if tidx == 1 else f'第{pno}页_{tidx}'),
+                            'rows': rows,
+                            'merges': list(tbl.get('merges') or []),
+                            'col_widths': [],
+                        })
+                    continue
 
-            boxes = ocr_image_boxes(im)
-            if not boxes:
-                continue
+                boxes = ocr_image_boxes(im)
+                if not boxes:
+                    continue
 
-            page_added = 0
-            consumed_all: set[int] = set()
-            if table_mode in ('auto', 'bordered'):
-                arr = np.asarray(im)
-                btables = detect_bordered_tables(arr)
-                for btbl in btables:
-                    grid, merges, consumed, col_widths = fill_bordered_table(btbl, boxes)
-                    if not grid or not any(cell.strip() for row in grid for cell in row):
-                        continue
-                    consumed_all.update(consumed)
-                    page_added += 1
-                    extracted_tables.append({
-                        'sheet': f'第{pno}页' if page_added == 1 else f'第{pno}页_表{page_added}',
-                        'rows': grid,
-                        'merges': merges,
-                        'col_widths': col_widths,
-                    })
+                page_added = 0
+                consumed_all: set[int] = set()
+                if table_mode in ('auto', 'bordered'):
+                    arr = np.asarray(im)
+                    btables = detect_bordered_tables(arr)
+                    for btbl in btables:
+                        grid, merges, consumed, col_widths = fill_bordered_table(btbl, boxes)
+                        if not grid or not any(cell.strip() for row in grid for cell in row):
+                            continue
+                        consumed_all.update(consumed)
+                        page_added += 1
+                        extracted_tables.append({
+                            'sheet': f'第{pno}页' if page_added == 1 else f'第{pno}页_表{page_added}',
+                            'rows': grid,
+                            'merges': merges,
+                            'col_widths': col_widths,
+                        })
 
-            if table_mode == 'borderless':
-                bl = extract_borderless_table(boxes, im.width, im.height)
-                if bl and bl.get('rows'):
-                    extracted_tables.append({
-                        'sheet': f'第{pno}页',
-                        'rows': bl['rows'],
-                        'merges': [],
-                        'col_widths': bl.get('col_widths') or [],
-                    })
-            elif table_mode == 'auto':
-                rem_boxes = [box for idx, box in enumerate(boxes) if idx not in consumed_all]
-                if page_added == 0:
-                    bl = extract_borderless_table(rem_boxes, im.width, im.height)
+                if table_mode == 'borderless':
+                    bl = extract_borderless_table(boxes, im.width, im.height)
                     if bl and bl.get('rows'):
                         extracted_tables.append({
                             'sheet': f'第{pno}页',
@@ -567,16 +616,33 @@ def ocr_file_to_excel(path: str, options: dict) -> FileResult:
                             'merges': [],
                             'col_widths': bl.get('col_widths') or [],
                         })
-                elif rem_boxes:
-                    bl = extract_borderless_table(rem_boxes, im.width, im.height)
-                    if bl and bl.get('is_tabular') and bl.get('rows'):
-                        page_added += 1
-                        extracted_tables.append({
-                            'sheet': f'第{pno}页_表{page_added}',
-                            'rows': bl['rows'],
-                            'merges': [],
-                            'col_widths': bl.get('col_widths') or [],
-                        })
+                elif table_mode == 'auto':
+                    rem_boxes = [box for idx, box in enumerate(boxes) if idx not in consumed_all]
+                    if page_added == 0:
+                        bl = extract_borderless_table(rem_boxes, im.width, im.height)
+                        if bl and bl.get('rows'):
+                            extracted_tables.append({
+                                'sheet': f'第{pno}页',
+                                'rows': bl['rows'],
+                                'merges': [],
+                                'col_widths': bl.get('col_widths') or [],
+                            })
+                    elif rem_boxes:
+                        bl = extract_borderless_table(rem_boxes, im.width, im.height)
+                        if bl and bl.get('is_tabular') and bl.get('rows'):
+                            page_added += 1
+                            extracted_tables.append({
+                                'sheet': f'第{pno}页_表{page_added}',
+                                'rows': bl['rows'],
+                                'merges': [],
+                                'col_widths': bl.get('col_widths') or [],
+                            })
+            finally:
+                for _h in {raw_im, im}:
+                    try:
+                        _h.close()
+                    except Exception:
+                        pass
 
         if not extracted_tables:
             return FileResult(path, 'skipped', '未识别到可导出的表格或文字')
@@ -679,10 +745,11 @@ def ocr_file_to_docx(path: str, options: dict) -> FileResult:
         stem = os.path.splitext(os.path.basename(path))[0]
         out = _uniq_path(os.path.join(out_dir, f'{stem}_ocr.docx'))
 
-    st, page_imgs, reason = _load_scan_page_images(path, target_dpi=240)
+    st, page_imgs, reason = _iter_scan_page_images(path, target_dpi=240)
     if st != 'ok':
         return FileResult(path, st, reason)
 
+    cancel_fn = options.get('_cancel')
     use_vision = bool(options.get('use_ai_vision', False))
     preprocess = bool(options.get('ocr_preprocess', True))
 
@@ -703,18 +770,29 @@ def ocr_file_to_docx(path: str, options: dict) -> FileResult:
         n_tables = 0
         n_paras = 0
         valid_pages = 0
+        total_pages = 0
 
         for pno, raw_im in enumerate(page_imgs, 1):
+            if cancel_fn and cancel_fn():
+                return FileResult(path, 'skipped', '已取消 OCR 转 Word')
+            total_pages += 1
             im = raw_im
-            if preprocess:
-                im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
+            try:
+                if preprocess:
+                    im, _ = preprocess_scan_image(im, enhance=True, deskew=True)
 
-            if use_vision:
-                vres = ai_vision_extract_page(im, 'word', vision_cfg, client_fn=vision_fn)
-                blocks = vres.get('blocks') or []
-            else:
-                boxes = ocr_image_boxes(im)
-                blocks = reconstruct_page_blocks(np.asarray(im), boxes) if boxes else []
+                if use_vision:
+                    vres = ai_vision_extract_page(im, 'word', vision_cfg, client_fn=vision_fn)
+                    blocks = vres.get('blocks') or []
+                else:
+                    boxes = ocr_image_boxes(im)
+                    blocks = reconstruct_page_blocks(np.asarray(im), boxes) if boxes else []
+            finally:
+                for _h in {raw_im, im}:
+                    try:
+                        _h.close()
+                    except Exception:
+                        pass
 
             if not blocks:
                 continue
@@ -758,8 +836,8 @@ def ocr_file_to_docx(path: str, options: dict) -> FileResult:
         parts = [f'{n_paras} 段文字']
         if n_tables:
             parts.append(f'{n_tables} 个表格')
-        if len(page_imgs) > 1:
-            parts.insert(0, f'{valid_pages}/{len(page_imgs)} 页')
+        if total_pages > 1:
+            parts.insert(0, f'{valid_pages}/{total_pages} 页')
         return FileResult(path, 'ok', f'{mode_tag} 转 Word（{"，".join(parts)}）', out)
     except Exception as exc:
         return FileResult(path, 'fail', f'识别转 Word 失败: {exc}')

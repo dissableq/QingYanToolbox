@@ -93,8 +93,10 @@ def _decorate_thumb(
     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
     accent = QColor(getattr(theme, 'ACCENT', '#0F6B6B'))
+    fail_c = QColor(getattr(theme, 'FAILC', '#DC2626'))
     line_c = QColor(getattr(theme, 'c', {}).get('LINE2', '#CAD4CF'))
     muted_c = QColor(getattr(theme, 'MUTED', '#647471'))
+    dark = getattr(theme, 'mode', 'light') == 'dark'
 
     rot_im = _rotate_pil_cw(raw_im, rotation) if raw_im is not None else None
     if rot_im is not None:
@@ -134,21 +136,27 @@ def _decorate_thumb(
     border_pen = QPen(line_c, 1.0)
     if badge == 'delete':
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(220, 38, 38, 52))
+        fill_del = QColor(fail_c)
+        fill_del.setAlpha(64 if dark else 52)
+        p.setBrush(fill_del)
         p.drawRect(paper_rect)
-        red_c = QColor('#DC2626')
-        p.setPen(QPen(red_c, 2.2))
+        p.setPen(QPen(fail_c, 2.2))
         p.drawLine(paper_rect.topLeft(), paper_rect.bottomRight())
         p.drawLine(paper_rect.topRight(), paper_rect.bottomLeft())
-        border_pen = QPen(red_c, 2.0)
+        border_pen = QPen(fail_c, 2.0)
     elif badge == 'insert':
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(15, 107, 107, 36))
+        fill_ins = QColor(accent)
+        fill_ins.setAlpha(48 if dark else 36)
+        p.setBrush(fill_ins)
         p.drawRect(paper_rect)
         border_pen = QPen(accent, 2.5)
     elif badge == 'dim':
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(240, 244, 243, 145))
+        dim_hex = getattr(theme, 'c', {}).get('PAPER2', '#F0F4F3')
+        dim_c = QColor(dim_hex)
+        dim_c.setAlpha(155 if dark else 145)
+        p.setBrush(dim_c)
         p.drawRect(paper_rect)
 
     p.setBrush(Qt.NoBrush)
@@ -252,6 +260,9 @@ class PdfOrganizerDialog(QDialog):
         self._req_seq = 0
         self._closing = False
         self._syncing_list = False
+        self._dirty = False
+        self._undo_stack: list[tuple[list[dict], set[int]]] = []
+        self._redo_stack: list[tuple[list[dict], set[int]]] = []
 
         self.setObjectName('pdfOrganizerDialog')
         self.setWindowTitle('PDF 可视化页面整理工作台')
@@ -327,6 +338,8 @@ class PdfOrganizerDialog(QDialog):
         self.split_mark_btn = _tbtn('设/撤拆分点', self._toggle_split_mark, '在选中页右侧设置或取消拆文件断点（虚线标记）')
         self.clear_splits_btn = _tbtn('清空拆分点', self._clear_split_marks, '清除所有拆分断点标记')
         self.reverse_btn = _tbtn('全部倒序', self._reverse_all, '把当前全部页面顺序前后倒转')
+        self.undo_btn = _tbtn('撤销', self._undo_edit, '撤销上一次整理操作 (Ctrl+Z)')
+        self.redo_btn = _tbtn('重做', self._redo_edit, '重做已撤销的操作 (Ctrl+Y)')
         self.inspect_btn = _tbtn('放大查看', self._inspect_selected, '双击页面或点击此按钮高清查看单页详情')
         trow.addStretch(1)
         tv.addLayout(trow)
@@ -359,6 +372,8 @@ class PdfOrganizerDialog(QDialog):
         self.page_list.itemDoubleClicked.connect(lambda _it: self._inspect_selected())
         self.page_list.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self._on_rows_moved))
         self._del_shortcut = QShortcut(QKeySequence.Delete, self.page_list, self._delete_selected)
+        self._undo_shortcut = QShortcut(QKeySequence('Ctrl+Z'), self, self._undo_edit)
+        self._redo_shortcut = QShortcut(QKeySequence('Ctrl+Y'), self, self._redo_edit)
         gv.addWidget(self.page_list, 1)
 
         hint_lbl = QLabel(
@@ -533,6 +548,48 @@ class PdfOrganizerDialog(QDialog):
             if 0 <= i < len(self._pages)
         }
 
+    def _snapshot_state(self) -> tuple[list[dict], set[int]]:
+        return ([dict(p) for p in self._pages], set(self._split_uids))
+
+    def _push_undo(self):
+        self._undo_stack.append(self._snapshot_state())
+        if len(self._undo_stack) > 40:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._dirty = True
+
+    def _undo_edit(self):
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(self._snapshot_state())
+        pages, splits = self._undo_stack.pop()
+        self._pages = [dict(p) for p in pages]
+        self._split_uids = set(splits)
+        self._dirty = bool(self._undo_stack)
+        self._rebuild_list()
+
+    def _redo_edit(self):
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(self._snapshot_state())
+        pages, splits = self._redo_stack.pop()
+        self._pages = [dict(p) for p in pages]
+        self._split_uids = set(splits)
+        self._dirty = True
+        self._rebuild_list()
+
+    def _update_single_item(self, idx: int):
+        if not (0 <= idx < len(self._pages) and idx < self.page_list.count()):
+            return
+        spec = self._pages[idx]
+        it = self.page_list.item(idx)
+        if it is None:
+            return
+        split_after = spec['uid'] in self._split_uids and idx < len(self._pages) - 1
+        pm = _decorate_thumb(spec.get('thumb'), spec.get('rotation', 0), split_after, self._theme)
+        it.setIcon(QIcon(pm))
+        it.setText(self._format_card_caption(idx + 1, spec, split_after))
+
     def _on_rows_moved(self):
         if self._syncing_list:
             return
@@ -543,6 +600,7 @@ class PdfOrganizerDialog(QDialog):
             if uid in uid_map:
                 new_pages.append(uid_map[uid])
         if len(new_pages) == len(self._pages) and [p['uid'] for p in new_pages] != [p['uid'] for p in self._pages]:
+            self._push_undo()
             sel = self._selected_uids()
             self._pages = new_pages
             self._rebuild_list(select_uids=sel)
@@ -575,6 +633,10 @@ class PdfOrganizerDialog(QDialog):
         self.clear_splits_btn.setEnabled(valid_cuts > 0)
         self.split_export_btn.setEnabled(n >= 2 and valid_cuts > 0)
         self.reverse_btn.setEnabled(n >= 2)
+        if hasattr(self, 'undo_btn'):
+            self.undo_btn.setEnabled(bool(self._undo_stack))
+        if hasattr(self, 'redo_btn'):
+            self.redo_btn.setEnabled(bool(self._redo_stack))
         self.export_btn.setEnabled(n >= 1)
 
     # ----------------------------------------------------------- 页面操作
@@ -632,11 +694,12 @@ class PdfOrganizerDialog(QDialog):
         sel = self._selected_indices()
         if not sel:
             return
-        sel_uids = set()
+        self._push_undo()
         for i in sel:
             self._pages[i]['rotation'] = (int(self._pages[i].get('rotation') or 0) + delta_deg) % 360
-            sel_uids.add(self._pages[i]['uid'])
-        self._rebuild_list(select_uids=sel_uids)
+            self._update_single_item(i)
+        self._update_status()
+        self._update_buttons()
 
     def _move_selected(self, delta: int):
         sel = self._selected_indices()
@@ -646,6 +709,7 @@ class PdfOrganizerDialog(QDialog):
         nxt = idx + delta
         if not (0 <= nxt < len(self._pages)):
             return
+        self._push_undo()
         self._pages[idx], self._pages[nxt] = self._pages[nxt], self._pages[idx]
         uid = self._pages[nxt]['uid']
         self._rebuild_list(select_uids={uid})
@@ -654,6 +718,7 @@ class PdfOrganizerDialog(QDialog):
         sel = self._selected_indices()
         if not sel:
             return
+        self._push_undo()
         new_sel: set[int] = set()
         offset = 0
         for orig_i in sel:
@@ -667,6 +732,7 @@ class PdfOrganizerDialog(QDialog):
         self._rebuild_list(select_uids=new_sel)
 
     def _insert_blank_page(self, before: bool = False):
+        self._push_undo()
         sel = self._selected_indices()
         if sel:
             insert_at = sel[0] if before else (sel[-1] + 1)
@@ -690,6 +756,7 @@ class PdfOrganizerDialog(QDialog):
         sel = self._selected_indices()
         if not sel:
             return
+        self._push_undo()
         del_uids = {self._pages[i]['uid'] for i in sel}
         self._pages = [p for p in self._pages if p['uid'] not in del_uids]
         self._split_uids -= del_uids
@@ -703,22 +770,28 @@ class PdfOrganizerDialog(QDialog):
         sel = [i for i in self._selected_indices() if i < len(self._pages) - 1]
         if not sel:
             return
-        sel_uids = self._selected_uids()
+        self._push_undo()
         for i in sel:
             uid = self._pages[i]['uid']
             if uid in self._split_uids:
                 self._split_uids.remove(uid)
             else:
                 self._split_uids.add(uid)
-        self._rebuild_list(select_uids=sel_uids)
+            self._update_single_item(i)
+        self._update_status()
+        self._update_buttons()
 
     def _clear_split_marks(self):
+        if not self._split_uids:
+            return
+        self._push_undo()
         self._split_uids.clear()
         self._rebuild_list()
 
     def _reverse_all(self):
         if len(self._pages) < 2:
             return
+        self._push_undo()
         sel = self._selected_uids()
         self._pages.reverse()
         self._rebuild_list(select_uids=sel)
@@ -790,6 +863,7 @@ class PdfOrganizerDialog(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         if res.status == 'ok':
+            self._dirty = False
             if hasattr(self._main, 'show_toast'):
                 self._main.show_toast('已保存：' + os.path.basename(res.output), tone='ok')
             QMessageBox.information(self, '青雁批量工具箱', f'{res.detail}\n保存路径：{res.output}')
@@ -821,6 +895,7 @@ class PdfOrganizerDialog(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         if res.status == 'ok':
+            self._dirty = False
             if hasattr(self._main, 'show_toast'):
                 self._main.show_toast(f'已拆分为 {len(res.outputs or [])} 个 PDF', tone='ok')
             QMessageBox.information(self, '青雁批量工具箱', f'{res.detail}\n输出目录：{out_dir}')
@@ -849,11 +924,27 @@ class PdfOrganizerDialog(QDialog):
             else:
                 w.deleteLater()
 
+    def _confirm_discard_if_dirty(self) -> bool:
+        if not getattr(self, '_dirty', False) or self._closing:
+            return True
+        if os.environ.get('QT_QPA_PLATFORM', '').lower() == 'offscreen':
+            return True
+        ret = QMessageBox.question(
+            self, '青雁批量工具箱',
+            '当前页面整理有尚未导出的修改，确定关闭并放弃修改吗？',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return ret == QMessageBox.Yes
+
     def done(self, r: int):
+        if r == QDialog.Rejected and not self._confirm_discard_if_dirty():
+            return
         self._cleanup()
         super().done(r)
 
     def closeEvent(self, event):
+        if not self._confirm_discard_if_dirty():
+            event.ignore()
+            return
         self._cleanup()
         super().closeEvent(event)
 

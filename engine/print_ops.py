@@ -750,19 +750,55 @@ def gdi_print_text(
 
         seq = _build_copy_sequence(pages, copies, norm['collate'])
         dc.StartDoc(doc_name, output) if output else dc.StartDoc(doc_name)
+        doc_started = True
         printed = 0
-        for pg in seq:
-            dc.StartPage()
-            _select_cjk_font(dc, dpi, font_pt)
-            y = margin
-            for ln in pg:
-                if ln:
-                    dc.TextOut(margin, y, ln)
-                y += line_h
-            dc.EndPage()
-            printed += 1
-        dc.EndDoc()
-        return printed
+        old_font = None
+        font_handle = None
+        try:
+            import win32gui
+            old_font = _select_cjk_font(dc, dpi, font_pt)
+            font_handle = win32gui.GetCurrentObject(dc.GetHandleOutput(), 6)  # OBJ_FONT
+        except Exception:
+            pass
+        try:
+            for pg in seq:
+                dc.StartPage()
+                if font_handle:
+                    try:
+                        import win32gui
+                        win32gui.SelectObject(dc.GetHandleOutput(), font_handle)
+                    except Exception:
+                        pass
+                y = margin
+                for ln in pg:
+                    if ln:
+                        dc.TextOut(margin, y, ln)
+                    y += line_h
+                dc.EndPage()
+                printed += 1
+            dc.EndDoc()
+            doc_started = False
+            return printed
+        except Exception:
+            if doc_started:
+                try:
+                    dc.AbortDoc()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if old_font is not None:
+                try:
+                    import win32gui
+                    win32gui.SelectObject(dc.GetHandleOutput(), old_font)
+                except Exception:
+                    pass
+            if font_handle is not None and font_handle != old_font:
+                try:
+                    import win32gui
+                    win32gui.DeleteObject(font_handle)
+                except Exception:
+                    pass
     finally:
         try:
             dc.DeleteDC()
@@ -853,29 +889,38 @@ def gdi_print_images(
         eff_margin = _effective_margin_mm(norm, doc_kind, is_nup=False)
         seq = _build_copy_sequence(images, copies, norm['collate'])
         dc.StartDoc(doc_name, output) if output else dc.StartDoc(doc_name)
+        doc_started = True
         printed = 0
         from PIL import ImageWin
-
-        for im in seq:
-            if norm['color_mode'] == 'grayscale' and im.mode != 'L':
-                im = im.convert('L')
-            elif norm['color_mode'] != 'grayscale' and im.mode not in ('RGB', 'L'):
-                im = im.convert('RGB')
-            dc.StartPage()
-            _configure_gdi_quality(dc)
-            if precomposed:
-                ImageWin.Dib(im).draw(dc.GetHandleOutput(), (0, 0, page_w, page_h))
-            else:
-                _draw_image(
-                    dc, im, page_w, page_h, dpi,
-                    scale_mode=norm['scale_mode'],
-                    margin_mm=eff_margin,
-                    color_mode=norm['color_mode'],
-                )
-            dc.EndPage()
-            printed += 1
-        dc.EndDoc()
-        return printed
+        try:
+            for im in seq:
+                if norm['color_mode'] == 'grayscale' and im.mode != 'L':
+                    im = im.convert('L')
+                elif norm['color_mode'] != 'grayscale' and im.mode not in ('RGB', 'L'):
+                    im = im.convert('RGB')
+                dc.StartPage()
+                _configure_gdi_quality(dc)
+                if precomposed:
+                    ImageWin.Dib(im).draw(dc.GetHandleOutput(), (0, 0, page_w, page_h))
+                else:
+                    _draw_image(
+                        dc, im, page_w, page_h, dpi,
+                        scale_mode=norm['scale_mode'],
+                        margin_mm=eff_margin,
+                        color_mode=norm['color_mode'],
+                    )
+                dc.EndPage()
+                printed += 1
+            dc.EndDoc()
+            doc_started = False
+            return printed
+        except Exception:
+            if doc_started:
+                try:
+                    dc.AbortDoc()
+                except Exception:
+                    pass
+            raise
     finally:
         try:
             dc.DeleteDC()
@@ -1001,27 +1046,37 @@ def _gdi_print_pdf_streaming(
 
             seq = _build_copy_sequence(sel_idx, norm['copies'], norm['collate'])
             dc.StartDoc(doc_name, output) if output else dc.StartDoc(doc_name)
+            doc_started = True
             printed = 0
             last_idx = None
             last_im = None
-            for idx in seq:
-                if idx != last_idx or last_im is None:
-                    pix = doc[idx].get_pixmap(dpi=render_dpi, colorspace=cs, alpha=False)
-                    im = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-                    last_im = _rotate_pil_cw(im, rotation)
-                    last_idx = idx
-                dc.StartPage()
-                _configure_gdi_quality(dc)
-                _draw_image(
-                    dc, last_im, page_w, page_h, dev_dpi,
-                    scale_mode=norm['scale_mode'],
-                    margin_mm=eff_margin,
-                    color_mode=norm['color_mode'],
-                )
-                dc.EndPage()
-                printed += 1
-            dc.EndDoc()
-            return printed, eff_orient
+            try:
+                for idx in seq:
+                    if idx != last_idx or last_im is None:
+                        pix = doc[idx].get_pixmap(dpi=render_dpi, colorspace=cs, alpha=False)
+                        im = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                        last_im = _rotate_pil_cw(im, rotation)
+                        last_idx = idx
+                    dc.StartPage()
+                    _configure_gdi_quality(dc)
+                    _draw_image(
+                        dc, last_im, page_w, page_h, dev_dpi,
+                        scale_mode=norm['scale_mode'],
+                        margin_mm=eff_margin,
+                        color_mode=norm['color_mode'],
+                    )
+                    dc.EndPage()
+                    printed += 1
+                dc.EndDoc()
+                doc_started = False
+                return printed, eff_orient
+            except Exception:
+                if doc_started:
+                    try:
+                        dc.AbortDoc()
+                    except Exception:
+                        pass
+                raise
         finally:
             try:
                 dc.DeleteDC()
@@ -1103,7 +1158,11 @@ def _resolve_office_pdf(
         if office_cache_dir:
             os.makedirs(office_cache_dir, exist_ok=True)
             sub = tempfile.mkdtemp(prefix='qyprev_', dir=office_cache_dir)
-            pdf_path = _office_to_pdf(path, sub)
+            try:
+                pdf_path = _office_to_pdf(path, sub)
+            except Exception:
+                shutil.rmtree(sub, ignore_errors=True)
+                raise
             office_pdf_cache[key] = pdf_path
             return pdf_path, None
     workdir = tempfile.mkdtemp(prefix='qyprint_')
@@ -1897,6 +1956,7 @@ def export_print_sheets_to_pdf(
     export_dpi: int | None = None,
     office_pdf_cache: dict[str, str] | None = None,
     office_cache_dir: str | None = None,
+    cancel_check=None,
 ) -> FileResult:
     """将当前打印排版/拼版/旋转后的完整纸张效果直接导出为单个 PDF 文件。"""
     target = os.path.abspath(out_pdf_path)
@@ -1916,9 +1976,13 @@ def export_print_sheets_to_pdf(
             max_sheets=0,
             office_pdf_cache=office_pdf_cache,
             office_cache_dir=office_cache_dir,
+            cancel_check=cancel_check,
         )
     except Exception as exc:
         return FileResult(target, 'fail', type(exc).__name__ + ': ' + str(exc))
+
+    if res.get('cancelled'):
+        return FileResult(target, 'skipped', '已取消导出拼版 PDF')
 
     sheets = res.get('sheets') or []
     metas = res.get('sheet_meta') or []
@@ -1931,6 +1995,9 @@ def export_print_sheets_to_pdf(
     out_doc = pymupdf.open()
     try:
         for sheet_im, meta in zip(sheets, metas):
+            if cancel_check and cancel_check():
+                out_doc.close()
+                return FileResult(target, 'skipped', '已取消导出拼版 PDF')
             pw_mm, ph_mm = meta.get('paper_mm', (210.0, 297.0))
             w_pt = max(72.0, float(pw_mm) * 72.0 / 25.4)
             h_pt = max(72.0, float(ph_mm) * 72.0 / 25.4)
