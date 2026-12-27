@@ -365,9 +365,15 @@ class FunctionPage(QWidget):
             self._files_timer.setInterval(280)
             self._files_timer.timeout.connect(self._refresh_file_stats)
         self._files_timer.start()
-        # 选文件/选文件夹/拖放这类"一次性确定"的变更需要立刻反映到计数上,
-        # 否则用户点完按钮要等 0.3 秒才看到数字
-        if getattr(self, '_files_immediate', False):
+        # 选文件/选文件夹/拖放、清空或直接传入具体文件路径(无目录遍历开销)时立刻刷新,
+        # 目录输入仍走 280ms 防抖避免大目录逐字符卡顿
+        raw = self.file_edit.text().strip()
+        parts = [p.strip() for p in raw.split('||') if p.strip()] if raw else []
+        quick_files = (
+            not parts
+            or (len(parts) <= 50 and all(os.path.isfile(p) for p in parts))
+        )
+        if getattr(self, '_files_immediate', False) or quick_files:
             self._refresh_file_stats()
 
     def _refresh_file_stats(self):

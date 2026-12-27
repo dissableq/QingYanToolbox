@@ -317,6 +317,17 @@ class TestDeadCodeAndFileFilters(unittest.TestCase):
             self.assertEqual(total, 2)
             self.assertTrue(os.path.isfile(merged))
 
+        # 4) Every _refresh_file_list override under app/ must accept (self, files=None).
+        bad_refresh_sigs = []
+        for py in sorted((ROOT / 'app').rglob('*.py')):
+            tree = ast.parse(py.read_text(encoding='utf-8'), filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == '_refresh_file_list':
+                    pos_count = len(node.args.posonlyargs) + len(node.args.args)
+                    if pos_count < 2 and node.args.vararg is None:
+                        bad_refresh_sigs.append((py.relative_to(ROOT).as_posix(), node.lineno, pos_count))
+        self.assertEqual(bad_refresh_sigs, [], msg=f'_refresh_file_list signature drift: {bad_refresh_sigs}')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

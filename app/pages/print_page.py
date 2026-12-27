@@ -658,12 +658,13 @@ class PrintPage(FunctionPage):
         key = os.path.normcase(os.path.abspath(path))
         return int(getattr(self, '_file_rotations', {}).get(key, 0) or 0)
 
-    def _refresh_file_list(self):
+    def _refresh_file_list(self, files=None):
         self.file_list.clear()
-        try:
-            files = self.current_files()
-        except Exception:
-            files = []
+        if files is None:
+            try:
+                files = self.current_files()
+            except Exception:
+                files = []
         for idx, f in enumerate(files, 1):
             try:
                 size = os.path.getsize(f)
