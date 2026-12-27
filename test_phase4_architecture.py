@@ -180,6 +180,12 @@ class TestHeadlessPipelineAndCli(unittest.TestCase):
 
             code = f"""
 import os, sys, json
+class _BlockPySide6:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == 'PySide6' or fullname.startswith('PySide6.'):
+            raise AssertionError('Attempted to import PySide6 in headless mode: ' + fullname)
+        return None
+sys.meta_path.insert(0, _BlockPySide6())
 sys.path.insert(0, {str(ROOT)!r})
 from engine.pipeline_runner import run_pipeline_headless
 res = run_pipeline_headless('demo', [{src!r}], steps={steps!r}, records_dir={os.path.join(td, 'recs')!r})
@@ -245,6 +251,71 @@ class TestDeadCodeAndFileFilters(unittest.TestCase):
             out2, err2 = file_picker_panel.match_file_filters([small, big], excluded=excl)
             self.assertEqual(out2, [small])
             self.assertEqual(err2, '')
+
+    def test_windows_ci_regressions(self):
+        # 1) WrapRow.addWidget calls on r1/r2 in ai_page.py must pass only 1 arg.
+        ai_tree = ast.parse((ROOT / 'app' / 'pages' / 'ai_page.py').read_text(encoding='utf-8'))
+        bad_wrap_calls = []
+        for node in ast.walk(ai_tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == 'addWidget'
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in ('r1', 'r2')
+                    and len(node.args) != 1):
+                bad_wrap_calls.append((node.lineno, node.func.value.id, len(node.args)))
+        self.assertEqual(bad_wrap_calls, [], msg=f'WrapRow.addWidget extra args: {bad_wrap_calls}')
+
+        # 2) ocr_ops.py must not put unhashable PIL.Image objects into a set literal.
+        ocr_tree = ast.parse((ROOT / 'engine' / 'ocr_ops.py').read_text(encoding='utf-8'))
+        bad_set_loops = [
+            node.lineno for node in ast.walk(ocr_tree)
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Set)
+        ]
+        self.assertEqual(bad_set_loops, [], msg=f'Set literal loop in ocr_ops.py: {bad_set_loops}')
+
+        # 3) archive_ops.pdf_merge_with_bookmarks must not double-close PyMuPDF docs.
+        from engine import archive_ops
+
+        class _StrictDoc:
+            def __init__(self, pages=0):
+                self._pages = pages
+                self.needs_pass = False
+                self.is_closed = False
+                self.toc = []
+
+            def __len__(self):
+                return self._pages
+
+            def insert_pdf(self, src):
+                self._pages += len(src)
+
+            def set_toc(self, toc):
+                self.toc = list(toc)
+
+            def save(self, dst, **_kw):
+                with open(dst, 'wb') as fh:
+                    fh.write(b'%PDF-1.4\n')
+
+            def close(self):
+                if self.is_closed:
+                    raise ValueError('document closed')
+                self.is_closed = True
+
+        fake_fitz = mock.MagicMock()
+        fake_fitz.open.side_effect = lambda path=None: _StrictDoc(pages=1 if path else 0)
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, 'a.pdf')
+            p2 = os.path.join(td, 'b.pdf')
+            merged = os.path.join(td, 'merged.pdf')
+            for p in (p1, p2):
+                with open(p, 'wb') as fh:
+                    fh.write(b'%PDF-1.4\n')
+            with mock.patch.dict(sys.modules, {'pymupdf': fake_fitz}):
+                out_p, total = archive_ops.pdf_merge_with_bookmarks([p1, p2], merged)
+            self.assertEqual(out_p, merged)
+            self.assertEqual(total, 2)
+            self.assertTrue(os.path.isfile(merged))
 
 
 if __name__ == '__main__':

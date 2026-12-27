@@ -21,15 +21,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, Optional
 
-try:
-    from PySide6.QtCore import QThread, Signal
-except ImportError:  # 允许无 GUI 环境下独立导入 FileResult / TaskSpec / collect_files
-    class QThread:  # type: ignore[no-redef]
-        def __init__(self, *args, **kwargs):
-            pass
-
-    def Signal(*args, **kwargs):  # type: ignore[no-redef]
-        return None
 from engine.store import _atomic_write, update_records_index
 from engine.backups import is_backup_path, walk_sources, remap
 from uuid import uuid4
@@ -63,203 +54,226 @@ class TaskSpec:
     preview_only: bool = False
 
 
-class BatchWorker(QThread):
-    """批量执行线程。file_done 逐文件推送, finished_all 汇总推送。
+def _build_batch_worker():
+    try:
+        from PySide6.QtCore import QThread, Signal
+    except ImportError:  # 允许无 GUI 环境下独立导入 FileResult / TaskSpec / collect_files
+        class QThread:  # type: ignore[no-redef]
+            def __init__(self, *args, **kwargs):
+                pass
 
-    v3 增强:
-    - progress(done, total, name, elapsed_sec): 供 ETA / 速度估算。
-    - 取消后剩余文件不再处理; 已处理结果仍写台账。
-    - 汇总撤销动作写入 undo_manifest_path, 供「撤销上次操作」。
-    """
+        def Signal(*args, **kwargs):  # type: ignore[no-redef]
+            return None
 
-    progress = Signal(int, int, str, float)   # 已完成数, 总数, 当前文件名, 已用秒
-    file_done = Signal(object)                # FileResult
-    finished_all = Signal(list, str)          # 全部 FileResult, task_id
-    cancelled = Signal()
+    class BatchWorker(QThread):
+        """批量执行线程。file_done 逐文件推送, finished_all 汇总推送。
 
-    def __init__(self, spec: TaskSpec, processor: Callable[[str, dict], FileResult],
-                 records_dir: str, undo_manifest_path: Optional[str] = None,
-                 max_workers: int = 1):
-        super().__init__()
-        self.spec = spec
-        self.processor = processor
-        self.records_dir = records_dir
-        self.undo_manifest_path = undo_manifest_path
-        self.max_workers = max(1, min(8, int(max_workers or 1)))
-        self._cancel = False
-        self.results: List[FileResult] = []
-        self.undo_actions: List[dict] = []
+        v3 增强:
+        - progress(done, total, name, elapsed_sec): 供 ETA / 速度估算。
+        - 取消后剩余文件不再处理; 已处理结果仍写台账。
+        - 汇总撤销动作写入 undo_manifest_path, 供「撤销上次操作」。
+        """
 
-    def cancel(self):
-        self._cancel = True
+        progress = Signal(int, int, str, float)   # 已完成数, 总数, 当前文件名, 已用秒
+        file_done = Signal(object)                # FileResult
+        finished_all = Signal(list, str)          # 全部 FileResult, task_id
+        cancelled = Signal()
 
-    def _effective_workers(self, total: int) -> int:
-        if self.max_workers <= 1 or total < 3 or self.spec.preview_only:
-            return 1
-        if self.spec.kind not in PARALLEL_SAFE_KINDS:
-            return 1
-        op_low = str(self.spec.options.get('op_name') or '').lower()
-        if any(kw in op_low for kw in _SEQUENTIAL_OP_KEYWORDS):
-            return 1
-        return min(self.max_workers, 8, total)
+        def __init__(self, spec: TaskSpec, processor: Callable[[str, dict], FileResult],
+                     records_dir: str, undo_manifest_path: Optional[str] = None,
+                     max_workers: int = 1):
+            super().__init__()
+            self.spec = spec
+            self.processor = processor
+            self.records_dir = records_dir
+            self.undo_manifest_path = undo_manifest_path
+            self.max_workers = max(1, min(8, int(max_workers or 1)))
+            self._cancel = False
+            self.results: List[FileResult] = []
+            self.undo_actions: List[dict] = []
 
-    def _run_one(self, f: str) -> tuple[FileResult, str]:
-        name = os.path.basename(f)
-        t1 = time.monotonic()
-        try:
-            r = self.processor(f, dict(self.spec.options))
-            if not isinstance(r, FileResult):
-                r = FileResult(path=str(f), status='ok', detail=str(r))
-            if r.status != 'fail':
-                for action in getattr(r, 'undo', []):
-                    if action.get('kind', 'move') == 'move':
-                        remap(action['src'], action['dst'])
-        except Exception as e:  # 单文件异常不影响后续
-            r = FileResult(path=str(f), status='fail',
-                           detail=type(e).__name__ + ': ' + str(e))
-        if not r.path:
-            r.path = str(f)
-        r.duration_sec = round(time.monotonic() - t1, 2)
-        return r, name
+        def cancel(self):
+            self._cancel = True
 
-    # ------------------------------------------------------------------ run
-    def run(self):
-        t0 = time.monotonic()
-        files = list(self.spec.files)
-        total = len(files)
-        done = ok = fail = skipped = 0
-        now = datetime.now()
-        task_id = now.strftime('%Y%m%d_%H%M%S_') + uuid4().hex[:10]
-        workers = self._effective_workers(total)
+        def _effective_workers(self, total: int) -> int:
+            if self.max_workers <= 1 or total < 3 or self.spec.preview_only:
+                return 1
+            if self.spec.kind not in PARALLEL_SAFE_KINDS:
+                return 1
+            op_low = str(self.spec.options.get('op_name') or '').lower()
+            if any(kw in op_low for kw in _SEQUENTIAL_OP_KEYWORDS):
+                return 1
+            return min(self.max_workers, 8, total)
 
-        def _record(r: FileResult, name: str):
-            nonlocal done, ok, fail, skipped
-            if r.status != 'fail' and r.undo:
-                self.undo_actions.extend(r.undo)
-            self.results.append(r)
-            if r.status == 'ok':
-                ok += 1
-            elif r.status == 'fail':
-                fail += 1
-            else:
-                skipped += 1
-            done += 1
-            self.file_done.emit(r)
-            self.progress.emit(done, total, name, time.monotonic() - t0)
+        def _run_one(self, f: str) -> tuple[FileResult, str]:
+            name = os.path.basename(f)
+            t1 = time.monotonic()
+            try:
+                r = self.processor(f, dict(self.spec.options))
+                if not isinstance(r, FileResult):
+                    r = FileResult(path=str(f), status='ok', detail=str(r))
+                if r.status != 'fail':
+                    for action in getattr(r, 'undo', []):
+                        if action.get('kind', 'move') == 'move':
+                            remap(action['src'], action['dst'])
+            except Exception as e:  # 单文件异常不影响后续
+                r = FileResult(path=str(f), status='fail',
+                               detail=type(e).__name__ + ': ' + str(e))
+            if not r.path:
+                r.path = str(f)
+            r.duration_sec = round(time.monotonic() - t1, 2)
+            return r, name
 
-        def _run_batch_seq():
-            for f in files:
-                if self._cancel:
-                    break
-                name = os.path.basename(f)
-                # 先发一次进度: 大文件(几百页 PDF)处理时长的分钟级里,
-                # 界面能显示正在处理谁, 而不是一直停在上一个文件的进度上
+        # ------------------------------------------------------------------ run
+        def run(self):
+            t0 = time.monotonic()
+            files = list(self.spec.files)
+            total = len(files)
+            done = ok = fail = skipped = 0
+            now = datetime.now()
+            task_id = now.strftime('%Y%m%d_%H%M%S_') + uuid4().hex[:10]
+            workers = self._effective_workers(total)
+
+            def _record(r: FileResult, name: str):
+                nonlocal done, ok, fail, skipped
+                if r.status != 'fail' and r.undo:
+                    self.undo_actions.extend(r.undo)
+                self.results.append(r)
+                if r.status == 'ok':
+                    ok += 1
+                elif r.status == 'fail':
+                    fail += 1
+                else:
+                    skipped += 1
+                done += 1
+                self.file_done.emit(r)
                 self.progress.emit(done, total, name, time.monotonic() - t0)
-                r, name = self._run_one(f)
-                _record(r, name)
 
-        if workers <= 1:
-            if sys.platform == 'win32' and self.spec.kind in ('convert', 'print') and total >= 2:
-                from engine.convert_ops import ComOfficeSession
-                with ComOfficeSession():
+            def _run_batch_seq():
+                for f in files:
+                    if self._cancel:
+                        break
+                    name = os.path.basename(f)
+                    # 先发一次进度: 大文件(几百页 PDF)处理时长的分钟级里,
+                    # 界面能显示正在处理谁, 而不是一直停在上一个文件的进度上
+                    self.progress.emit(done, total, name, time.monotonic() - t0)
+                    r, name = self._run_one(f)
+                    _record(r, name)
+
+            if workers <= 1:
+                if sys.platform == 'win32' and self.spec.kind in ('convert', 'print') and total >= 2:
+                    from engine.convert_ops import ComOfficeSession
+                    with ComOfficeSession():
+                        _run_batch_seq()
+                else:
                     _run_batch_seq()
             else:
-                _run_batch_seq()
-        else:
-            if files:
-                self.progress.emit(0, total, os.path.basename(files[0]), 0.0)
-            it = iter(files)
-            pending = {}
-            max_in_flight = workers * 2
+                if files:
+                    self.progress.emit(0, total, os.path.basename(files[0]), 0.0)
+                it = iter(files)
+                pending = {}
+                max_in_flight = workers * 2
 
-            def _submit_next(pool):
-                while len(pending) < max_in_flight and not self._cancel:
-                    try:
-                        fpath = next(it)
-                    except StopIteration:
-                        break
+                def _submit_next(pool):
+                    while len(pending) < max_in_flight and not self._cancel:
+                        try:
+                            fpath = next(it)
+                        except StopIteration:
+                            break
 
-                    def _job(target=fpath):
+                        def _job(target=fpath):
+                            if self._cancel:
+                                return None
+                            return self._run_one(target)
+
+                        fut = pool.submit(_job)
+                        pending[fut] = os.path.basename(fpath)
+
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    _submit_next(pool)
+                    while pending:
                         if self._cancel:
-                            return None
-                        return self._run_one(target)
-
-                    fut = pool.submit(_job)
-                    pending[fut] = os.path.basename(fpath)
-
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                _submit_next(pool)
-                while pending:
-                    if self._cancel:
-                        for pf in list(pending):
-                            pf.cancel()
-                    done_futs, _ = wait(
-                        pending, timeout=0.05, return_when=FIRST_COMPLETED,
-                    )
-                    if not done_futs:
-                        continue
-                    for df in done_futs:
-                        pending.pop(df, None)
-                        if df.cancelled():
+                            for pf in list(pending):
+                                pf.cancel()
+                        done_futs, _ = wait(
+                            pending, timeout=0.05, return_when=FIRST_COMPLETED,
+                        )
+                        if not done_futs:
                             continue
-                        pair = df.result()
-                        if pair is None:
-                            continue
-                        r, name = pair
-                        _record(r, name)
-                    if not self._cancel:
-                        _submit_next(pool)
+                        for df in done_futs:
+                            pending.pop(df, None)
+                            if df.cancelled():
+                                continue
+                            pair = df.result()
+                            if pair is None:
+                                continue
+                            r, name = pair
+                            _record(r, name)
+                        if not self._cancel:
+                            _submit_next(pool)
 
-        duration = time.monotonic() - t0
-        self._write_record(task_id, ok, fail, skipped, duration)
-        if self.undo_manifest_path and not self.spec.preview_only:
-            self._write_undo_manifest(task_id)
-        if self._cancel:
-            self.cancelled.emit()
-        else:
-            self.finished_all.emit(self.results, task_id)
+            duration = time.monotonic() - t0
+            self._write_record(task_id, ok, fail, skipped, duration)
+            if self.undo_manifest_path and not self.spec.preview_only:
+                self._write_undo_manifest(task_id)
+            if self._cancel:
+                self.cancelled.emit()
+            else:
+                self.finished_all.emit(self.results, task_id)
 
-    # --------------------------------------------------------------- records
-    def _write_record(self, task_id: str, ok: int, fail: int, skip: int,
-                      duration: float):
-        if not self.records_dir:
-            return
-        try:
-            os.makedirs(self.records_dir, exist_ok=True)
-            now = datetime.now()
-            rec = {
-                'task_id': task_id,
-                'time': now.strftime('%Y-%m-%d %H:%M:%S'),
-                'kind': self.spec.kind,
-                'title': self.spec.title,
-                'options': _jsonable(self.spec.options),
-                'total': len(self.results),
-                'ok': ok,
-                'fail': fail,
-                'skipped': skip,
-                'duration_sec': round(duration, 2),
-                'preview_only': self.spec.preview_only,
-                'undo_actions': _jsonable(list(self.undo_actions)),
-                'files': [
-                    {'path': r.path, 'status': r.status,
-                     'detail': (r.detail or ''),
-                     'output': (r.output or ''), 'outputs': r.outputs}
-                    for r in self.results
-                ],
-            }
-            fname = task_id + '.json'
-            path = os.path.join(self.records_dir, fname)
-            _atomic_write(path, rec)
-            update_records_index(self.records_dir, fname, rec)
-        except Exception as exc:
-            _LOG.warning('写入任务台账失败 (task_id=%s): %s', task_id, exc)
+        # --------------------------------------------------------------- records
+        def _write_record(self, task_id: str, ok: int, fail: int, skip: int,
+                          duration: float):
+            if not self.records_dir:
+                return
+            try:
+                os.makedirs(self.records_dir, exist_ok=True)
+                now = datetime.now()
+                rec = {
+                    'task_id': task_id,
+                    'time': now.strftime('%Y-%m-%d %H:%M:%S'),
+                    'kind': self.spec.kind,
+                    'title': self.spec.title,
+                    'options': _jsonable(self.spec.options),
+                    'total': len(self.results),
+                    'ok': ok,
+                    'fail': fail,
+                    'skipped': skip,
+                    'duration_sec': round(duration, 2),
+                    'preview_only': self.spec.preview_only,
+                    'undo_actions': _jsonable(list(self.undo_actions)),
+                    'files': [
+                        {'path': r.path, 'status': r.status,
+                         'detail': (r.detail or ''),
+                         'output': (r.output or ''), 'outputs': r.outputs}
+                        for r in self.results
+                    ],
+                }
+                fname = task_id + '.json'
+                path = os.path.join(self.records_dir, fname)
+                _atomic_write(path, rec)
+                update_records_index(self.records_dir, fname, rec)
+            except Exception as exc:
+                _LOG.warning('写入任务台账失败 (task_id=%s): %s', task_id, exc)
 
-    def _write_undo_manifest(self, task_id: str):
-        try:
-            manifest = {'task_id': task_id, 'actions': self.undo_actions}
-            _atomic_write(self.undo_manifest_path, manifest)
-        except Exception as exc:
-            _LOG.warning('写入撤销清单失败 (task_id=%s): %s', task_id, exc)
+        def _write_undo_manifest(self, task_id: str):
+            try:
+                manifest = {'task_id': task_id, 'actions': self.undo_actions}
+                _atomic_write(self.undo_manifest_path, manifest)
+            except Exception as exc:
+                _LOG.warning('写入撤销清单失败 (task_id=%s): %s', task_id, exc)
+
+    BatchWorker.__module__ = __name__
+    BatchWorker.__qualname__ = 'BatchWorker'
+    return BatchWorker
+
+
+def __getattr__(name: str):
+    if name == 'BatchWorker':
+        cls = _build_batch_worker()
+        globals()['BatchWorker'] = cls
+        return cls
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def _jsonable(o):

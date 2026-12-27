@@ -11,6 +11,7 @@ class WrapRow(QLayout):
         self.setSpacing(spacing)
 
     def addItem(self, item): self.items.append(item)
+    def addWidget(self, widget, *_args): super().addWidget(widget)
     def count(self): return len(self.items)
     def itemAt(self, index): return self.items[index] if 0 <= index < len(self.items) else None
     def takeAt(self, index): return self.items.pop(index) if 0 <= index < len(self.items) else None

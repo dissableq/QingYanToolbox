@@ -101,6 +101,10 @@ def apply_image_stamp_to_pdf(
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         atomic_save(lambda dst: doc.save(dst, deflate=True, garbage=3), out_path, close_handles=(doc,))
     finally:
-        doc.close()
+        if not getattr(doc, 'is_closed', False):
+            try:
+                doc.close()
+            except Exception:
+                pass
 
     return out_path, stamped_pages

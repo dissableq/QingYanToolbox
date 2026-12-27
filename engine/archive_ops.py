@@ -107,6 +107,10 @@ def pdf_merge_with_bookmarks(pdf_paths: List[str], out_path: str) -> tuple[str, 
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         atomic_save(lambda dst: merged.save(dst, deflate=True, garbage=3), out_path, close_handles=(merged,))
     finally:
-        merged.close()
+        if not getattr(merged, 'is_closed', False):
+            try:
+                merged.close()
+            except Exception:
+                pass
 
     return out_path, cur_page - 1

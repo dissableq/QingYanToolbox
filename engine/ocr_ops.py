@@ -638,7 +638,7 @@ def ocr_file_to_excel(path: str, options: dict) -> FileResult:
                                 'col_widths': bl.get('col_widths') or [],
                             })
             finally:
-                for _h in {raw_im, im}:
+                for _h in ((raw_im,) if im is raw_im else (raw_im, im)):
                     try:
                         _h.close()
                     except Exception:
@@ -788,7 +788,7 @@ def ocr_file_to_docx(path: str, options: dict) -> FileResult:
                     boxes = ocr_image_boxes(im)
                     blocks = reconstruct_page_blocks(np.asarray(im), boxes) if boxes else []
             finally:
-                for _h in {raw_im, im}:
+                for _h in ((raw_im,) if im is raw_im else (raw_im, im)):
                     try:
                         _h.close()
                     except Exception:
